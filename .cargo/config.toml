@@ -1,7 +1,8 @@
-# Fast rebuilds while developing: `cargo dev` runs with Bevy dynamically linked.
+# Everyday runs: `cargo dev` links Bevy dynamically for fast rebuilds and turns on
+# the dev tools (FPS overlay, UI outlines, asset hot reload).
 # Plain `cargo build --release` never includes it.
 [alias]
-dev = "run --features bevy/dynamic_linking"
+dev = "run --features bevy/dynamic_linking,dev_tools"
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
