@@ -37,3 +37,8 @@ dev_tools = [
 # Opt-in so release builds never open the local control port. Lets Claude send
 # input, take screenshots, and control seed and time. Run with: cargo run --features input_driver
 input_driver = ["dep:bevy_input_driver"]
+
+# Bevy-specific lint settings, read by bevy_lint (not plain cargo). The pedantic
+# group is off by default; it gives picky but usually sound Bevy advice.
+[package.metadata.bevy_lint]
+pedantic = "warn"

@@ -1,21 +1,27 @@
+mod demo;
 #[cfg(feature = "dev_tools")]
 mod dev_tools;
 mod performance_diagnostics;
 mod seeded_random;
+mod terminal;
 #[cfg(feature = "inspector")]
 mod world_inspector;
 
 use bevy::prelude::*;
+use demo::DemoPlugin;
 use performance_diagnostics::PerformanceDiagnosticsPlugin;
 use seeded_random::SeededRandomPlugin;
+use terminal::TerminalPlugin;
 
-fn main() {
+fn main() -> AppExit {
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins,
         PerformanceDiagnosticsPlugin,
         bevy_save_state::SaveStatePlugin,
         SeededRandomPlugin,
+        TerminalPlugin,
+        DemoPlugin,
     ))
     .add_systems(Startup, spawn_camera);
 
@@ -41,7 +47,7 @@ fn main() {
     #[cfg(feature = "input_driver")]
     app.add_plugins(bevy_input_driver::InputDriverPlugin::default());
 
-    app.run();
+    app.run()
 }
 
 fn spawn_camera(mut commands: Commands) {

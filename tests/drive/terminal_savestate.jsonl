@@ -1,0 +1,17 @@
+{"cmd":"wait_frames","frames":120}
+{"cmd":"key_tap","key":"F10"}
+{"cmd":"key_tap","key":"Space"}
+{"cmd":"key_tap","key":"Tab"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"screenshot","path":"screenshots/terminal-save/01-before-save.png"}
+{"cmd":"save_state","path":"savestates/terminal-a.ron"}
+{"cmd":"key_tap","key":"Space"}
+{"cmd":"key_tap","key":"Tab"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"screenshot","path":"screenshots/terminal-save/02-changed.png"}
+{"cmd":"load_state","path":"savestates/terminal-a.ron"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"screenshot","path":"screenshots/terminal-save/03-after-load.png"}
+{"cmd":"save_state","path":"savestates/terminal-b.ron"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"quit"}
