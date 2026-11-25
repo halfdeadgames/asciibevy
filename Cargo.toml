@@ -13,3 +13,7 @@ opt-level = 1
 # Full optimizations for Bevy and third-party crates (smooth runtime FPS)
 [profile.dev.package."*"]
 opt-level = 3
+
+[features]
+# Opt-in so normal builds skip the profiling overhead. Run with: cargo run --features tracy
+tracy = ["bevy/trace_tracy"]

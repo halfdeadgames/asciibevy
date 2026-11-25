@@ -1,8 +1,11 @@
+mod performance_diagnostics;
+
 use bevy::prelude::*;
+use performance_diagnostics::PerformanceDiagnosticsPlugin;
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
+        .add_plugins((DefaultPlugins, PerformanceDiagnosticsPlugin))
         .add_systems(Startup, spawn_camera)
         .run();
 }
