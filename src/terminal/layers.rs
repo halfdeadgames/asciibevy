@@ -7,6 +7,7 @@ use bevy::{
     prelude::*,
     sprite_render::{AlphaMode2d, TileData, TilemapChunk, TilemapChunkTileData},
 };
+use bevy_save_state::RebuiltChild;
 
 use super::{
     font::{GlyphFonts, GridFont, LoadedFont},
@@ -137,6 +138,7 @@ fn rebuild_grid_layers(world: &mut World, grid_entity: Entity) -> Result {
             for spec in specs {
                 world.spawn((
                     ChildOf(grid_entity),
+                    RebuiltChild,
                     spec.layer,
                     spec.chunk,
                     spec.tiles,
