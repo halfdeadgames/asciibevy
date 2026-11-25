@@ -18,6 +18,9 @@ fn main() {
     #[cfg(feature = "dev_tools")]
     app.add_plugins(dev_tools::DevToolsPlugin);
 
+    #[cfg(feature = "input_driver")]
+    app.add_plugins(bevy_input_driver::InputDriverPlugin::default());
+
     app.run();
 }
 

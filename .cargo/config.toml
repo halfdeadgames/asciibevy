@@ -1,8 +1,9 @@
 # Everyday runs: `cargo dev` links Bevy dynamically for fast rebuilds and turns on
-# the dev tools (FPS overlay, UI outlines, asset hot reload).
+# the dev tools (FPS overlay, UI outlines, asset hot reload) and the input driver
+# (Claude-driven input, screenshots, seed, and time control on 127.0.0.1:15702).
 # Plain `cargo build --release` never includes it.
 [alias]
-dev = "run --features bevy/dynamic_linking,dev_tools"
+dev = "run --features bevy/dynamic_linking,dev_tools,input_driver"
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"

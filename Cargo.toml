@@ -6,6 +6,8 @@ edition = "2024"
 [dependencies]
 bevy = "0.20.1"
 bevy-inspector-egui = { version = "0.38.0", optional = true }
+# Shared crate (see its README). Absolute path so git worktrees in other folders still find it.
+bevy_input_driver = { path = "C:/Users/halfdeadgamrs/Documents/BevyProjects/bevy_input_driver", optional = true }
 
 # Light optimizations for local code (fast compile times)
 [profile.dev]
@@ -28,3 +30,6 @@ dev_tools = [
     "bevy/bevy_ui_debug",
     "bevy/file_watcher",
 ]
+# Opt-in so release builds never open the local control port. Lets Claude send
+# input, take screenshots, and control seed and time. Run with: cargo run --features input_driver
+input_driver = ["dep:bevy_input_driver"]
