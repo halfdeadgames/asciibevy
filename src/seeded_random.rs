@@ -6,11 +6,13 @@
     expect(dead_code, reason = "no game system draws random numbers yet")
 )]
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bevy::prelude::*;
+use bevy_save_state::SaveStateAppExt;
 use rand::rngs::{ChaCha8Rng, SysRng};
 use rand::{SeedableRng, TryRng};
+use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "input_driver")]
 use bevy_input_driver::DriverSeed;
@@ -20,28 +22,82 @@ use bevy_input_driver::DriverSeed;
 /// Add new purposes with new numbers. Never renumber or reuse a number, because that
 /// changes what existing seeds produce.
 #[repr(u64)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RandomStream {
     /// Anything that has no stream of its own yet.
     General = 0,
+}
+
+/// Everything needed to rebuild a [`ChaCha8Rng`] at exactly the same point in its sequence.
+#[derive(Serialize, Deserialize)]
+struct GeneratorSnapshot {
+    seed: [u8; 32],
+    stream: u64,
+    word_position: u128,
+}
+
+impl From<SaveableChaCha8Rng> for GeneratorSnapshot {
+    fn from(saveable: SaveableChaCha8Rng) -> Self {
+        Self::of(&saveable.0)
+    }
+}
+
+impl GeneratorSnapshot {
+    fn of(generator: &ChaCha8Rng) -> Self {
+        Self {
+            seed: generator.get_seed(),
+            stream: generator.get_stream(),
+            word_position: generator.get_word_pos(),
+        }
+    }
+}
+
+impl From<GeneratorSnapshot> for SaveableChaCha8Rng {
+    fn from(snapshot: GeneratorSnapshot) -> Self {
+        let mut generator = ChaCha8Rng::from_seed(snapshot.seed);
+        // The stream must be set first: changing it afterwards would move the word position.
+        generator.set_stream(snapshot.stream);
+        generator.set_word_pos(snapshot.word_position);
+        Self(generator)
+    }
+}
+
+/// A [`ChaCha8Rng`] that Bevy reflection and the savestate file can store.
+///
+/// The generator itself has no serde or reflection support, so it is saved as its seed,
+/// stream, and word position.
+#[derive(Reflect, Serialize, Deserialize, Debug)]
+#[reflect(opaque, Serialize, Deserialize, Clone, Debug)]
+#[serde(from = "GeneratorSnapshot", into = "GeneratorSnapshot")]
+struct SaveableChaCha8Rng(ChaCha8Rng);
+
+// rand 0.10 leaves ChaCha8Rng without Clone so streams are not duplicated by accident.
+// Reflection and serde need copies only while saving, so rebuilding at the same position is safe.
+impl Clone for SaveableChaCha8Rng {
+    fn clone(&self) -> Self {
+        GeneratorSnapshot::of(&self.0).into()
+    }
 }
 
 /// The master seed of this run and the generators derived from it.
 ///
 /// Game systems take `ResMut<RandomStreams>` and draw only from their own purpose's stream.
 /// Never call `rand::rng()` or other unseeded sources in game code, or a seed can no longer
-/// reproduce a run. The resource is ready from `Startup` on.
-#[derive(Resource, Debug)]
+/// reproduce a run. The resource is ready from `Startup` on. It is a saved resource, so a
+/// savestate load continues every sequence exactly where it was.
+#[derive(Resource, Reflect, Debug)]
+#[reflect(Resource)]
 pub struct RandomStreams {
     master_seed: u64,
-    generators: HashMap<RandomStream, ChaCha8Rng>,
+    // Ordered map so the save text is identical on every run.
+    generators: BTreeMap<RandomStream, SaveableChaCha8Rng>,
 }
 
 impl RandomStreams {
     fn from_master_seed(master_seed: u64) -> Self {
         Self {
             master_seed,
-            generators: HashMap::new(),
+            generators: BTreeMap::new(),
         }
     }
 
@@ -53,9 +109,11 @@ impl RandomStreams {
     /// The generator for `purpose`, created on first use.
     pub fn stream(&mut self, purpose: RandomStream) -> &mut ChaCha8Rng {
         let master_seed = self.master_seed;
-        self.generators
+        &mut self
+            .generators
             .entry(purpose)
-            .or_insert_with(|| generator_for(master_seed, purpose))
+            .or_insert_with(|| SaveableChaCha8Rng(generator_for(master_seed, purpose)))
+            .0
     }
 }
 
@@ -75,7 +133,8 @@ impl Plugin for SeededRandomPlugin {
     fn build(&self, app: &mut App) {
         // PreStartup so the driver's seed exists whatever the plugin order, and game
         // Startup systems can already use the streams.
-        app.add_systems(PreStartup, insert_random_streams);
+        app.register_saved_resource::<RandomStreams>()
+            .add_systems(PreStartup, insert_random_streams);
 
         #[cfg(feature = "input_driver")]
         app.add_systems(Startup, log_first_general_value)
@@ -198,6 +257,34 @@ mod tests {
         let _ = general_values(&mut streams);
         streams = RandomStreams::from_master_seed(42);
         assert_eq!(general_values(&mut streams), first_run);
+    }
+
+    fn next_three_general_values(app: &mut App) -> [u64; 3] {
+        let mut streams = app.world_mut().resource_mut::<RandomStreams>();
+        let generator = streams.stream(RandomStream::General);
+        std::array::from_fn(|_| generator.next_u64())
+    }
+
+    #[test]
+    fn savestate_load_continues_the_sequence_exactly() -> Result<(), bevy_save_state::SaveStateError>
+    {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy_save_state::SaveStatePlugin))
+            .register_saved_resource::<RandomStreams>()
+            .insert_resource(RandomStreams::from_master_seed(42));
+        let _ = next_three_general_values(&mut app);
+
+        let saved_text = bevy_save_state::save_world_to_string(app.world_mut())?;
+        let expected_next = next_three_general_values(&mut app);
+        bevy_save_state::load_world_from_str(app.world_mut(), &saved_text)?;
+
+        assert_eq!(next_three_general_values(&mut app), expected_next);
+        bevy_save_state::load_world_from_str(app.world_mut(), &saved_text)?;
+        assert_eq!(
+            bevy_save_state::save_world_to_string(app.world_mut())?,
+            saved_text
+        );
+        Ok(())
     }
 
     #[test]

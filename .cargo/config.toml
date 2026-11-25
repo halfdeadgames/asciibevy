@@ -1,5 +1,6 @@
 # Everyday runs: `cargo dev` links Bevy dynamically for fast rebuilds and turns on
-# the dev tools (FPS overlay, UI outlines, asset hot reload) and the input driver
+# the dev tools (FPS overlay, UI outlines, asset hot reload, F5 save and F8 load
+# savestates in savestates/quick.ron) and the input driver
 # (Claude-driven input, screenshots, seed, and time control on 127.0.0.1:15702).
 # Plain `cargo build --release` never includes it.
 [alias]

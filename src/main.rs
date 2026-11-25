@@ -14,9 +14,23 @@ fn main() {
     app.add_plugins((
         DefaultPlugins,
         PerformanceDiagnosticsPlugin,
+        bevy_save_state::SaveStatePlugin,
         SeededRandomPlugin,
     ))
     .add_systems(Startup, spawn_camera);
+
+    #[cfg(feature = "dev_tools")]
+    app.add_plugins(bevy_save_state::QuickSaveKeysPlugin::default());
+
+    #[cfg(feature = "input_driver")]
+    {
+        use bevy_input_driver::InputDriverAppExt as _;
+
+        app.set_driver_state_handlers(
+            bevy_save_state::save_state_system,
+            bevy_save_state::load_state_system,
+        );
+    }
 
     #[cfg(feature = "inspector")]
     app.add_plugins(world_inspector::InGameWorldInspectorPlugin);

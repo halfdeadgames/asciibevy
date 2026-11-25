@@ -314,7 +314,9 @@ dependencies = [
  "bevy",
  "bevy-inspector-egui",
  "bevy_input_driver",
+ "bevy_save_state",
  "rand",
+ "serde",
 ]
 
 [[package]]
@@ -1729,6 +1731,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "bevy_save_state"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "ron",
+ "serde",
 ]
 
 [[package]]
