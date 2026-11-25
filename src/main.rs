@@ -1,3 +1,5 @@
+#[cfg(feature = "dev_tools")]
+mod dev_tools;
 mod performance_diagnostics;
 #[cfg(feature = "inspector")]
 mod world_inspector;
@@ -12,6 +14,9 @@ fn main() {
 
     #[cfg(feature = "inspector")]
     app.add_plugins(world_inspector::InGameWorldInspectorPlugin);
+
+    #[cfg(feature = "dev_tools")]
+    app.add_plugins(dev_tools::DevToolsPlugin);
 
     app.run();
 }

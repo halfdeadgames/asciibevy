@@ -20,3 +20,11 @@ opt-level = 3
 tracy = ["bevy/trace_tracy"]
 # Opt-in because egui adds build time. Run with: cargo run --features inspector
 inspector = ["dep:bevy-inspector-egui"]
+# Opt-in so release builds don't ship debug overlays or the asset file watcher.
+# Run with: cargo run --features dev_tools
+dev_tools = [
+    "bevy/bevy_dev_tools",
+    "bevy/render_dev_tools",
+    "bevy/bevy_ui_debug",
+    "bevy/file_watcher",
+]
