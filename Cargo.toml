@@ -1,0 +1,15 @@
+[package]
+name = "asciibevy"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bevy = "0.20.1"
+
+# Light optimizations for local code (fast compile times)
+[profile.dev]
+opt-level = 1
+
+# Full optimizations for Bevy and third-party crates (smooth runtime FPS)
+[profile.dev.package."*"]
+opt-level = 3

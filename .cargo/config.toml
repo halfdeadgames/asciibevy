@@ -1,0 +1,7 @@
+# Fast rebuilds while developing: `cargo dev` runs with Bevy dynamically linked.
+# Plain `cargo build --release` never includes it.
+[alias]
+dev = "run --features bevy/dynamic_linking"
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
