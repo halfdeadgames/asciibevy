@@ -1,4 +1,4 @@
-{"cmd":"wait_frames","frames":120}
+{"cmd":"wait_until_drawn"}
 {"cmd":"screenshot","path":"screenshots/terminal/01-start.png"}
 {"cmd":"key_tap","key":"Space"}
 {"cmd":"wait_frames","frames":3}

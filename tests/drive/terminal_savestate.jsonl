@@ -1,4 +1,4 @@
-{"cmd":"wait_frames","frames":120}
+{"cmd":"wait_until_drawn"}
 {"cmd":"key_tap","key":"F10"}
 {"cmd":"key_tap","key":"Space"}
 {"cmd":"key_tap","key":"Tab"}
