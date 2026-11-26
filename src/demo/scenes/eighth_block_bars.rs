@@ -9,7 +9,7 @@ use crate::{
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::EighthBlockBars);
 const COLUMNS: u32 = 32;
-const ROWS: u32 = 14;
+const ROWS: u32 = 10;
 
 /// Registers the eighth-block bars scene.
 pub fn register(app: &mut App) {
@@ -43,16 +43,16 @@ fn build_bars() -> GridCanvas {
             (13, 2, "Right to left 0.62"),
         ),
         (
-            CellRectangle::new(0, 8, 1, 6),
+            CellRectangle::new(0, 4, 1, 6),
             BarDirection::BottomToTop,
             0.45,
-            (2, 8, "Bottom up 0.45"),
+            (2, 4, "Bottom up 0.45"),
         ),
         (
-            CellRectangle::new(17, 8, 1, 6),
+            CellRectangle::new(17, 4, 1, 6),
             BarDirection::TopToBottom,
             0.8,
-            (19, 8, "Top down 0.8"),
+            (19, 4, "Top down 0.8"),
         ),
     ];
     for (rectangle, direction, fill, (label_x, label_y, text)) in bars {

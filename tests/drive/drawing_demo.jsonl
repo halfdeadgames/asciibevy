@@ -15,7 +15,7 @@
 {"cmd": "screenshot", "path": "screenshots/drawing/eighth-block-bars.png"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 1, "length": 30}, "equals": "███▋         Left to right 0.3"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 2, "length": 31}, "equals": "    ▌███████ Right to left 0.62"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 8, "length": 31}, "equals": "  Bottom up 0.45 █ Top down 0.8"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 4, "length": 31}, "equals": "  Bottom up 0.45 █ Top down 0.8"}
 {"cmd": "key_tap", "key": "Escape"}
 {"cmd": "key_tap", "key": "ArrowDown"}
 {"cmd": "key_tap", "key": "Enter"}
