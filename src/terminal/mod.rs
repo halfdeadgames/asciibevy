@@ -32,6 +32,14 @@ pub mod font;
 pub mod glyph_sheet;
 mod grid;
 mod grid_material;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the font loader connects the growing atlas in the next step"
+    )
+)]
+mod growing_atlas;
 mod layers;
 mod line;
 mod shape;

@@ -500,7 +500,8 @@ impl FontLoadError {
             },
             other @ (AtlasError::PixelDataMismatch { .. }
             | AtlasError::GlyphsDoNotFit { .. }
-            | AtlasError::PackedSizeOverflow) => Self::AtlasPacking {
+            | AtlasError::PackedSizeOverflow
+            | AtlasError::BudgetTooSmall { .. }) => Self::AtlasPacking {
                 reason: other.to_string(),
             },
         }

@@ -68,6 +68,17 @@ pub(crate) enum AtlasError {
     },
     /// The packed pixel data would be too large to address in memory.
     PackedSizeOverflow,
+    /// The budget cannot hold even the smallest starting texture, or allows no glyphs.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the growing atlas reports this")
+    )]
+    BudgetTooSmall {
+        /// The byte budget that was given.
+        maximum_bytes: u64,
+        /// The bytes the starting texture needs.
+        bytes_needed: u64,
+    },
 }
 
 impl fmt::Display for AtlasError {
@@ -110,6 +121,13 @@ impl fmt::Display for AtlasError {
             Self::PackedSizeOverflow => {
                 write!(formatter, "the packed atlas is too large to hold in memory")
             }
+            Self::BudgetTooSmall {
+                maximum_bytes,
+                bytes_needed,
+            } => write!(
+                formatter,
+                "the atlas budget of {maximum_bytes} bytes is too small: the starting texture needs {bytes_needed} bytes and the glyph cap must be above zero"
+            ),
         }
     }
 }
@@ -179,6 +197,27 @@ impl AtlasLayout {
             rows_per_layer: u32::try_from(rows_per_layer).unwrap_or(u32::MAX),
             layer_count: u32::try_from(layer_count).unwrap_or(u32::MAX),
         })
+    }
+
+    /// Builds a layout from explicit dimensions, for atlases that grow after they are created.
+    /// The caller keeps `columns * cell_size.x` and `rows_per_layer * cell_size.y` within the
+    /// texture limits and all three counts above zero.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the growing atlas builds layouts this way")
+    )]
+    pub(crate) const fn with_dimensions(
+        cell_size: UVec2,
+        columns: u32,
+        rows_per_layer: u32,
+        layer_count: u32,
+    ) -> Self {
+        Self {
+            cell_size,
+            columns,
+            rows_per_layer,
+            layer_count,
+        }
     }
 
     /// The size of one glyph cell in pixels.
