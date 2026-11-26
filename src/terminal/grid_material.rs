@@ -93,7 +93,6 @@ impl Material2d for GridMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::atlas::{AtlasError, AtlasLimits};
 
     /// The shader's index-to-position formula, written the same way.
     fn shader_position(settings: &GridMaterialSettings, glyph_index: u32) -> (u32, UVec2) {
@@ -117,52 +116,31 @@ mod tests {
     }
 
     #[test]
-    fn shader_formula_matches_a_one_layer_font() -> Result<(), AtlasError> {
-        let limits = AtlasLimits {
-            maximum_dimension: 2048,
-            maximum_layers: 256,
-        };
-        let layout = AtlasLayout::plan(UVec2::new(8, 16), 881, limits)?;
+    fn shader_formula_matches_a_one_layer_font() {
+        let layout = AtlasLayout::with_dimensions(UVec2::new(8, 16), 256, 4, 1);
         assert_shader_matches_layout(&layout, 881);
-        Ok(())
     }
 
     #[test]
-    fn shader_formula_matches_a_multi_layer_font() -> Result<(), AtlasError> {
-        let limits = AtlasLimits {
-            maximum_dimension: 32,
-            maximum_layers: 16,
-        };
-        let layout = AtlasLayout::plan(UVec2::new(8, 8), 100, limits)?;
-        assert!(layout.layer_count() > 1);
+    fn shader_formula_matches_a_multi_layer_font() {
+        let layout = AtlasLayout::with_dimensions(UVec2::new(8, 8), 4, 4, 7);
         assert_shader_matches_layout(&layout, 100);
-        Ok(())
     }
 
     #[test]
-    fn settings_copy_the_layout() -> Result<(), AtlasError> {
-        let limits = AtlasLimits {
-            maximum_dimension: 32,
-            maximum_layers: 8,
-        };
-        let layout = AtlasLayout::plan(UVec2::new(8, 8), 17, limits)?;
+    fn settings_copy_the_layout() {
+        let layout = AtlasLayout::with_dimensions(UVec2::new(8, 8), 4, 3, 2);
         let material = GridMaterial::new(Handle::default(), Handle::default(), &layout, 17);
         assert_eq!(material.settings.cell_size, UVec2::new(8, 8));
         assert_eq!(material.settings.columns, 4);
         assert_eq!(material.settings.glyphs_per_layer, 12);
         assert_eq!(material.settings.glyph_count, 17);
-        Ok(())
     }
 
     #[test]
-    fn huge_layers_saturate_instead_of_panicking() -> Result<(), AtlasError> {
-        let limits = AtlasLimits {
-            maximum_dimension: u32::MAX,
-            maximum_layers: 1,
-        };
-        let layout = AtlasLayout::plan(UVec2::ONE, u32::MAX, limits)?;
+    fn huge_layers_saturate_instead_of_panicking() {
+        let layout = AtlasLayout::with_dimensions(UVec2::ONE, u32::MAX, u32::MAX, 1);
         let settings = GridMaterialSettings::new(&layout, u32::MAX);
         assert_eq!(settings.glyphs_per_layer, u32::MAX);
-        Ok(())
     }
 }

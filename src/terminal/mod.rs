@@ -21,6 +21,9 @@
 //! Characters the sheet lacks are filled in from the Saiksistt font with the closest cell shape,
 //! resized to the sheet's cell size, so a sheet can hold only the glyphs it wants to change. A
 //! character that no font has draws the layout's fallback glyph.
+//!
+//! Each font's atlas may use at most [`font::GlyphAtlasSettings::memory_budget_bytes_per_font`]
+//! bytes of texture memory; insert that resource before the app runs to change it.
 
 mod atlas;
 mod cell_data;
@@ -36,7 +39,8 @@ mod grid_material;
     not(test),
     expect(
         dead_code,
-        reason = "the font loader connects the growing atlas in the next step"
+        reason = "the font loader adds every glyph at startup; on-demand loading, the next step, \
+                  uses the rest"
     )
 )]
 mod growing_atlas;
@@ -80,6 +84,7 @@ impl Plugin for TerminalPlugin {
             .startup_labels
             .insert(0, TerminalStartup.intern());
         app.init_resource::<GlyphFonts>()
+            .init_resource::<font::GlyphAtlasSettings>()
             .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
             .register_saved_component::<TerminalGrid>()
             .register_rebuilt_component::<DirtyCells>()
