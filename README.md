@@ -2,6 +2,17 @@
 
 A Bevy 0.20 game drawn as terminal-style grids of glyphs. The grid code lives in `src/terminal/` (`TerminalPlugin`).
 
+## Demo menu
+
+The game opens on a menu of demo categories, drawn with the grid itself. Use Up and Down to move, Enter or a click to open, and Escape to go back to the menu you came from. On the top menu, Escape does nothing. Each demo is a scene that has the whole window to itself.
+
+To add a demo:
+
+1. Add a variant to `DemoScene` in `src/demo/menu.rs`, and list it in `DemoScene::ALL`.
+2. Add an entry for it to the menu tree (`DEMO_TREE`) in the same file. When a category grows past about 10 entries, split it into sub-categories by adding a `DemoMenu` variant and a submenu entry.
+3. Write the scene in `src/demo/scenes/`, following an existing one. Give it a `register` function that spawns the scene's grids with `spawn_grid` on `OnEnter` and runs its own key systems only in that scene's state. Call it from `src/demo/scenes/mod.rs`.
+4. Add a drive script in `tests/drive/` that opens the scene with key presses and checks its text. If the menu order changes, update the key presses in the existing scripts.
+
 ## Fonts
 
 A grid's font is a `GridFont`, which is a name. Four Saiksistt fonts are built into the program, so they work without an assets folder: `GridFont::SAIKSISTT_8X8`, `SAIKSISTT_8X16`, `SAIKSISTT_16X16`, and `SAIKSISTT_16X32`.
@@ -55,7 +66,7 @@ To restyle the drawing helpers, give your sheet glyphs for these characters. Any
 
 ### Custom junction code points
 
-Unicode has no glyphs for junctions that mix double lines with heavy lines, or single and double lines on the same axis (such as a single line ending on a double corner). The drawing helpers put these at code points in Supplementary Private Use Area-A, one per combination of arms:
+Unicode has no glyphs for junctions that mix double lines with heavy lines, or single and double lines on the same axis (such as a single line ending on a double corner). The drawing helpers put these at code points in Supplementary Private Use Area-A, one per combination of arms. `draw_box_with_side_styles` uses them for the corners of boxes whose top and bottom edges differ in style from the sides:
 
 ```
 code point = U+F0000 + up × 64 + down × 16 + left × 4 + right

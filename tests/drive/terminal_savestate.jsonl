@@ -1,17 +1,25 @@
 {"cmd":"wait_until_drawn"}
 {"cmd":"key_tap","key":"F10"}
+{"cmd":"key_tap","key":"Enter"}
+{"cmd":"key_tap","key":"Enter"}
 {"cmd":"key_tap","key":"Space"}
-{"cmd":"key_tap","key":"Tab"}
 {"cmd":"wait_frames","frames":30}
 {"cmd":"screenshot","path":"screenshots/terminal-save/01-before-save.png"}
 {"cmd":"save_state","path":"savestates/terminal-a.ron"}
-{"cmd":"key_tap","key":"Space"}
-{"cmd":"key_tap","key":"Tab"}
+{"cmd":"key_tap","key":"Escape"}
+{"cmd":"key_tap","key":"Escape"}
 {"cmd":"wait_frames","frames":30}
 {"cmd":"screenshot","path":"screenshots/terminal-save/02-changed.png"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":5},"equals":"Demos"}
 {"cmd":"load_state","path":"savestates/terminal-a.ron"}
 {"cmd":"wait_frames","frames":30}
 {"cmd":"screenshot","path":"screenshots/terminal-save/03-after-load.png"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Scene header","row":0,"column":1,"length":25},"equals":"Demos > Fonts > Test card"}
+{"cmd":"key_tap","key":"Escape"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Fonts"}
+{"cmd":"load_state","path":"savestates/terminal-a.ron"}
+{"cmd":"wait_frames","frames":3}
 {"cmd":"save_state","path":"savestates/terminal-b.ron"}
 {"cmd":"wait_frames","frames":3}
 {"cmd":"quit"}

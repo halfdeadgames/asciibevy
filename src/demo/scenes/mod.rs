@@ -1,0 +1,63 @@
+//! One module per demo scene. Each registers its own spawner for `OnEnter` and its own keys, which
+//! only act while that scene is showing.
+
+mod crossings;
+mod eighth_block_bars;
+mod fallback_sheet;
+mod fill_and_dim;
+mod font_cycle;
+mod junction_gallery;
+mod line_styles;
+mod lines_and_distances;
+mod mixed_borders;
+mod shapes;
+mod test_card;
+
+use bevy::prelude::*;
+
+use super::BOX_FOREGROUND;
+use crate::terminal::{CellRectangle, DrawTarget, GridCanvas, LineStyle};
+
+/// The styles the junction scenes combine, with their display names.
+const JUNCTION_STYLES: [(&str, LineStyle); 3] = [
+    ("Single", LineStyle::Single),
+    ("Double", LineStyle::Double),
+    ("Heavy", LineStyle::Heavy),
+];
+
+fn draw_scene_horizontal_line(
+    grid: &mut GridCanvas,
+    x: u32,
+    y: u32,
+    length: u32,
+    style: LineStyle,
+) {
+    grid.draw_horizontal_line(x, y, length, style, BOX_FOREGROUND, Color::BLACK);
+}
+
+fn draw_scene_vertical_line(grid: &mut GridCanvas, x: u32, y: u32, length: u32, style: LineStyle) {
+    grid.draw_vertical_line(x, y, length, style, BOX_FOREGROUND, Color::BLACK);
+}
+
+fn draw_scene_box(grid: &mut GridCanvas, rectangle: CellRectangle, style: LineStyle) {
+    grid.draw_box(rectangle, style, BOX_FOREGROUND, Color::BLACK);
+}
+
+/// Registers every demo scene.
+pub struct ScenesPlugin;
+
+impl Plugin for ScenesPlugin {
+    fn build(&self, app: &mut App) {
+        test_card::register(app);
+        font_cycle::register(app);
+        fallback_sheet::register(app);
+        line_styles::register(app);
+        crossings::register(app);
+        junction_gallery::register(app);
+        mixed_borders::register(app);
+        fill_and_dim::register(app);
+        eighth_block_bars::register(app);
+        lines_and_distances::register(app);
+        shapes::register(app);
+    }
+}

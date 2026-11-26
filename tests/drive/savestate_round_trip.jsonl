@@ -8,3 +8,5 @@
 {"cmd":"wait_frames","frames":3}
 {"cmd":"key_tap","key":"F8"}
 {"cmd":"wait_frames","frames":3}
+{"cmd":"wait_frames","frames":10}
+{"cmd":"quit"}

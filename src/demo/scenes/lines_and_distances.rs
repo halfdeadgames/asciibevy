@@ -1,0 +1,115 @@
+//! Line walking, line drawing, and distance measures.
+
+use bevy::prelude::*;
+
+use crate::{
+    demo::{DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
+    terminal::{Cell, DistanceMeasure, DrawTarget, GridCanvas, GridFont, LineSteps, line_cells},
+};
+
+const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LinesAndDistances);
+const COLUMNS: u32 = 80;
+const ROWS: u32 = 18;
+const FAN_CENTER_ROW: u32 = 8;
+const DIAGONALS_CENTER: UVec2 = UVec2::new(12, FAN_CENTER_ROW);
+const SIDES_CENTER: UVec2 = UVec2::new(40, FAN_CENTER_ROW);
+const DIAGONALS_COLOR: Color = Color::srgb(0.4, 0.9, 1.0);
+const SIDES_COLOR: Color = Color::srgb(1.0, 0.7, 0.3);
+const CENTER_COLOR: Color = Color::srgb(1.0, 1.0, 0.4);
+const MARKER_COLOR: Color = Color::srgb(0.5, 1.0, 0.5);
+/// Endpoints of the fan lines, relative to the fan's center: horizontal, vertical, 45-degree,
+/// shallow, and steep.
+const FAN_OFFSETS: [IVec2; 8] = [
+    IVec2::new(12, 0),
+    IVec2::new(-12, 0),
+    IVec2::new(0, 6),
+    IVec2::new(0, -6),
+    IVec2::new(6, 6),
+    IVec2::new(-6, -6),
+    IVec2::new(12, -4),
+    IVec2::new(-3, 6),
+];
+const DISTANCE_MARKER_A: UVec2 = UVec2::new(57, 4);
+const DISTANCE_MARKER_B: UVec2 = UVec2::new(60, 8);
+const DISTANCE_TEXT_COLUMN: u32 = 55;
+const DISTANCE_TEXT_FIRST_ROW: u32 = 10;
+
+/// Registers the lines and distances scene.
+pub fn register(app: &mut App) {
+    app.add_systems(OnEnter(SCREEN), spawn_lines_demo);
+}
+
+fn spawn_lines_demo(mut commands: Commands) {
+    spawn_grid(
+        &mut commands,
+        "Lines demo",
+        build_lines_demo(),
+        GridFont::SAIKSISTT_8X16,
+        SCENE_TOP_LEFT,
+    );
+}
+
+fn build_lines_demo() -> GridCanvas {
+    let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
+    label(
+        &mut grid,
+        0,
+        0,
+        "Lines demo: line_cells, draw_line, and distances",
+    );
+    label(&mut grid, 0, 1, "With diagonals");
+    label(&mut grid, 28, 1, "Sides only");
+    draw_line_fan(
+        &mut grid,
+        DIAGONALS_CENTER,
+        LineSteps::WithDiagonals,
+        DIAGONALS_COLOR,
+    );
+    draw_line_fan(&mut grid, SIDES_CENTER, LineSteps::SidesOnly, SIDES_COLOR);
+    draw_distances_panel(&mut grid);
+    grid
+}
+
+/// Lines from `center` to every endpoint of [`FAN_OFFSETS`], then a marker on the center.
+fn draw_line_fan(grid: &mut GridCanvas, center: UVec2, steps: LineSteps, color: Color) {
+    let line_cell = Cell::new('*', color, Color::BLACK);
+    for offset in FAN_OFFSETS {
+        let endpoint = (center.as_ivec2() + offset).as_uvec2();
+        grid.draw_line(center, endpoint, steps, line_cell);
+    }
+    grid.set(
+        center.x,
+        center.y,
+        Cell::new('@', CENTER_COLOR, Color::BLACK),
+    );
+}
+
+/// Two marked cells and their distance under every [`DistanceMeasure`].
+fn draw_distances_panel(grid: &mut GridCanvas) {
+    label(grid, DISTANCE_TEXT_COLUMN, 1, "Distances");
+    let path_cell = Cell::new('.', MARKER_COLOR, Color::BLACK);
+    for position in line_cells(DISTANCE_MARKER_A, DISTANCE_MARKER_B, LineSteps::SidesOnly) {
+        grid.set(position.x, position.y, path_cell);
+    }
+    for (marker, glyph) in [(DISTANCE_MARKER_A, 'A'), (DISTANCE_MARKER_B, 'B')] {
+        grid.set(
+            marker.x,
+            marker.y,
+            Cell::new(glyph, MARKER_COLOR, Color::BLACK),
+        );
+    }
+    let measures = [
+        ("Euclidean", DistanceMeasure::Euclidean, 2),
+        ("Manhattan", DistanceMeasure::Manhattan, 0),
+        ("Chebyshev", DistanceMeasure::Chebyshev, 0),
+    ];
+    for (row, (name, measure, decimals)) in (DISTANCE_TEXT_FIRST_ROW..).zip(measures) {
+        let value = measure.between(DISTANCE_MARKER_A, DISTANCE_MARKER_B);
+        label(
+            grid,
+            DISTANCE_TEXT_COLUMN,
+            row,
+            &format!("{name} {value:.decimals$}"),
+        );
+    }
+}

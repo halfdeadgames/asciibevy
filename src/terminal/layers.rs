@@ -547,12 +547,7 @@ mod tests {
                 GridFont::named("not-registered"),
             ))
             .id();
-        let layer = world
-            .spawn((
-                GridLayer::Background,
-                ChildOf(grid),
-            ))
-            .id();
+        let layer = world.spawn((GridLayer::Background, ChildOf(grid))).id();
         world.run_system_once(sync_changed_grids).unwrap();
         assert!(world.get_entity(layer).is_err());
         assert!(world.get_entity(grid).is_ok());

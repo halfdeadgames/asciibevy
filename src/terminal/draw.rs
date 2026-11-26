@@ -283,15 +283,43 @@ pub trait DrawTarget {
         foreground: Color,
         background: Color,
     ) {
-        draw_box_on(
-            self,
-            rectangle,
-            LinePaint {
-                style,
-                foreground,
-                background,
-            },
-        );
+        let paint = LinePaint {
+            style,
+            foreground,
+            background,
+        };
+        draw_box_on(self, rectangle, paint, paint);
+    }
+
+    /// Draws the outline of `rectangle` with `top_and_bottom_style` on the top and bottom edges
+    /// and `side_style` on the left and right sides, leaving its interior untouched.
+    ///
+    /// Each corner joins a horizontal arm of the top and bottom weight with a vertical arm of the
+    /// side weight, using the custom junction glyphs where Unicode has none. Corners are round
+    /// only when both styles are [`LineStyle::Rounded`]; otherwise a rounded style counts as
+    /// [`LineStyle::Single`].
+    ///
+    /// Clipping, rectangles of width or height 0 or 1, and merging with lines already in the
+    /// cells work as in [`draw_box`](Self::draw_box). A rectangle of height 1 draws a horizontal
+    /// line in the top and bottom style, and one of width 1 a vertical line in the side style.
+    fn draw_box_with_side_styles(
+        &mut self,
+        rectangle: CellRectangle,
+        top_and_bottom_style: LineStyle,
+        side_style: LineStyle,
+        foreground: Color,
+        background: Color,
+    ) {
+        let top_and_bottom_paint = LinePaint {
+            style: top_and_bottom_style,
+            foreground,
+            background,
+        };
+        let side_paint = LinePaint {
+            style: side_style,
+            ..top_and_bottom_paint
+        };
+        draw_box_on(self, rectangle, top_and_bottom_paint, side_paint);
     }
 }
 
@@ -849,7 +877,12 @@ fn draw_line_on<T: DrawTarget + ?Sized>(
     }
 }
 
-fn draw_box_on<T: DrawTarget + ?Sized>(target: &mut T, rectangle: CellRectangle, paint: LinePaint) {
+fn draw_box_on<T: DrawTarget + ?Sized>(
+    target: &mut T,
+    rectangle: CellRectangle,
+    top_and_bottom_paint: LinePaint,
+    side_paint: LinePaint,
+) {
     if rectangle.width == 0 || rectangle.height == 0 {
         return;
     }
@@ -860,7 +893,7 @@ fn draw_box_on<T: DrawTarget + ?Sized>(target: &mut T, rectangle: CellRectangle,
             rectangle.y,
             rectangle.width,
             Axis::Horizontal,
-            paint,
+            top_and_bottom_paint,
         );
         return;
     }
@@ -871,35 +904,73 @@ fn draw_box_on<T: DrawTarget + ?Sized>(target: &mut T, rectangle: CellRectangle,
             rectangle.y,
             rectangle.height,
             Axis::Vertical,
-            paint,
+            side_paint,
         );
         return;
     }
-    let weight = paint.style.weight();
+    let horizontal_weight = top_and_bottom_paint.style.weight();
+    let vertical_weight = side_paint.style.weight();
     let right = rectangle.x.saturating_add(rectangle.width - 1);
     let bottom = rectangle.y.saturating_add(rectangle.height - 1);
-    let across = Contribution::same(Arms::along(Axis::Horizontal, weight, weight));
+    let across = Contribution::same(Arms::along(
+        Axis::Horizontal,
+        horizontal_weight,
+        horizontal_weight,
+    ));
     for column in rectangle.x.saturating_add(1)..right.min(target.width()) {
-        draw_line_cell(target, column, rectangle.y, across, paint);
-        draw_line_cell(target, column, bottom, across, paint);
+        draw_line_cell(target, column, rectangle.y, across, top_and_bottom_paint);
+        draw_line_cell(target, column, bottom, across, top_and_bottom_paint);
     }
-    let down = Contribution::same(Arms::along(Axis::Vertical, weight, weight));
+    let down = Contribution::same(Arms::along(
+        Axis::Vertical,
+        vertical_weight,
+        vertical_weight,
+    ));
     for row in rectangle.y.saturating_add(1)..bottom.min(target.height()) {
-        draw_line_cell(target, rectangle.x, row, down, paint);
-        draw_line_cell(target, right, row, down, paint);
+        draw_line_cell(target, rectangle.x, row, down, side_paint);
+        draw_line_cell(target, right, row, down, side_paint);
     }
+    let (horizontal, vertical) = (horizontal_weight, vertical_weight);
     let corners = [
         (
             rectangle.x,
             rectangle.y,
-            Arms::new(Empty, weight, Empty, weight),
+            Arms::new(Empty, vertical, Empty, horizontal),
         ),
-        (right, rectangle.y, Arms::new(Empty, weight, weight, Empty)),
-        (rectangle.x, bottom, Arms::new(weight, Empty, Empty, weight)),
-        (right, bottom, Arms::new(weight, Empty, weight, Empty)),
+        (
+            right,
+            rectangle.y,
+            Arms::new(Empty, vertical, horizontal, Empty),
+        ),
+        (
+            rectangle.x,
+            bottom,
+            Arms::new(vertical, Empty, Empty, horizontal),
+        ),
+        (right, bottom, Arms::new(vertical, Empty, horizontal, Empty)),
     ];
+    let corner_paint = corner_paint(top_and_bottom_paint, side_paint);
     for (corner_x, corner_y, arms) in corners {
-        draw_line_cell(target, corner_x, corner_y, Contribution::same(arms), paint);
+        draw_line_cell(
+            target,
+            corner_x,
+            corner_y,
+            Contribution::same(arms),
+            corner_paint,
+        );
+    }
+}
+
+/// Corners are round only when both edges are, so a lone rounded style falls back to single.
+fn corner_paint(top_and_bottom_paint: LinePaint, side_paint: LinePaint) -> LinePaint {
+    let style = match (top_and_bottom_paint.style, side_paint.style) {
+        (LineStyle::Rounded, LineStyle::Rounded) => LineStyle::Rounded,
+        (LineStyle::Rounded, _) => LineStyle::Single,
+        (style, _) => style,
+    };
+    LinePaint {
+        style,
+        ..top_and_bottom_paint
     }
 }
 
@@ -1367,6 +1438,114 @@ mod tests {
             LineStyle::Single,
         );
         assert_eq!(all_rows(&canvas), ["────", "  ┌─", "  │ "]);
+    }
+
+    fn side_styled_canvas(top_and_bottom: LineStyle, sides: LineStyle) -> GridCanvas {
+        let mut canvas = blank_canvas(5, 4);
+        canvas.draw_box_with_side_styles(
+            CellRectangle::new(0, 0, 5, 4),
+            top_and_bottom,
+            sides,
+            Color::WHITE,
+            Color::BLACK,
+        );
+        canvas
+    }
+
+    fn arms_at(canvas: &GridCanvas, x: u32, y: u32) -> Arms {
+        let glyph = canvas.get(x, y).expect("cell is inside the grid").glyph;
+        decode_glyph(glyph).expect("cell holds a box-drawing glyph")
+    }
+
+    #[test]
+    fn every_ordered_style_pair_gives_corners_with_one_arm_per_axis() {
+        use LineStyle::{Double, Heavy, Single};
+        for top_and_bottom in [Single, Double, Heavy] {
+            for sides in [Single, Double, Heavy] {
+                let canvas = side_styled_canvas(top_and_bottom, sides);
+                let horizontal = top_and_bottom.weight();
+                let vertical = sides.weight();
+                let expected = [
+                    (0, 0, Arms::new(Empty, vertical, Empty, horizontal)),
+                    (4, 0, Arms::new(Empty, vertical, horizontal, Empty)),
+                    (0, 3, Arms::new(vertical, Empty, Empty, horizontal)),
+                    (4, 3, Arms::new(vertical, Empty, horizontal, Empty)),
+                ];
+                for (x, y, arms) in expected {
+                    assert_eq!(
+                        arms_at(&canvas, x, y),
+                        arms,
+                        "{top_and_bottom:?} top and bottom, {sides:?} sides, corner {x},{y}"
+                    );
+                }
+                let across = Arms::along(Axis::Horizontal, horizontal, horizontal);
+                assert_eq!(arms_at(&canvas, 2, 0), across);
+                let down = Arms::along(Axis::Vertical, vertical, vertical);
+                assert_eq!(arms_at(&canvas, 0, 2), down);
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_style_twice_equals_draw_box() {
+        for style in [
+            LineStyle::Single,
+            LineStyle::Double,
+            LineStyle::Heavy,
+            LineStyle::Rounded,
+        ] {
+            let mut plain = blank_canvas(5, 4);
+            draw_box_with(&mut plain, CellRectangle::new(0, 0, 5, 4), style);
+            let styled = side_styled_canvas(style, style);
+            assert_eq!(all_rows(&styled), all_rows(&plain), "{style:?}");
+        }
+    }
+
+    #[test]
+    fn side_styles_round_the_corners_only_when_both_are_rounded() {
+        let both = side_styled_canvas(LineStyle::Rounded, LineStyle::Rounded);
+        assert_eq!(all_rows(&both)[0], "╭───╮");
+        assert_eq!(all_rows(&both)[3], "╰───╯");
+        let mixed = side_styled_canvas(LineStyle::Rounded, LineStyle::Single);
+        assert_eq!(all_rows(&mixed)[0], "┌───┐");
+        let heavy = side_styled_canvas(LineStyle::Rounded, LineStyle::Heavy);
+        assert_eq!(all_rows(&heavy)[0], "┎───┒");
+        assert_eq!(all_rows(&heavy)[3], "┖───┚");
+    }
+
+    #[test]
+    fn side_styled_boxes_clip_and_degrade_without_panicking() {
+        let mut canvas = blank_canvas(4, 3);
+        for rectangle in [
+            CellRectangle::new(2, 1, 10, 10),
+            CellRectangle::new(u32::MAX, u32::MAX, u32::MAX, 9),
+            CellRectangle::new(0, 0, 0, 3),
+        ] {
+            canvas.draw_box_with_side_styles(
+                rectangle,
+                LineStyle::Double,
+                LineStyle::Heavy,
+                Color::WHITE,
+                Color::BLACK,
+            );
+        }
+        let mut thin = blank_canvas(4, 3);
+        thin.draw_box_with_side_styles(
+            CellRectangle::new(0, 0, 4, 1),
+            LineStyle::Double,
+            LineStyle::Heavy,
+            Color::WHITE,
+            Color::BLACK,
+        );
+        assert_eq!(row_text(&thin, 0), "════");
+        thin.draw_box_with_side_styles(
+            CellRectangle::new(0, 1, 1, 2),
+            LineStyle::Double,
+            LineStyle::Heavy,
+            Color::WHITE,
+            Color::BLACK,
+        );
+        assert_eq!(row_text(&thin, 1), "┃   ");
     }
 
     fn colored_canvas() -> GridCanvas {

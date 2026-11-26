@@ -316,10 +316,6 @@ pub struct GridWriter {
     dirty_cells: &'static mut DirtyCells,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 impl GridWriterItem<'_, '_> {
     /// Width in cells.
     pub fn width(&self) -> u32 {

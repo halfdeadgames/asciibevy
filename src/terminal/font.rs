@@ -118,7 +118,10 @@ impl GridFont {
     /// A font name built at run time.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "public API; the game itself only uses static names")
+        expect(
+            dead_code,
+            reason = "public API; the game itself only uses static names"
+        )
     )]
     pub fn named(name: impl Into<Cow<'static, str>>) -> Self {
         Self(name.into())
@@ -782,10 +785,7 @@ fn build_glyph_set(
 }
 
 /// Adds the solid tile, checks the slot ceiling, and uploads the array texture.
-fn finish_font(
-    mut set: GlyphSet,
-    images: &mut Assets<Image>,
-) -> Result<LoadedFont, FontLoadError> {
+fn finish_font(mut set: GlyphSet, images: &mut Assets<Image>) -> Result<LoadedFont, FontLoadError> {
     let solid_slot = set.append_solid_tile();
     let slot_count = set.slots.len();
     if slot_count > MAXIMUM_SLOT_COUNT {
@@ -795,14 +795,14 @@ fn finish_font(
     let too_many = || FontLoadError::TooManySlots { slot_count };
     let background_slot = u16::try_from(solid_slot).map_err(|_| too_many())?;
     let layer_count = u32::try_from(slot_count).map_err(|_| too_many())?;
-    let height = set
-        .cell_size
-        .y
-        .checked_mul(layer_count)
-        .ok_or(FontLoadError::TilesetTooLarge {
-            cell_size: set.cell_size,
-            slot_count,
-        })?;
+    let height =
+        set.cell_size
+            .y
+            .checked_mul(layer_count)
+            .ok_or(FontLoadError::TilesetTooLarge {
+                cell_size: set.cell_size,
+                slot_count,
+            })?;
     let mut tileset = Image::new(
         Extent3d {
             width: set.cell_size.x,
@@ -901,7 +901,11 @@ mod tests {
         assert!(join_asset_path(assets, Path::new("fonts/a/a.png")).is_ok());
         assert!(join_asset_path(assets, Path::new("./a.png")).is_ok());
         let outside = std::env::temp_dir().join("a.png");
-        for bad in [Path::new("../a.png"), Path::new("fonts/../../a.png"), &outside] {
+        for bad in [
+            Path::new("../a.png"),
+            Path::new("fonts/../../a.png"),
+            &outside,
+        ] {
             assert!(matches!(
                 join_asset_path(assets, bad),
                 Err(FontLoadError::UnsafePath { .. })
@@ -914,7 +918,10 @@ mod tests {
         let gray = small_image(TextureFormat::R8Unorm, vec![0, 85, 170, 255]);
         let converted = as_rgba8(&gray).unwrap();
         assert_eq!(converted.data.as_deref().map(<[u8]>::len), Some(16));
-        assert_eq!(converted.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(
+            converted.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
     }
 
     #[test]
@@ -944,7 +951,10 @@ mod tests {
     #[test]
     fn grid_font_names_and_constants() {
         assert_eq!(GridFont::SAIKSISTT_8X16.name(), "saiksistt-8x16");
-        assert_eq!(GridFont::named("saiksistt-16x32"), GridFont::SAIKSISTT_16X32);
+        assert_eq!(
+            GridFont::named("saiksistt-16x32"),
+            GridFont::SAIKSISTT_16X32
+        );
         assert_eq!(GridFont::SAIKSISTT_ALL.len(), 4);
     }
 

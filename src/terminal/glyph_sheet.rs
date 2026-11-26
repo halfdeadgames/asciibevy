@@ -188,7 +188,8 @@ pub fn restack_sheet(
 ) -> Vec<u8> {
     let sheet_width = sheet_width as usize;
     let (cell_width, cell_height) = (geometry.cell_size.x as usize, geometry.cell_size.y as usize);
-    let mut stacked = Vec::with_capacity(grid.slot_count() * cell_width * cell_height * BYTES_PER_PIXEL);
+    let mut stacked =
+        Vec::with_capacity(grid.slot_count() * cell_width * cell_height * BYTES_PER_PIXEL);
     for row in 0..grid.rows as usize {
         for column in 0..grid.columns as usize {
             let (origin_x, origin_y) = geometry.cell_origin(column, row);
@@ -224,7 +225,10 @@ pub enum GlyphSheetSource {
     /// A RON layout file, relative to the assets folder.
     LayoutFile(PathBuf),
     /// A layout built in code.
-    #[expect(dead_code, reason = "public API; the game itself only uses layout files")]
+    #[expect(
+        dead_code,
+        reason = "public API; the game itself only uses layout files"
+    )]
     Layout(GlyphSheetLayout),
 }
 
@@ -278,13 +282,25 @@ mod tests {
     #[test]
     fn grid_without_margin_or_spacing() {
         let grid = geometry(8, 0, 0).grid(UVec2::new(128, 64));
-        assert_eq!(grid, Some(SheetGrid { columns: 16, rows: 8 }));
+        assert_eq!(
+            grid,
+            Some(SheetGrid {
+                columns: 16,
+                rows: 8
+            })
+        );
     }
 
     #[test]
     fn grid_with_margin_and_spacing() {
         let grid = geometry(12, 2, 1).grid(UVec2::new(211, 211));
-        assert_eq!(grid, Some(SheetGrid { columns: 16, rows: 16 }));
+        assert_eq!(
+            grid,
+            Some(SheetGrid {
+                columns: 16,
+                rows: 16
+            })
+        );
         assert_eq!(grid.map(SheetGrid::slot_count), Some(256));
     }
 
@@ -310,7 +326,13 @@ mod tests {
         }
         let sheet_geometry = geometry(1, 1, 1);
         let grid = sheet_geometry.grid(UVec2::new(5, 3));
-        assert_eq!(grid, Some(SheetGrid { columns: 2, rows: 1 }));
+        assert_eq!(
+            grid,
+            Some(SheetGrid {
+                columns: 2,
+                rows: 1
+            })
+        );
         let stacked = restack_sheet(
             &sheet,
             5,

@@ -1,0 +1,212 @@
+//! Boxes whose lines meet in different styles.
+
+use bevy::prelude::*;
+
+use super::{
+    JUNCTION_STYLES, draw_scene_box, draw_scene_horizontal_line, draw_scene_vertical_line,
+};
+use crate::{
+    demo::{BOX_FOREGROUND, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
+    terminal::{Cell, CellRectangle, DrawTarget, GridCanvas, GridFont, LineStyle},
+};
+
+const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::MixedBorders);
+const BOX_WIDTH: u32 = 12;
+const BOX_HEIGHT: u32 = 5;
+
+const TABLE_LABEL_WIDTH: u32 = 14;
+const TABLE_COLUMN_PITCH: u32 = 16;
+const TABLE_ROW_PITCH: u32 = 6;
+const TABLE_HEADER_ROW: u32 = 1;
+const TABLE_FIRST_ROW: u32 = 2;
+const TABLE_BOTTOM: u32 = TABLE_FIRST_ROW + 2 * TABLE_ROW_PITCH + BOX_HEIGHT;
+
+const CUSTOM_JOINS_COLUMN: u32 = 62;
+
+const CORNERS_LABEL_ROW: u32 = TABLE_BOTTOM + 1;
+const CORNERS_FIRST_ROW: u32 = CORNERS_LABEL_ROW + 1;
+const CORNERS_COLUMN_PITCH: u32 = 38;
+const CORNERS_ROW_PITCH: u32 = BOX_HEIGHT + 2;
+const CORNERS_PER_ROW: u32 = 3;
+const CORNER_BAND_COUNT: u32 = 2;
+
+const COLUMNS: u32 = 3 * CORNERS_COLUMN_PITCH;
+const ROWS: u32 = CORNERS_FIRST_ROW + CORNER_BAND_COUNT * CORNERS_ROW_PITCH - 1;
+
+/// Registers the mixed borders scene.
+pub fn register(app: &mut App) {
+    app.add_systems(OnEnter(SCREEN), spawn_mixed_borders);
+}
+
+fn spawn_mixed_borders(mut commands: Commands) {
+    spawn_grid(
+        &mut commands,
+        "Mixed borders",
+        build_mixed_borders(),
+        GridFont::SAIKSISTT_8X16,
+        SCENE_TOP_LEFT,
+    );
+}
+
+fn build_mixed_borders() -> GridCanvas {
+    let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
+    draw_frame_and_divider_table(&mut grid);
+    draw_custom_joins(&mut grid);
+    draw_mixed_corners(&mut grid);
+    grid
+}
+
+fn draw_frame_and_divider_table(grid: &mut GridCanvas) {
+    label(grid, 0, 0, "Frame and divider");
+    for (column_index, (name, _)) in (0u32..).zip(JUNCTION_STYLES) {
+        let x = TABLE_LABEL_WIDTH + column_index * TABLE_COLUMN_PITCH;
+        label(grid, x, TABLE_HEADER_ROW, &format!("{name} divider"));
+    }
+    for (row_index, (row_name, frame)) in (0u32..).zip(JUNCTION_STYLES) {
+        let y = TABLE_FIRST_ROW + row_index * TABLE_ROW_PITCH;
+        label(grid, 0, y + BOX_HEIGHT / 2, &format!("{row_name} frame"));
+        for (column_index, (_, divider)) in (0u32..).zip(JUNCTION_STYLES) {
+            let x = TABLE_LABEL_WIDTH + column_index * TABLE_COLUMN_PITCH;
+            let rectangle = CellRectangle::new(x, y, BOX_WIDTH, BOX_HEIGHT);
+            draw_divided_box(grid, rectangle, frame, divider);
+        }
+    }
+}
+
+fn draw_divided_box(
+    grid: &mut GridCanvas,
+    rectangle: CellRectangle,
+    frame: LineStyle,
+    divider: LineStyle,
+) {
+    draw_scene_box(grid, rectangle, frame);
+    draw_scene_horizontal_line(
+        grid,
+        rectangle.x,
+        rectangle.y + rectangle.height / 2,
+        rectangle.width,
+        divider,
+    );
+    draw_scene_vertical_line(
+        grid,
+        rectangle.x + rectangle.width / 2,
+        rectangle.y,
+        rectangle.height,
+        divider,
+    );
+}
+
+/// A double box split by heavy lines, so heavy meets double at four tees that only the fonts'
+/// custom junction glyphs can draw.
+fn draw_custom_joins(grid: &mut GridCanvas) {
+    label(grid, CUSTOM_JOINS_COLUMN, 0, "Custom joins");
+    let frame = CellRectangle::new(CUSTOM_JOINS_COLUMN, 1, 12, 7);
+    draw_scene_box(grid, frame, LineStyle::Double);
+    draw_scene_horizontal_line(grid, frame.x, frame.y + 3, frame.width, LineStyle::Heavy);
+    let vertical_lines = [
+        (frame.x + 4, LineStyle::Single),
+        (frame.x + 8, LineStyle::Heavy),
+    ];
+    for (x, style) in vertical_lines {
+        draw_scene_vertical_line(grid, x, frame.y, frame.height, style);
+    }
+}
+
+fn draw_mixed_corners(grid: &mut GridCanvas) {
+    label(grid, 0, CORNERS_LABEL_ROW, "Mixed corners");
+    for (name, rectangle, top_and_bottom, sides) in mixed_corner_boxes() {
+        draw_mixed_corner_box(grid, rectangle, top_and_bottom, sides);
+        label(grid, rectangle.x, rectangle.y + BOX_HEIGHT, &name);
+    }
+}
+
+/// Every ordered pair of different styles with its label and where its box goes.
+fn mixed_corner_boxes() -> impl Iterator<Item = (String, CellRectangle, LineStyle, LineStyle)> {
+    let pairs = JUNCTION_STYLES.into_iter().flat_map(|top_and_bottom| {
+        JUNCTION_STYLES
+            .into_iter()
+            .filter(move |sides| sides.1 != top_and_bottom.1)
+            .map(move |sides| (top_and_bottom, sides))
+    });
+    (0u32..).zip(pairs).map(
+        |(index, ((top_and_bottom_name, top_and_bottom), (sides_name, sides)))| {
+            let column = index % CORNERS_PER_ROW;
+            let band = index / CORNERS_PER_ROW;
+            let name = format!(
+                "{top_and_bottom_name} top and bottom, {} sides",
+                sides_name.to_lowercase()
+            );
+            let rectangle = CellRectangle::new(
+                column * CORNERS_COLUMN_PITCH,
+                CORNERS_FIRST_ROW + band * CORNERS_ROW_PITCH,
+                BOX_WIDTH,
+                BOX_HEIGHT,
+            );
+            (name, rectangle, top_and_bottom, sides)
+        },
+    )
+}
+
+/// Top and bottom edges in `top_and_bottom`, left and right sides in `sides`.
+fn draw_mixed_corner_box(
+    grid: &mut GridCanvas,
+    rectangle: CellRectangle,
+    top_and_bottom: LineStyle,
+    sides: LineStyle,
+) {
+    grid.draw_box_with_side_styles(
+        rectangle,
+        top_and_bottom,
+        sides,
+        BOX_FOREGROUND,
+        Color::BLACK,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAIN_CORNERS: &str = "┌┍┎┏┐┑┒┓└┕┖┗┘┙┚┛╒╓╔╕╖╗╘╙╚╛╜╝";
+    const CUSTOM_FIRST: u32 = 0xF_0000;
+
+    /// Whether the glyph has exactly one vertical and one horizontal arm.
+    fn is_corner_glyph(glyph: char) -> bool {
+        if PLAIN_CORNERS.contains(glyph) {
+            return true;
+        }
+        let Some(offset) = u32::from(glyph)
+            .checked_sub(CUSTOM_FIRST)
+            .filter(|&offset| offset < 256)
+        else {
+            return false;
+        };
+        let digits = [offset / 64 % 4, offset / 16 % 4, offset / 4 % 4, offset % 4];
+        let present = |first: u32, second: u32| (first != 0) != (second != 0);
+        present(digits[0], digits[1]) && present(digits[2], digits[3])
+    }
+
+    #[test]
+    fn every_mixed_corner_is_a_corner_glyph() {
+        let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
+        draw_mixed_corners(&mut grid);
+        let boxes: Vec<_> = mixed_corner_boxes().collect();
+        assert_eq!(boxes.len(), 6);
+        for (name, rectangle, _, _) in boxes {
+            let right = rectangle.x + rectangle.width - 1;
+            let bottom = rectangle.y + rectangle.height - 1;
+            for (x, y) in [
+                (rectangle.x, rectangle.y),
+                (right, rectangle.y),
+                (rectangle.x, bottom),
+                (right, bottom),
+            ] {
+                let glyph = grid.get(x, y).map(|cell| cell.glyph);
+                assert!(
+                    glyph.is_some_and(is_corner_glyph),
+                    "{name}: corner {x},{y} is {glyph:?}"
+                );
+            }
+        }
+    }
+}

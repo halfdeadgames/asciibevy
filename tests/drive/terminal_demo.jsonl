@@ -1,27 +1,36 @@
-{"cmd":"wait_until_drawn"}
-{"cmd":"screenshot","path":"screenshots/terminal/01-start.png"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":0,"length":25},"equals":"Saiksistt 8x16 test card:"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":21,"column":1,"length":30},"equals":"Press Space to swap the colors"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Font box","row":0,"column":2,"length":12},"equals":" Font cycle "}
-{"cmd":"key_tap","key":"Space"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/terminal/02-space.png"}
-{"cmd":"key_tap","key":"Space"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/terminal/03-space-again.png"}
-{"cmd":"key_tap","key":"Tab"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/terminal/04-tab-16x32.png"}
-{"cmd":"key_tap","key":"Tab"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/terminal/05-tab-8x8.png"}
-{"cmd":"key_tap","key":"Tab"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/terminal/06-tab-8x16.png"}
-{"cmd":"key_tap","key":"Tab"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/terminal/07-tab-16x16.png"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":21,"column":1,"length":30},"equals":"Press Space to swap the colors"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Font box","row":0,"column":2,"length":12},"equals":" Font cycle "}
-{"cmd":"quit"}
+{"cmd": "wait_until_drawn"}
+{"cmd": "key_tap", "key": "Enter"}
+{"cmd": "key_tap", "key": "Enter"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Scene header", "row": 0, "column": 1, "length": 25}, "equals": "Demos > Fonts > Test card"}
+{"cmd": "screenshot", "path": "screenshots/terminal/01-test-card.png"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Test card", "row": 0, "length": 70}, "equals": "Saiksistt 8x16 test card: The quick brown fox jumps over the lazy dog."}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Test card", "row": 21, "column": 1, "length": 30}, "equals": "Press Space to swap the colors"}
+{"cmd": "key_tap", "key": "Space"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/02-space.png"}
+{"cmd": "key_tap", "key": "Space"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/03-space-again.png"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Test card", "row": 21, "column": 1, "length": 30}, "equals": "Press Space to swap the colors"}
+{"cmd": "key_tap", "key": "Escape"}
+{"cmd": "key_tap", "key": "ArrowDown"}
+{"cmd": "key_tap", "key": "Enter"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Scene header", "row": 0, "column": 1, "length": 26}, "equals": "Demos > Fonts > Font cycle"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Font box", "row": 0, "length": 20}, "equals": "┌─ Font cycle ─────┐"}
+{"cmd": "key_tap", "key": "Tab"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/04-tab-16x32.png"}
+{"cmd": "key_tap", "key": "Tab"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/05-tab-8x8.png"}
+{"cmd": "key_tap", "key": "Tab"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/06-tab-8x16.png"}
+{"cmd": "key_tap", "key": "Tab"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/07-tab-16x16.png"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Font box", "row": 0, "length": 20}, "equals": "┌─ Font cycle ─────┐"}
+{"cmd": "wait_frames", "frames": 10}
+{"cmd": "quit"}
