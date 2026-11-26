@@ -11,8 +11,8 @@ use bevy::{
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::terminal::{
-    BarDirection, Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, GridWriter,
-    LineStyle, TerminalGrid, TerminalSystems,
+    BarDirection, Cell, CellRectangle, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas,
+    GridFont, GridWriter, LineSteps, LineStyle, TerminalGrid, TerminalSystems, line_cells,
 };
 
 const CARD_FONT: GridFont = GridFont::Saiksistt8x16;
@@ -40,6 +40,34 @@ const DIM_BACKGROUND: Color = Color::srgb(0.8, 0.3, 0.2);
 const BAR_FILLED: Color = Color::srgb(0.9, 0.7, 0.2);
 const BAR_EMPTY: Color = Color::srgb(0.15, 0.15, 0.25);
 
+const LINES_COLUMNS: u32 = 80;
+const LINES_ROWS: u32 = 18;
+// Below the test card, which ends at y = -60, so the grid's bottom edge is at y = -358.
+const LINES_TOP_LEFT: Vec3 = Vec3::new(-620.0, -70.0, 0.0);
+const LINES_FAN_CENTER_ROW: u32 = 8;
+const LINES_DIAGONALS_CENTER: UVec2 = UVec2::new(12, LINES_FAN_CENTER_ROW);
+const LINES_SIDES_CENTER: UVec2 = UVec2::new(40, LINES_FAN_CENTER_ROW);
+const LINES_DIAGONALS_COLOR: Color = Color::srgb(0.4, 0.9, 1.0);
+const LINES_SIDES_COLOR: Color = Color::srgb(1.0, 0.7, 0.3);
+const LINES_CENTER_COLOR: Color = Color::srgb(1.0, 1.0, 0.4);
+const LINES_MARKER_COLOR: Color = Color::srgb(0.5, 1.0, 0.5);
+/// Endpoints of the fan lines, relative to the fan's center: horizontal, vertical, 45-degree,
+/// shallow, and steep.
+const LINES_FAN_OFFSETS: [IVec2; 8] = [
+    IVec2::new(12, 0),
+    IVec2::new(-12, 0),
+    IVec2::new(0, 6),
+    IVec2::new(0, -6),
+    IVec2::new(6, 6),
+    IVec2::new(-6, -6),
+    IVec2::new(12, -4),
+    IVec2::new(-3, 6),
+];
+const DISTANCE_MARKER_A: UVec2 = UVec2::new(57, 4);
+const DISTANCE_MARKER_B: UVec2 = UVec2::new(60, 8);
+const DISTANCE_TEXT_COLUMN: u32 = 55;
+const DISTANCE_TEXT_FIRST_ROW: u32 = 10;
+
 const PANEL_FOREGROUND: Color = Color::srgb(1.0, 0.9, 0.2);
 const PANEL_BACKGROUND: Color = Color::srgb(0.1, 0.1, 0.4);
 const BOX_FOREGROUND: Color = Color::srgb(0.6, 0.9, 1.0);
@@ -60,6 +88,11 @@ pub struct FontCycleGrid;
 #[reflect(Component, Default)]
 pub struct DrawingDemoGrid;
 
+/// Marks the grid that shows line walking and distances.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+pub struct LinesDemoGrid;
+
 /// Spawns the demo grids and handles their keys.
 pub struct DemoPlugin;
 
@@ -68,6 +101,7 @@ impl Plugin for DemoPlugin {
         app.register_saved_component::<TestCardGrid>()
             .register_saved_component::<FontCycleGrid>()
             .register_saved_component::<DrawingDemoGrid>()
+            .register_saved_component::<LinesDemoGrid>()
             .add_systems(Startup, spawn_demo_grids.after(TerminalSystems::LoadFonts))
             .add_systems(
                 Update,
@@ -126,6 +160,15 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
         TerminalGrid::from(build_drawing_demo()),
         GridFont::Saiksistt8x16,
         Transform::from_translation(DRAWING_TOP_LEFT),
+        Visibility::default(),
+        Saved,
+    ));
+    commands.spawn((
+        LinesDemoGrid,
+        Name::new("Lines demo"),
+        TerminalGrid::from(build_lines_demo()),
+        GridFont::Saiksistt8x16,
+        Transform::from_translation(LINES_TOP_LEFT),
         Visibility::default(),
         Saved,
     ));
@@ -270,6 +313,84 @@ fn build_drawing_demo() -> GridCanvas {
     draw_crossings(&mut grid);
     draw_bars(&mut grid);
     grid
+}
+
+fn build_lines_demo() -> GridCanvas {
+    let mut grid = GridCanvas::new(LINES_COLUMNS, LINES_ROWS, Cell::default());
+    grid.write_text(
+        0,
+        0,
+        "Lines demo: line_cells, draw_line, and distances",
+        Color::WHITE,
+        Color::BLACK,
+    );
+    grid.write_text(0, 1, "With diagonals", Color::WHITE, Color::BLACK);
+    grid.write_text(28, 1, "Sides only", Color::WHITE, Color::BLACK);
+    draw_line_fan(
+        &mut grid,
+        LINES_DIAGONALS_CENTER,
+        LineSteps::WithDiagonals,
+        LINES_DIAGONALS_COLOR,
+    );
+    draw_line_fan(
+        &mut grid,
+        LINES_SIDES_CENTER,
+        LineSteps::SidesOnly,
+        LINES_SIDES_COLOR,
+    );
+    draw_distances_panel(&mut grid);
+    grid
+}
+
+/// Lines from `center` to every endpoint of [`LINES_FAN_OFFSETS`], then a marker on the center.
+fn draw_line_fan(grid: &mut GridCanvas, center: UVec2, steps: LineSteps, color: Color) {
+    let line_cell = Cell::new('*', color, Color::BLACK);
+    for offset in LINES_FAN_OFFSETS {
+        let endpoint = (center.as_ivec2() + offset).as_uvec2();
+        grid.draw_line(center, endpoint, steps, line_cell);
+    }
+    grid.set(
+        center.x,
+        center.y,
+        Cell::new('@', LINES_CENTER_COLOR, Color::BLACK),
+    );
+}
+
+/// Two marked cells and their distance under every [`DistanceMeasure`].
+fn draw_distances_panel(grid: &mut GridCanvas) {
+    grid.write_text(
+        DISTANCE_TEXT_COLUMN,
+        1,
+        "Distances",
+        Color::WHITE,
+        Color::BLACK,
+    );
+    let path_cell = Cell::new('.', LINES_MARKER_COLOR, Color::BLACK);
+    for position in line_cells(DISTANCE_MARKER_A, DISTANCE_MARKER_B, LineSteps::SidesOnly) {
+        grid.set(position.x, position.y, path_cell);
+    }
+    for (marker, glyph) in [(DISTANCE_MARKER_A, 'A'), (DISTANCE_MARKER_B, 'B')] {
+        grid.set(
+            marker.x,
+            marker.y,
+            Cell::new(glyph, LINES_MARKER_COLOR, Color::BLACK),
+        );
+    }
+    let measures = [
+        ("Euclidean", DistanceMeasure::Euclidean, 2),
+        ("Manhattan", DistanceMeasure::Manhattan, 0),
+        ("Chebyshev", DistanceMeasure::Chebyshev, 0),
+    ];
+    for (row, (name, measure, decimals)) in (DISTANCE_TEXT_FIRST_ROW..).zip(measures) {
+        let value = measure.between(DISTANCE_MARKER_A, DISTANCE_MARKER_B);
+        grid.write_text(
+            DISTANCE_TEXT_COLUMN,
+            row,
+            &format!("{name} {value:.decimals$}"),
+            Color::WHITE,
+            Color::BLACK,
+        );
+    }
 }
 
 /// One bar per direction, in the free area right of the style boxes and the crossings.

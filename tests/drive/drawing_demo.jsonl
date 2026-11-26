@@ -1,5 +1,6 @@
 {"cmd": "wait_until_drawn"}
 {"cmd": "screenshot", "path": "screenshots/terminal/drawing-demo.png"}
+{"cmd": "screenshot", "path": "screenshots/terminal/lines-demo.png"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 1, "length": 69}, "equals": "Filled rectangle  Dimmed area       Box with divider      Mixed joins"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 2, "length": 69}, "equals": "▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒                    ┌──────────────────┐  ╔═════════╗"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 3, "length": 69}, "equals": "▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒  Bright and dimmed │                  │  ║         ║"}
@@ -22,6 +23,14 @@
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 19, "length": 69}, "equals": "  │       ║       ┃                 █                ▂               "}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 20, "length": 69}, "equals": "  │       ║       ┃                 █                                "}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Font box", "row": 0, "length": 20}, "equals": "┌─ Font cycle ─────┐"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 0, "length": 48}, "equals": "Lines demo: line_cells, draw_line, and distances"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 1, "length": 64}, "equals": "With diagonals              Sides only                 Distances"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 4, "length": 58}, "equals": "        *   *          **           **  *          **    A"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 6, "length": 49}, "equals": "          * *    ***                  ***    ****"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 8, "length": 61}, "equals": "************@************   ************@************       B"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 10, "length": 69}, "equals": "           ** *                        ** **           Euclidean 5.00"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 11, "length": 66}, "equals": "           **  *                      ***  **          Manhattan 7"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 12, "length": 66}, "equals": "          * *   *                     * *   **         Chebyshev 4"}
 {"cmd": "key_tap", "key": "Tab"}
 {"cmd": "wait_frames", "frames": 3}
 {"cmd": "screenshot", "path": "screenshots/terminal/drawing-demo-16x32-box.png"}

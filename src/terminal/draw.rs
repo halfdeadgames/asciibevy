@@ -13,7 +13,10 @@ use bevy::{
     prelude::*,
 };
 
-use super::grid::{Cell, GridCanvas, GridWriterItem};
+use super::{
+    grid::{Cell, GridCanvas, GridWriterItem},
+    line::{LineSteps, line_cells},
+};
 
 /// A rectangle of cells with its top-left corner at `x`, `y`.
 ///
@@ -161,6 +164,32 @@ pub trait DrawTarget {
             let position = position_along_bar(rectangle, direction, x, y);
             let eighths = eighths_in_cell(filled_total, position);
             self.set(x, y, bar_cell(direction, eighths, filled, empty));
+        }
+    }
+
+    /// Draws a straight line of `cell` from `start` to `end`, both included.
+    ///
+    /// `steps` picks 8-connected or 4-connected lines, see [`LineSteps`]. The cells are exactly
+    /// those of [`line_cells`], and the line looks the same drawn in either direction. Cells
+    /// replace what was there (no box-glyph merging). Cells outside the grid are skipped, and the
+    /// walk stops as soon as the line has gone past the right or bottom edge, since it cannot
+    /// come back. A line that starts far outside the grid jumps straight to its first cell inside
+    /// it, so the cost is proportional to the visible part plus a logarithmic search, whatever
+    /// the endpoints are.
+    fn draw_line(&mut self, start: UVec2, end: UVec2, steps: LineSteps, cell: Cell) {
+        let width = self.width();
+        let height = self.height();
+        let moves_right = end.x >= start.x;
+        let moves_down = end.y >= start.y;
+        let mut cells = line_cells(start, end, steps);
+        cells.skip_to_inside(width, height);
+        for position in cells {
+            let past_right_edge = moves_right && position.x >= width;
+            let past_bottom_edge = moves_down && position.y >= height;
+            if past_right_edge || past_bottom_edge {
+                break;
+            }
+            self.set(position.x, position.y, cell);
         }
     }
 
