@@ -20,7 +20,7 @@ use bevy::{
 };
 use bevy_save_state::SaveStateAppExt;
 
-pub use draw::{CellRectangle, DrawTarget, LineStyle};
+pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
 pub use font::{GlyphFonts, GridFont};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use layers::GridLayer;

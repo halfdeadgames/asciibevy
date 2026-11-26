@@ -73,6 +73,25 @@ impl LineStyle {
     }
 }
 
+/// The way a bar from [`DrawTarget::draw_bar`] fills up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarDirection {
+    /// Starts at the left edge and grows right.
+    LeftToRight,
+    /// Starts at the right edge and grows left.
+    RightToLeft,
+    /// Starts at the bottom edge and grows up.
+    BottomToTop,
+    /// Starts at the top edge and grows down.
+    TopToBottom,
+}
+
+impl BarDirection {
+    fn is_horizontal(self) -> bool {
+        matches!(self, Self::LeftToRight | Self::RightToLeft)
+    }
+}
+
 /// A grid that cells can be read from and written to, plus drawing helpers built on that.
 ///
 /// Implemented for [`GridCanvas`] and for the item of [`GridWriter`](super::GridWriter) queries.
@@ -113,6 +132,35 @@ pub trait DrawTarget {
             if let Some(cell) = self.get(x, y).copied() {
                 self.set(x, y, dim_cell(cell, amount));
             }
+        }
+    }
+
+    /// Draws a bar that fills `rectangle` up to `fill`, in steps of one eighth of a cell.
+    ///
+    /// `fill` is a fraction: below 0.0 and NaN count as 0.0, above 1.0 counts as 1.0. The bar is
+    /// as long as the rectangle is wide (horizontal directions) or tall (vertical directions),
+    /// and every row or column across its thickness gets the same cells. Any `fill` above 0.0
+    /// shows at least one eighth, and the bar is completely full only when `fill` is 1.0 or more.
+    /// Filled parts use `filled` and the rest uses `empty`. Parts outside the grid are skipped,
+    /// and a rectangle with width or height 0 draws nothing.
+    fn draw_bar(
+        &mut self,
+        rectangle: CellRectangle,
+        direction: BarDirection,
+        fill: f32,
+        filled: Color,
+        empty: Color,
+    ) {
+        let length = if direction.is_horizontal() {
+            rectangle.width
+        } else {
+            rectangle.height
+        };
+        let filled_total = filled_eighths(fill, u64::from(length) * EIGHTHS_PER_CELL);
+        for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
+            let position = position_along_bar(rectangle, direction, x, y);
+            let eighths = eighths_in_cell(filled_total, position);
+            self.set(x, y, bar_cell(direction, eighths, filled, empty));
         }
     }
 
@@ -247,6 +295,69 @@ fn visible_cells(
     let columns = rectangle.x..rectangle.end_x().min(width);
     (rectangle.y..rectangle.end_y().min(height))
         .flat_map(move |y| columns.clone().map(move |x| (x, y)))
+}
+
+const EIGHTHS_PER_CELL: u64 = 8;
+
+/// Glyphs whose left 1 to 7 eighths are filled.
+const LEFT_EIGHTHS_GLYPHS: [char; 7] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+
+/// Glyphs whose lower 1 to 7 eighths are filled.
+const LOWER_EIGHTHS_GLYPHS: [char; 7] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
+
+/// How many eighths of a bar of `total_eighths` are filled for `fill`.
+fn filled_eighths(fill: f32, total_eighths: u64) -> u64 {
+    if total_eighths == 0 || fill.is_nan() || fill <= 0.0 {
+        return 0;
+    }
+    if fill >= 1.0 {
+        return total_eighths;
+    }
+    let scaled = (f64::from(fill) * total_eighths as f64).round() as u64;
+    scaled.clamp(1, total_eighths - 1)
+}
+
+/// Zero-based distance in cells from the edge the bar starts at.
+///
+/// `x` and `y` must lie inside `rectangle`.
+fn position_along_bar(rectangle: CellRectangle, direction: BarDirection, x: u32, y: u32) -> u32 {
+    match direction {
+        BarDirection::LeftToRight => x - rectangle.x,
+        BarDirection::RightToLeft => rectangle.width - 1 - (x - rectangle.x),
+        BarDirection::TopToBottom => y - rectangle.y,
+        BarDirection::BottomToTop => rectangle.height - 1 - (y - rectangle.y),
+    }
+}
+
+/// How many eighths (0 to 8) of the cell at `position` are filled.
+fn eighths_in_cell(filled_total: u64, position: u32) -> u8 {
+    let before = u64::from(position) * EIGHTHS_PER_CELL;
+    filled_total.saturating_sub(before).min(EIGHTHS_PER_CELL) as u8
+}
+
+/// The cell of a bar with `eighths` (0 to 8) filled, counted from the bar's starting edge.
+fn bar_cell(direction: BarDirection, eighths: u8, filled: Color, empty: Color) -> Cell {
+    let table_index = |count: u8| usize::from(count - 1);
+    match eighths {
+        0 => Cell::new(' ', empty, empty),
+        1..=7 => match direction {
+            BarDirection::LeftToRight => {
+                Cell::new(LEFT_EIGHTHS_GLYPHS[table_index(eighths)], filled, empty)
+            }
+            BarDirection::BottomToTop => {
+                Cell::new(LOWER_EIGHTHS_GLYPHS[table_index(eighths)], filled, empty)
+            }
+            BarDirection::RightToLeft => {
+                Cell::new(LEFT_EIGHTHS_GLYPHS[table_index(8 - eighths)], empty, filled)
+            }
+            BarDirection::TopToBottom => Cell::new(
+                LOWER_EIGHTHS_GLYPHS[table_index(8 - eighths)],
+                empty,
+                filled,
+            ),
+        },
+        _ => Cell::new('█', filled, empty),
+    }
 }
 
 fn clamp_dim_amount(amount: f32) -> f32 {
@@ -1197,6 +1308,218 @@ mod tests {
             LineStyle::Single,
         );
         assert_eq!(all_rows(&canvas), ["┌───", "│   ", "└───"]);
+    }
+
+    const BAR_FILLED: Color = Color::srgb(0.0, 1.0, 0.0);
+    const BAR_EMPTY: Color = Color::srgb(0.0, 0.0, 1.0);
+
+    fn bar_on(
+        width: u32,
+        height: u32,
+        rectangle: CellRectangle,
+        direction: BarDirection,
+        fill: f32,
+    ) -> GridCanvas {
+        let mut canvas = blank_canvas(width, height);
+        canvas.draw_bar(rectangle, direction, fill, BAR_FILLED, BAR_EMPTY);
+        canvas
+    }
+
+    fn horizontal_bar(direction: BarDirection, fill: f32) -> GridCanvas {
+        bar_on(3, 1, CellRectangle::new(0, 0, 3, 1), direction, fill)
+    }
+
+    #[test]
+    fn filled_eighths_rounds_to_the_nearest_eighth() {
+        assert_eq!(filled_eighths(0.0, 24), 0);
+        assert_eq!(filled_eighths(0.5, 24), 12);
+        assert_eq!(filled_eighths(0.3, 96), 29);
+        assert_eq!(filled_eighths(0.62, 96), 60);
+        assert_eq!(filled_eighths(0.45, 48), 22);
+        assert_eq!(filled_eighths(0.8, 48), 38);
+    }
+
+    #[test]
+    fn filled_eighths_shows_a_tiny_fill_and_keeps_almost_full_below_full() {
+        assert_eq!(filled_eighths(0.000_001, 24), 1);
+        assert_eq!(filled_eighths(0.999, 24), 23);
+        assert_eq!(filled_eighths(1.0, 24), 24);
+    }
+
+    #[test]
+    fn filled_eighths_clamps_out_of_range_and_nan_fills() {
+        assert_eq!(filled_eighths(7.0, 24), 24);
+        assert_eq!(filled_eighths(f32::INFINITY, 24), 24);
+        assert_eq!(filled_eighths(-3.0, 24), 0);
+        assert_eq!(filled_eighths(f32::NEG_INFINITY, 24), 0);
+        assert_eq!(filled_eighths(f32::NAN, 24), 0);
+        assert_eq!(filled_eighths(0.5, 0), 0);
+    }
+
+    #[test]
+    fn left_to_right_partial_cells_use_left_glyphs_with_filled_foreground() {
+        let canvas = horizontal_bar(BarDirection::LeftToRight, 0.5);
+        assert_eq!(row_text(&canvas, 0), "█▌ ");
+        let partial = canvas.get(1, 0).expect("cell exists");
+        assert_eq!(partial.foreground, BAR_FILLED);
+        assert_eq!(partial.background, BAR_EMPTY);
+        assert_eq!(
+            canvas.get(0, 0),
+            Some(&Cell::new('█', BAR_FILLED, BAR_EMPTY))
+        );
+        assert_eq!(
+            canvas.get(2, 0),
+            Some(&Cell::new(' ', BAR_EMPTY, BAR_EMPTY))
+        );
+    }
+
+    #[test]
+    fn every_left_to_right_eighth_has_its_glyph() {
+        for (index, glyph) in LEFT_EIGHTHS_GLYPHS.iter().enumerate() {
+            let fill = (index + 1) as f32 / 8.0;
+            let canvas = bar_on(
+                1,
+                1,
+                CellRectangle::new(0, 0, 1, 1),
+                BarDirection::LeftToRight,
+                fill,
+            );
+            assert_eq!(canvas.get(0, 0).map(|cell| cell.glyph), Some(*glyph));
+        }
+    }
+
+    #[test]
+    fn right_to_left_fills_from_the_right_with_swapped_colors() {
+        let canvas = horizontal_bar(BarDirection::RightToLeft, 0.5);
+        assert_eq!(row_text(&canvas, 0), " ▌█");
+        assert_eq!(
+            canvas.get(2, 0),
+            Some(&Cell::new('█', BAR_FILLED, BAR_EMPTY))
+        );
+        let partial = canvas.get(1, 0).expect("cell exists");
+        assert_eq!(partial.foreground, BAR_EMPTY);
+        assert_eq!(partial.background, BAR_FILLED);
+    }
+
+    #[test]
+    fn right_to_left_partial_glyph_leaves_the_right_k_eighths_filled() {
+        let canvas = bar_on(
+            1,
+            1,
+            CellRectangle::new(0, 0, 1, 1),
+            BarDirection::RightToLeft,
+            0.125,
+        );
+        assert_eq!(
+            canvas.get(0, 0),
+            Some(&Cell::new('▉', BAR_EMPTY, BAR_FILLED))
+        );
+    }
+
+    #[test]
+    fn bottom_to_top_fills_from_the_bottom_with_lower_glyphs() {
+        let canvas = bar_on(
+            1,
+            3,
+            CellRectangle::new(0, 0, 1, 3),
+            BarDirection::BottomToTop,
+            0.5,
+        );
+        assert_eq!(all_rows(&canvas), [" ", "▄", "█"]);
+        assert_eq!(
+            canvas.get(0, 1),
+            Some(&Cell::new('▄', BAR_FILLED, BAR_EMPTY))
+        );
+    }
+
+    #[test]
+    fn top_to_bottom_fills_from_the_top_with_swapped_colors() {
+        let canvas = bar_on(
+            1,
+            3,
+            CellRectangle::new(0, 0, 1, 3),
+            BarDirection::TopToBottom,
+            0.5,
+        );
+        assert_eq!(all_rows(&canvas), ["█", "▄", " "]);
+        assert_eq!(
+            canvas.get(0, 1),
+            Some(&Cell::new('▄', BAR_EMPTY, BAR_FILLED))
+        );
+    }
+
+    #[test]
+    fn a_thick_bar_repeats_the_same_cells_across_its_thickness() {
+        let canvas = bar_on(
+            4,
+            3,
+            CellRectangle::new(0, 0, 4, 3),
+            BarDirection::LeftToRight,
+            0.4,
+        );
+        assert_eq!(all_rows(&canvas), ["█▋  ", "█▋  ", "█▋  "]);
+        for y in 1..3 {
+            for x in 0..4 {
+                assert_eq!(canvas.get(x, y), canvas.get(x, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_partly_off_the_grid_is_clipped_and_keeps_its_position() {
+        let canvas = bar_on(
+            4,
+            2,
+            CellRectangle::new(2, 1, 6, 5),
+            BarDirection::LeftToRight,
+            0.5,
+        );
+        assert_eq!(all_rows(&canvas), ["    ", "  ██"]);
+        let from_the_right = bar_on(
+            4,
+            1,
+            CellRectangle::new(2, 0, 6, 1),
+            BarDirection::RightToLeft,
+            0.5,
+        );
+        assert_eq!(row_text(&from_the_right, 0), "    ");
+    }
+
+    #[test]
+    fn a_bar_fully_off_the_grid_or_empty_or_huge_never_panics() {
+        let mut canvas = blank_canvas(4, 2);
+        for direction in [
+            BarDirection::LeftToRight,
+            BarDirection::RightToLeft,
+            BarDirection::BottomToTop,
+            BarDirection::TopToBottom,
+        ] {
+            for rectangle in [
+                CellRectangle::new(10, 10, 3, 3),
+                CellRectangle::new(0, 0, 0, 2),
+                CellRectangle::new(0, 0, 4, 0),
+                CellRectangle::new(u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+            ] {
+                canvas.draw_bar(rectangle, direction, 0.7, BAR_FILLED, BAR_EMPTY);
+            }
+        }
+        assert_eq!(all_rows(&canvas), ["    ", "    "]);
+        canvas.draw_bar(
+            CellRectangle::new(0, 0, u32::MAX, u32::MAX),
+            BarDirection::LeftToRight,
+            f32::NAN,
+            BAR_FILLED,
+            BAR_EMPTY,
+        );
+        assert_eq!(all_rows(&canvas), ["    ", "    "]);
+        canvas.draw_bar(
+            CellRectangle::new(0, 0, u32::MAX, 1),
+            BarDirection::LeftToRight,
+            1.0,
+            BAR_FILLED,
+            BAR_EMPTY,
+        );
+        assert_eq!(row_text(&canvas, 0), "████");
     }
 
     #[test]

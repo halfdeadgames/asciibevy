@@ -11,8 +11,8 @@ use bevy::{
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::terminal::{
-    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, GridWriter, LineStyle,
-    TerminalGrid, TerminalSystems,
+    BarDirection, Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, GridWriter,
+    LineStyle, TerminalGrid, TerminalSystems,
 };
 
 const CARD_FONT: GridFont = GridFont::Saiksistt8x16;
@@ -37,6 +37,8 @@ const DRAWING_TOP_LEFT: Vec3 = Vec3::new(60.0, 10.0, 0.0);
 const FILL_FOREGROUND: Color = Color::srgb(0.4, 0.8, 0.4);
 const FILL_BACKGROUND: Color = Color::srgb(0.05, 0.2, 0.05);
 const DIM_BACKGROUND: Color = Color::srgb(0.8, 0.3, 0.2);
+const BAR_FILLED: Color = Color::srgb(0.9, 0.7, 0.2);
+const BAR_EMPTY: Color = Color::srgb(0.15, 0.15, 0.25);
 
 const PANEL_FOREGROUND: Color = Color::srgb(1.0, 0.9, 0.2);
 const PANEL_BACKGROUND: Color = Color::srgb(0.1, 0.1, 0.4);
@@ -266,7 +268,43 @@ fn build_drawing_demo() -> GridCanvas {
     draw_divider_boxes(&mut grid);
     draw_style_boxes(&mut grid);
     draw_crossings(&mut grid);
+    draw_bars(&mut grid);
     grid
+}
+
+/// One bar per direction, in the free area right of the style boxes and the crossings.
+fn draw_bars(grid: &mut GridCanvas) {
+    grid.write_text(36, 7, "Eighth-block bars", Color::WHITE, Color::BLACK);
+    let bars = [
+        (
+            CellRectangle::new(36, 8, 12, 1),
+            BarDirection::LeftToRight,
+            0.3,
+            (49, 8, "Left to right 0.3"),
+        ),
+        (
+            CellRectangle::new(36, 9, 12, 1),
+            BarDirection::RightToLeft,
+            0.62,
+            (49, 9, "Right to left 0.62"),
+        ),
+        (
+            CellRectangle::new(36, 15, 1, 6),
+            BarDirection::BottomToTop,
+            0.45,
+            (38, 15, "Bottom up 0.45"),
+        ),
+        (
+            CellRectangle::new(53, 15, 1, 6),
+            BarDirection::TopToBottom,
+            0.8,
+            (55, 15, "Top down 0.8"),
+        ),
+    ];
+    for (rectangle, direction, fill, (label_x, label_y, label)) in bars {
+        grid.draw_bar(rectangle, direction, fill, BAR_FILLED, BAR_EMPTY);
+        grid.write_text(label_x, label_y, label, Color::WHITE, Color::BLACK);
+    }
 }
 
 fn draw_fill_and_dim_examples(grid: &mut GridCanvas) {
