@@ -5,8 +5,9 @@
 //! [`GlyphSheetAppExt::register_glyph_sheet`](super::GlyphSheetAppExt::register_glyph_sheet); see
 //! [`GlyphSheetLayout`] for the layout file.
 //!
-//! Every loaded font becomes one array texture with a layer per glyph slot, ending with a
-//! generated fully white tile that paints cell backgrounds. A custom font also gets every
+//! Every loaded font becomes one atlas array texture that packs many glyphs into each layer, so
+//! it fits GPUs that allow only 256 layers of 2048 pixels (WebGL2, phones). The grid shader paints
+//! cell backgrounds itself, so no glyph is spent on them. A custom font also gets every
 //! character it lacks from the Saiksistt font whose cells look most like its own, resized to its
 //! cell size, so a sheet only needs to hold the glyphs it wants to change. A font that fails to
 //! load is logged and stays absent.
@@ -22,16 +23,12 @@ use std::{
 use bevy::{
     asset::{RenderAssetUsages, io::file::FileAssetReader},
     ecs::reflect::ReflectComponent,
-    image::{
-        CompressedImageFormats, ImageSampler, ImageType, TextureError, TextureReinterpretationError,
-    },
+    image::{CompressedImageFormats, ImageSampler, ImageType, TextureError},
     prelude::*,
-    render::{
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
-        renderer::RenderDevice,
-    },
+    render::{render_resource::TextureFormat, renderer::RenderDevice},
 };
 
+use super::atlas::{AtlasError, AtlasLayout, AtlasLimits, atlas_image, pack_glyphs};
 use super::character_list::{
     CharacterListError, first_row_with_wrong_length, first_slot_per_character, parse_character_list,
 };
@@ -40,8 +37,10 @@ use super::glyph_sheet::{
     GlyphSheetSource, SheetGeometry, code_page_437_slots, resize_nearest, restack_sheet,
 };
 
-/// Largest slot count a tile index (`u16`) can address.
+/// Largest slot count a glyph index (`u16`) can address.
 const MAXIMUM_SLOT_COUNT: usize = u16::MAX as usize + 1;
+const WEBGL2_MAXIMUM_TEXTURE_DIMENSION: u32 = 2048;
+const WEBGL2_MAXIMUM_TEXTURE_LAYERS: u32 = 256;
 const ASSETS_FOLDER: &str = "assets";
 const FALLBACK_GLYPH: char = '?';
 const BYTES_PER_PIXEL: usize = 4;
@@ -133,57 +132,79 @@ impl GridFont {
     }
 }
 
-/// One loaded font: a 2D array texture with one layer per glyph slot, and the character map.
+/// One loaded font: an atlas array texture holding many glyphs per layer, and the character map.
 #[derive(Clone, Debug)]
 pub struct LoadedFont {
-    tileset: Handle<Image>,
-    cell_size: UVec2,
+    atlas: Handle<Image>,
+    atlas_layout: AtlasLayout,
     slots: Vec<Option<char>>,
     slot_by_character: HashMap<char, u16>,
     fallback_glyph: char,
-    background_slot: u16,
 }
 
 impl LoadedFont {
-    /// Builds a font from its array texture, cell size, and slot list.
-    ///
-    /// `background_slot` is the slot of the solid tile; it should hold `None` in `slots` so no
-    /// character maps to it.
-    pub fn new(
-        tileset: Handle<Image>,
-        cell_size: UVec2,
+    /// Builds a font from its atlas texture, the layout the atlas was packed with, and its slot
+    /// list.
+    pub(crate) fn new(
+        atlas: Handle<Image>,
+        atlas_layout: AtlasLayout,
         slots: Vec<Option<char>>,
         fallback_glyph: char,
-        background_slot: u16,
     ) -> Self {
         let slot_by_character = first_slot_per_character(&slots);
         Self {
-            tileset,
-            cell_size,
+            atlas,
+            atlas_layout,
             slots,
             slot_by_character,
             fallback_glyph,
-            background_slot,
         }
     }
 
-    /// The array texture, one layer per slot.
-    pub fn tileset(&self) -> &Handle<Image> {
-        &self.tileset
+    /// A font without a real atlas texture, for tests of code that only reads slots and sizes.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        cell_size: UVec2,
+        slots: Vec<Option<char>>,
+        fallback_glyph: char,
+    ) -> Self {
+        let limits = AtlasLimits {
+            maximum_dimension: WEBGL2_MAXIMUM_TEXTURE_DIMENSION,
+            maximum_layers: WEBGL2_MAXIMUM_TEXTURE_LAYERS,
+        };
+        let glyph_count = u32::try_from(slots.len()).unwrap();
+        let layout = AtlasLayout::plan(cell_size, glyph_count, limits).unwrap();
+        Self::new(Handle::default(), layout, slots, fallback_glyph)
+    }
+
+    /// The atlas array texture, with many glyphs on each layer.
+    pub fn atlas(&self) -> &Handle<Image> {
+        &self.atlas
+    }
+
+    /// How the glyphs are arranged in the atlas.
+    pub(crate) fn atlas_layout(&self) -> &AtlasLayout {
+        &self.atlas_layout
+    }
+
+    /// The number of glyph slots, as the shader counts them.
+    pub(crate) fn glyph_count(&self) -> u32 {
+        u32::try_from(self.slots.len()).unwrap_or(u32::MAX)
     }
 
     /// Size of one cell in pixels.
     pub fn cell_size(&self) -> UVec2 {
-        self.cell_size
+        self.atlas_layout.cell_size()
     }
 
     /// Cell width divided by cell height: 1.0 for square cells, 0.5 for cells twice as tall as
     /// wide. Pass it to [`CenteredShape`](super::CenteredShape) so shapes look round on screen.
     pub fn cell_aspect(&self) -> f32 {
-        self.cell_size.x as f32 / self.cell_size.y as f32
+        let cell_size = self.cell_size();
+        cell_size.x as f32 / cell_size.y as f32
     }
 
-    /// The character in each slot, in slot order. `None` is an empty slot or the solid tile.
+    /// The character in each slot, in slot order. `None` is an empty slot.
     pub fn slots(&self) -> &[Option<char>] {
         &self.slots
     }
@@ -206,11 +227,6 @@ impl LoadedFont {
     /// Whether the fallback glyph has a slot. If not, missing characters draw slot 0.
     pub fn has_fallback_glyph(&self) -> bool {
         self.slot_by_character.contains_key(&self.fallback_glyph)
-    }
-
-    /// Slot of the fully filled tile that paints cell backgrounds.
-    pub fn background_slot(&self) -> u16 {
-        self.background_slot
     }
 }
 
@@ -318,22 +334,25 @@ pub enum FontLoadError {
         /// Slots in the font.
         slot_count: usize,
     },
-    /// More slots than this graphics card allows layers in one array texture.
-    ExceedsGpuLayerLimit {
-        /// Slots in the font.
-        slot_count: usize,
+    /// The glyphs need more atlas layers than this graphics card allows in one array texture.
+    AtlasTooLarge {
+        /// The layers the glyphs would need.
+        layers_needed: u32,
         /// The card's `max_texture_array_layers`.
         layer_limit: u32,
     },
-    /// The stacked texture is taller than a texture can be.
-    TilesetTooLarge {
+    /// One glyph cell has a zero side or does not fit in a single texture layer.
+    CellSizeUnusable {
         /// Size of one cell in pixels.
         cell_size: UVec2,
-        /// Slots in the font.
-        slot_count: usize,
+        /// The largest width or height of a texture layer.
+        maximum_dimension: u32,
     },
-    /// The restacked image could not become an array texture.
-    Reinterpret(TextureReinterpretationError),
+    /// The glyph pixels could not be packed into the atlas.
+    AtlasPacking {
+        /// What went wrong.
+        reason: String,
+    },
     /// The font name is a built-in name or was registered before.
     DuplicateName,
 }
@@ -407,23 +426,26 @@ impl fmt::Display for FontLoadError {
                 formatter,
                 "{slot_count} slots exceed the {MAXIMUM_SLOT_COUNT} a tile can address"
             ),
-            Self::ExceedsGpuLayerLimit {
-                slot_count,
+            Self::AtlasTooLarge {
+                layers_needed,
                 layer_limit,
             } => write!(
                 formatter,
-                "{slot_count} slots exceed this graphics card's limit of {layer_limit} texture \
-                 array layers"
+                "the glyphs need {layers_needed} atlas layers but this graphics card allows \
+                 {layer_limit} texture array layers"
             ),
-            Self::TilesetTooLarge {
+            Self::CellSizeUnusable {
                 cell_size,
-                slot_count,
+                maximum_dimension,
             } => write!(
                 formatter,
-                "{slot_count} slots of {}x{} pixels make a texture that is too tall",
+                "glyph cells of {}x{} pixels cannot be stored in textures of at most \
+                 {maximum_dimension} pixels per side",
                 cell_size.x, cell_size.y
             ),
-            Self::Reinterpret(source) => write!(formatter, "cannot build array texture: {source}"),
+            Self::AtlasPacking { reason } => {
+                write!(formatter, "cannot pack the glyph atlas: {reason}")
+            }
             Self::DuplicateName => write!(
                 formatter,
                 "the name is a built-in font or was registered before; keeping the first"
@@ -439,7 +461,6 @@ impl std::error::Error for FontLoadError {
             Self::Decode { source, .. } => Some(source.as_ref()),
             Self::CharacterList { source, .. } => Some(source),
             Self::LayoutParse { source, .. } => Some(source.as_ref()),
-            Self::Reinterpret(source) => Some(source),
             Self::MissingPixelData
             | Self::NotRgba8 { .. }
             | Self::UnsafePath { .. }
@@ -448,9 +469,40 @@ impl std::error::Error for FontLoadError {
             | Self::SlotCountMismatch { .. }
             | Self::TooFewSlots { .. }
             | Self::TooManySlots { .. }
-            | Self::ExceedsGpuLayerLimit { .. }
-            | Self::TilesetTooLarge { .. }
+            | Self::AtlasTooLarge { .. }
+            | Self::CellSizeUnusable { .. }
+            | Self::AtlasPacking { .. }
             | Self::DuplicateName => None,
+        }
+    }
+}
+
+impl FontLoadError {
+    fn from_atlas_error(error: AtlasError, limits: AtlasLimits) -> Self {
+        match error {
+            AtlasError::EmptyCell { cell_size } => Self::CellSizeUnusable {
+                cell_size,
+                maximum_dimension: limits.maximum_dimension,
+            },
+            AtlasError::CellLargerThanTexture {
+                cell_size,
+                maximum_dimension,
+            } => Self::CellSizeUnusable {
+                cell_size,
+                maximum_dimension,
+            },
+            AtlasError::TooManyLayers {
+                layers_needed,
+                layer_limit,
+            } => Self::AtlasTooLarge {
+                layers_needed,
+                layer_limit,
+            },
+            other @ (AtlasError::PixelDataMismatch { .. }
+            | AtlasError::GlyphsDoNotFit { .. }
+            | AtlasError::PackedSizeOverflow) => Self::AtlasPacking {
+                reason: other.to_string(),
+            },
         }
     }
 }
@@ -458,7 +510,6 @@ impl std::error::Error for FontLoadError {
 /// Glyphs on the CPU: one RGBA layer per slot, stacked in slot order.
 struct GlyphSet {
     cell_size: UVec2,
-    format: TextureFormat,
     fallback_glyph: char,
     slots: Vec<Option<char>>,
     pixels: Vec<u8>,
@@ -489,14 +540,6 @@ impl GlyphSet {
             self.slots.push(Some(*character));
             self.pixels.extend_from_slice(&layer);
         }
-    }
-
-    /// Appends a fully white, fully opaque tile mapped to no character and returns its slot.
-    fn append_solid_tile(&mut self) -> usize {
-        let length = self.layer_length();
-        self.pixels.extend(std::iter::repeat_n(u8::MAX, length));
-        self.slots.push(None);
-        self.slots.len() - 1
     }
 }
 
@@ -549,17 +592,20 @@ impl CharacterSource<'_> {
 }
 
 /// Loads the built-in fonts, then every registered sheet, synchronously. A failure is logged and
-/// that font stays absent. Without a render device (headless runs) the GPU layer limit is not
-/// checked, since nothing is drawn.
+/// that font stays absent. Without a render device (headless runs) the atlas is planned for the
+/// WebGL2 minimum limits, which every GPU meets.
 pub fn load_glyph_fonts(
     mut glyph_fonts: ResMut<GlyphFonts>,
     registrations: Res<GlyphSheetRegistrations>,
     mut images: ResMut<Assets<Image>>,
     render_device: Option<Res<RenderDevice>>,
 ) {
-    let layer_limit = render_device.map(|device| device.limits().max_texture_array_layers);
-    if let Some(layer_limit) = layer_limit {
-        info!("GPU max_texture_array_layers: {layer_limit}");
+    let limits = atlas_limits(render_device.as_deref());
+    if render_device.is_some() {
+        info!(
+            "GPU max_texture_dimension_2d: {}, max_texture_array_layers: {}",
+            limits.maximum_dimension, limits.maximum_layers
+        );
     }
     let assets_folder = FileAssetReader::get_base_path().join(ASSETS_FOLDER);
     let builtins = build_builtin_sets();
@@ -583,9 +629,17 @@ pub fn load_glyph_fonts(
         }
     }
     for (font, set) in builtins.into_iter().chain(customs) {
-        match finish_font(set, layer_limit, &mut images) {
+        match finish_font(set, limits, &mut images) {
             Ok(loaded) => {
-                info!("font {}: {} slots", font.name(), loaded.slots().len());
+                let layer_size = loaded.atlas_layout().layer_size();
+                info!(
+                    "font {}: {} slots, atlas {}x{} pixels in {} layers",
+                    font.name(),
+                    loaded.slots().len(),
+                    layer_size.x,
+                    layer_size.y,
+                    loaded.atlas_layout().layer_count()
+                );
                 if !loaded.has_fallback_glyph() {
                     warn!(
                         "font {} has no slot for its fallback glyph {:?}; missing characters \
@@ -782,68 +836,53 @@ fn build_glyph_set(
     }
     Ok(GlyphSet {
         cell_size: geometry.cell_size,
-        format: sheet.texture_descriptor.format,
         fallback_glyph,
         slots: characters.slots(grid.columns, slot_count)?,
         pixels: restack_sheet(data, width, geometry, grid),
     })
 }
 
-/// Adds the solid tile, checks the slot ceiling, and uploads the array texture.
-/// Builds the font's array texture. `layer_limit` is the GPU's array layer limit, or `None` to
-/// skip that check.
+/// Checks the slot ceiling, packs the glyphs into an atlas that stays within `limits`, and adds
+/// the atlas texture to `images`.
 fn finish_font(
-    mut set: GlyphSet,
-    layer_limit: Option<u32>,
+    set: GlyphSet,
+    limits: AtlasLimits,
     images: &mut Assets<Image>,
 ) -> Result<LoadedFont, FontLoadError> {
-    let solid_slot = set.append_solid_tile();
     let slot_count = set.slots.len();
-    if slot_count > MAXIMUM_SLOT_COUNT {
-        return Err(FontLoadError::TooManySlots { slot_count });
-    }
-    // The solid tile is the last slot, so a count within the ceiling also fits a `u16` and `u32`.
     let too_many = || FontLoadError::TooManySlots { slot_count };
-    let background_slot = u16::try_from(solid_slot).map_err(|_| too_many())?;
-    let layer_count = u32::try_from(slot_count).map_err(|_| too_many())?;
-    if let Some(layer_limit) = layer_limit
-        && layer_count > layer_limit
-    {
-        return Err(FontLoadError::ExceedsGpuLayerLimit {
-            slot_count,
-            layer_limit,
-        });
+    if slot_count > MAXIMUM_SLOT_COUNT {
+        return Err(too_many());
     }
-    let height =
-        set.cell_size
-            .y
-            .checked_mul(layer_count)
-            .ok_or(FontLoadError::TilesetTooLarge {
-                cell_size: set.cell_size,
-                slot_count,
-            })?;
-    let mut tileset = Image::new(
-        Extent3d {
-            width: set.cell_size.x,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        set.pixels,
-        set.format,
-        RenderAssetUsages::default(),
-    );
-    tileset.sampler = ImageSampler::nearest();
-    tileset
-        .reinterpret_stacked_2d_as_array(layer_count)
-        .map_err(FontLoadError::Reinterpret)?;
+    let glyph_count = u32::try_from(slot_count).map_err(|_| too_many())?;
+    let to_load_error = |error| FontLoadError::from_atlas_error(error, limits);
+    let layout = AtlasLayout::plan(set.cell_size, glyph_count, limits).map_err(to_load_error)?;
+    let packed_pixels = pack_glyphs(&layout, &set.pixels).map_err(to_load_error)?;
+    let atlas = images.add(atlas_image(&layout, packed_pixels));
     Ok(LoadedFont::new(
-        images.add(tileset),
-        set.cell_size,
+        atlas,
+        layout,
         set.slots,
         set.fallback_glyph,
-        background_slot,
     ))
+}
+
+/// The limits of the render device, or the smallest limits any supported GPU has (WebGL2) when
+/// there is no device, which is the case in tests and headless runs.
+fn atlas_limits(render_device: Option<&RenderDevice>) -> AtlasLimits {
+    match render_device {
+        Some(device) => {
+            let limits = device.limits();
+            AtlasLimits {
+                maximum_dimension: limits.max_texture_dimension_2d,
+                maximum_layers: limits.max_texture_array_layers,
+            }
+        }
+        None => AtlasLimits {
+            maximum_dimension: WEBGL2_MAXIMUM_TEXTURE_DIMENSION,
+            maximum_layers: WEBGL2_MAXIMUM_TEXTURE_LAYERS,
+        },
+    }
 }
 
 /// Index of the candidate that best matches `target`: the closest cell aspect ratio (width over
@@ -882,6 +921,8 @@ fn height_rank(target: UVec2, candidate: UVec2) -> (u32, bool) {
 
 #[cfg(test)]
 mod tests {
+    use bevy::render::render_resource::{Extent3d, TextureDimension};
+
     use super::*;
 
     fn glyph_set(cell_size: UVec2, characters: &[Option<char>], first_value: u8) -> GlyphSet {
@@ -893,7 +934,6 @@ mod tests {
         }
         GlyphSet {
             cell_size,
-            format: TextureFormat::Rgba8UnormSrgb,
             fallback_glyph: '?',
             slots: characters.to_vec(),
             pixels,
@@ -960,8 +1000,8 @@ mod tests {
     #[test]
     fn missing_fallback_glyph_is_detected() {
         let slots = vec![Some('a'), None];
-        let with = LoadedFont::new(Handle::default(), UVec2::new(8, 8), slots.clone(), 'a', 1);
-        let without = LoadedFont::new(Handle::default(), UVec2::new(8, 8), slots, '?', 1);
+        let with = LoadedFont::for_test(UVec2::new(8, 8), slots.clone(), 'a');
+        let without = LoadedFont::for_test(UVec2::new(8, 8), slots, '?');
         assert!(with.has_fallback_glyph());
         assert!(!without.has_fallback_glyph());
         assert_eq!(without.fallback_glyph(), '?');
@@ -979,7 +1019,7 @@ mod tests {
 
     #[test]
     fn loaded_font_reports_cell_size_and_aspect() {
-        let font = LoadedFont::new(Handle::default(), UVec2::new(8, 16), vec![None], '?', 0);
+        let font = LoadedFont::for_test(UVec2::new(8, 16), vec![None], '?');
         assert_eq!(font.cell_size(), UVec2::new(8, 16));
         assert!((font.cell_aspect() - 0.5).abs() < f32::EPSILON);
     }
@@ -1023,50 +1063,66 @@ mod tests {
     fn font_over_the_gpu_layer_limit_is_rejected() {
         let mut images = Assets::<Image>::default();
         let two_glyphs = || glyph_set(UVec2::new(2, 2), &[Some('a'), Some('b')], 1);
-        let rejected = finish_font(two_glyphs(), Some(2), &mut images);
+        // Two-pixel layers hold one 2x2 glyph each, so two glyphs need two layers.
+        let limits = |maximum_layers| AtlasLimits {
+            maximum_dimension: 2,
+            maximum_layers,
+        };
+        let rejected = finish_font(two_glyphs(), limits(1), &mut images);
         assert!(matches!(
             rejected,
-            Err(FontLoadError::ExceedsGpuLayerLimit {
-                slot_count: 3,
-                layer_limit: 2
+            Err(FontLoadError::AtlasTooLarge {
+                layers_needed: 2,
+                layer_limit: 1
             })
         ));
-        assert!(finish_font(two_glyphs(), Some(3), &mut images).is_ok());
-        assert!(finish_font(two_glyphs(), None, &mut images).is_ok());
+        assert!(finish_font(two_glyphs(), limits(2), &mut images).is_ok());
     }
 
     #[test]
-    fn solid_tile_is_the_last_slot_and_all_white() {
-        let mut set = glyph_set(UVec2::new(2, 2), &[Some('a'), Some('b')], 1);
-        let solid = set.append_solid_tile();
-        assert_eq!(solid, set.slots.len() - 1);
-        assert_eq!(set.slots[solid], None);
-        assert_eq!(set.layer(solid), &[u8::MAX; 16][..]);
+    fn a_font_fits_one_webgl2_layer_when_the_glyphs_are_small() {
+        let mut images = Assets::<Image>::default();
+        let slots = vec![Some('a'); 900];
+        let set = GlyphSet {
+            cell_size: UVec2::new(8, 16),
+            fallback_glyph: '?',
+            pixels: vec![0; slots.len() * 8 * 16 * BYTES_PER_PIXEL],
+            slots,
+        };
+        let limits = atlas_limits(None);
+        let loaded = finish_font(set, limits, &mut images).unwrap();
+        assert_eq!(loaded.atlas_layout().layer_count(), 1);
+        assert_eq!(loaded.glyph_count(), 900);
+        assert!(images.get(loaded.atlas()).is_some());
+    }
+
+    #[test]
+    fn atlas_errors_map_to_font_errors() {
+        let limits = atlas_limits(None);
+        let empty = AtlasError::EmptyCell {
+            cell_size: UVec2::new(0, 8),
+        };
+        assert!(matches!(
+            FontLoadError::from_atlas_error(empty, limits),
+            FontLoadError::CellSizeUnusable {
+                maximum_dimension: WEBGL2_MAXIMUM_TEXTURE_DIMENSION,
+                ..
+            }
+        ));
+        assert!(matches!(
+            FontLoadError::from_atlas_error(AtlasError::PackedSizeOverflow, limits),
+            FontLoadError::AtlasPacking { .. }
+        ));
     }
 
     #[test]
     fn slot_for_falls_back_to_the_fallback_glyph_then_slot_zero() {
         let slots = vec![Some('a'), Some('?'), Some('!'), None];
-        let font = LoadedFont::new(Handle::default(), UVec2::new(8, 8), slots.clone(), '!', 3);
+        let font = LoadedFont::for_test(UVec2::new(8, 8), slots.clone(), '!');
         assert_eq!(font.slot_for('a'), 0);
         assert_eq!(font.slot_for('Z'), 2);
-        assert_eq!(font.background_slot(), 3);
-        let without_fallback = LoadedFont::new(Handle::default(), UVec2::new(8, 8), slots, 'x', 3);
+        let without_fallback = LoadedFont::for_test(UVec2::new(8, 8), slots, 'x');
         assert_eq!(without_fallback.slot_for('Z'), 0);
-    }
-
-    #[test]
-    fn solid_tile_is_not_reachable_through_any_character() {
-        let font = LoadedFont::new(
-            Handle::default(),
-            UVec2::new(8, 8),
-            vec![Some('a'), None, None],
-            '?',
-            2,
-        );
-        for character in ['a', '?', '█', ' '] {
-            assert_ne!(font.slot_for(character), 2);
-        }
     }
 
     #[test]

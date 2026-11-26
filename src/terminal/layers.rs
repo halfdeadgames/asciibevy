@@ -1,80 +1,93 @@
-//! Drawing: every grid gets a background and a foreground `TilemapChunk` child.
+//! Drawing: every grid gets one `Mesh2d` child that a `GridMaterial` paints from the font's atlas
+//! and a per-cell data texture.
 
 use std::fmt;
 
 use bevy::{
+    asset::AssetMut,
     ecs::{lifecycle::Insert, reflect::ReflectComponent},
     prelude::*,
-    sprite_render::{AlphaMode2d, TileData, TilemapChunk, TilemapChunkTileData},
 };
 use bevy_save_state::RebuiltChild;
 
 use super::{
+    atlas::AtlasLayout,
+    cell_data::{cell_data_image, pack_cells, rewrite_cell},
     font::{GlyphFonts, GridFont, LoadedFont},
-    grid::{Cell, DirtyCells, PendingCells, TerminalGrid},
+    grid::{DirtyCells, PendingCells, TerminalGrid},
+    grid_material::GridMaterial,
 };
-
-const BACKGROUND_LOCAL_Z: f32 = 0.0;
-const FOREGROUND_LOCAL_Z: f32 = 0.1;
 
 /// Largest width or height, in cells, that a grid may have and still be drawn.
 pub const MAXIMUM_DRAWN_GRID_SIDE: u32 = 1024;
 
-/// Which of the two drawn layers a child entity of a grid is.
-#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
+/// Marks the child entity that draws its parent grid.
+#[derive(Component, Reflect, Default, Debug)]
 #[reflect(Component)]
-pub enum GridLayer {
-    /// Solid tiles tinted with each cell's background color.
-    Background,
-    /// Glyph tiles tinted with each cell's foreground color, drawn above the background.
-    Foreground,
-}
+pub(super) struct GridDrawing;
 
-impl GridLayer {
-    const ALL: [Self; 2] = [Self::Background, Self::Foreground];
+/// The cell data texture a grid's drawing child is painted from.
+#[derive(Component, Debug)]
+pub(super) struct CellDataImage(Handle<Image>);
 
-    const fn local_z(self) -> f32 {
-        match self {
-            Self::Background => BACKGROUND_LOCAL_Z,
-            Self::Foreground => FOREGROUND_LOCAL_Z,
-        }
-    }
-}
-
-/// Failure while rebuilding a grid's layers.
+/// A part a grid's drawing needs that was not found while rebuilding or updating it.
 #[derive(Debug)]
-enum LayerError {
-    MissingGlyphFonts,
-    MissingDirtyCells,
+enum MissingDrawingPart {
+    GlyphFonts,
+    DirtyCells,
+    Assets { asset_type: &'static str },
+    CellDataImage,
+    CellData,
+    Material,
 }
 
-impl fmt::Display for LayerError {
+impl fmt::Display for MissingDrawingPart {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingGlyphFonts => write!(formatter, "the GlyphFonts resource is missing"),
-            Self::MissingDirtyCells => {
+            Self::GlyphFonts => write!(formatter, "the GlyphFonts resource is missing"),
+            Self::DirtyCells => {
                 write!(formatter, "the grid has no DirtyCells component")
+            }
+            Self::Assets { asset_type } => {
+                write!(formatter, "the Assets<{asset_type}> resource is missing")
+            }
+            Self::CellDataImage => {
+                write!(
+                    formatter,
+                    "a drawing's cell data image is not in Assets<Image>"
+                )
+            }
+            Self::CellData => {
+                write!(formatter, "a drawing's cell data image has no pixel data")
+            }
+            Self::Material => {
+                write!(
+                    formatter,
+                    "a drawing's material is not in Assets<GridMaterial>"
+                )
             }
         }
     }
 }
 
-impl std::error::Error for LayerError {}
+impl std::error::Error for MissingDrawingPart {}
 
-struct LayerSpecification {
-    layer: GridLayer,
-    chunk: TilemapChunk,
-    tiles: TilemapChunkTileData,
-    translation: Vec3,
+/// Everything needed to spawn one drawing child, gathered before the world is changed.
+struct DrawingSpecification {
+    pixel_size: UVec2,
+    cell_data: Image,
+    atlas: Handle<Image>,
+    atlas_layout: AtlasLayout,
+    glyph_count: u32,
 }
 
-/// Queues a layer rebuild when a grid gets its font or its cells.
+/// Queues a drawing rebuild when a grid gets its font or its cells.
 ///
 /// The work runs as a world command so that a second trigger for the same insert sees the first
-/// one's children and replaces them instead of adding duplicates.
-pub fn queue_layer_rebuild(on: On<Insert<(GridFont, TerminalGrid)>>, mut commands: Commands) {
+/// one's child and replaces it instead of adding a duplicate.
+pub fn queue_drawing_rebuild(on: On<Insert<(GridFont, TerminalGrid)>>, mut commands: Commands) {
     let grid_entity = on.entity;
-    commands.queue(move |world: &mut World| rebuild_grid_layers(world, grid_entity));
+    commands.queue(move |world: &mut World| rebuild_grid_drawing(world, grid_entity));
 }
 
 type ChangedGridData = (
@@ -87,33 +100,45 @@ type ChangedGridData = (
 
 type GridOrDirtyCellsChanged = Or<(Changed<TerminalGrid>, Changed<DirtyCells>)>;
 
-/// Rewrites the changed tiles of every grid whose cells changed, without respawning.
+type DrawingHandles = (
+    &'static CellDataImage,
+    &'static MeshMaterial2d<GridMaterial>,
+);
+
+/// Rewrites the changed cells of every grid whose cells changed, without respawning.
 ///
-/// Only a layer that holds a tile that really differs is flagged changed, because Bevy re-uploads
-/// a whole layer whenever its tile data is flagged.
+/// The cell data image and the material are flagged changed only when at least one byte really
+/// differs, because Bevy re-uploads the whole texture whenever the image is flagged.
 ///
-/// A grid whose layers are missing or sized for other dimensions (it was resized, or could not
+/// A grid whose drawing is missing or sized for other dimensions (it was resized, or could not
 /// be drawn before) gets its font re-inserted instead, which triggers a full rebuild.
-pub fn sync_changed_grids(
+///
+/// # Errors
+///
+/// Returns an error when a drawing's image or material is gone from its asset collection.
+pub(super) fn sync_changed_grids(
     mut grids: Query<ChangedGridData, GridOrDirtyCellsChanged>,
-    mut layers: Query<(&GridLayer, &TilemapChunk, &mut TilemapChunkTileData)>,
-    layer_markers: Query<(), With<GridLayer>>,
+    drawings: Query<DrawingHandles, With<GridDrawing>>,
+    drawing_markers: Query<(), With<GridDrawing>>,
     glyph_fonts: Res<GlyphFonts>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<GridMaterial>>,
     mut commands: Commands,
-) {
+) -> Result {
     for (grid_entity, grid, mut dirty_cells, font, children) in &mut grids {
         let children = children.map(|children| &children[..]).unwrap_or_default();
         // A missing font was reported once when the font was inserted; re-inserting it on every
-        // edit would only repeat that warning. The layers of the previous font are removed so the
-        // grid shows blank instead of stale glyphs; a later valid font insert rebuilds them.
+        // edit would only repeat that warning. The drawing of the previous font is removed so
+        // the grid shows blank instead of stale glyphs; a later valid font insert rebuilds it.
         let Some(loaded) = glyph_fonts.get(font) else {
-            despawn_layers(children, &layer_markers, commands.reborrow());
+            despawn_drawings(children, &drawing_markers, commands.reborrow());
             continue;
         };
-        if !layers_match_grid(children, &grid, &layers) {
+        let Some((cell_data, material)) = matching_drawing(children, &grid, &drawings, &images)
+        else {
             commands.entity(grid_entity).insert(font.clone());
             continue;
-        }
+        };
         if !grid.is_consistent() {
             warn!(
                 "grid has {} cells for a {}x{} size; not redrawn",
@@ -127,30 +152,76 @@ pub fn sync_changed_grids(
         let taken_cells = dirty_cells.bypass_change_detection().take();
         let dirty_cells =
             effective_dirty_cells(grid.is_changed(), dirty_cells.is_changed(), taken_cells);
-        for &child in children {
-            // Grids may have children that are not layers.
-            let Ok((layer, _, mut tiles)) = layers.get_mut(child) else {
-                continue;
-            };
-            // Writing through the raw data keeps the layer unflagged unless a tile differed.
-            let raw_tiles = &mut tiles.bypass_change_detection().0;
-            if sync_layer_tiles(&grid, *layer, loaded, &dirty_cells, raw_tiles) {
-                tiles.set_changed();
-            }
+        if write_cell_data(&grid, loaded, &dirty_cells, &cell_data.0, &mut images)? {
+            flag_modified(&mut images, &cell_data.0, MissingDrawingPart::CellDataImage)?;
+            flag_modified(&mut materials, &material.0, MissingDrawingPart::Material)?;
+        }
+    }
+    Ok(())
+}
+
+fn despawn_drawings(
+    children: &[Entity],
+    drawing_markers: &Query<(), With<GridDrawing>>,
+    mut commands: Commands,
+) {
+    for &child in children {
+        if drawing_markers.contains(child) {
+            commands.entity(child).despawn();
         }
     }
 }
 
-fn despawn_layers(
+/// The grid's only drawing child, if it exists and its cell data has the grid's size.
+///
+/// Grids may have children that are not drawings.
+fn matching_drawing<'a>(
     children: &[Entity],
-    layer_markers: &Query<(), With<GridLayer>>,
-    mut commands: Commands,
-) {
-    for &child in children {
-        if layer_markers.contains(child) {
-            commands.entity(child).despawn();
-        }
+    grid: &TerminalGrid,
+    drawings: &'a Query<DrawingHandles, With<GridDrawing>>,
+    images: &Assets<Image>,
+) -> Option<(&'a CellDataImage, &'a MeshMaterial2d<GridMaterial>)> {
+    let mut found = children
+        .iter()
+        .filter_map(|&child| drawings.get(child).ok());
+    let drawing = found.next()?;
+    if found.next().is_some() {
+        return None;
     }
+    let image = images.get(&drawing.0.0)?;
+    let drawn_size = UVec2::new(image.width(), image.height());
+    (drawn_size == UVec2::new(grid.width(), grid.height())).then_some(drawing)
+}
+
+/// Writes the wanted cells into the cell data image without flagging it changed.
+///
+/// Returns whether any byte differed.
+fn write_cell_data(
+    grid: &TerminalGrid,
+    loaded: &LoadedFont,
+    dirty_cells: &PendingCells,
+    cell_data: &Handle<Image>,
+    images: &mut Assets<Image>,
+) -> Result<bool, MissingDrawingPart> {
+    let image = images
+        .get_mut_untracked(cell_data)
+        .ok_or(MissingDrawingPart::CellDataImage)?;
+    let data = image.data.as_mut().ok_or(MissingDrawingPart::CellData)?;
+    Ok(sync_cell_data(grid, loaded, dirty_cells, data))
+}
+
+/// Flags the asset changed so the renderer picks it up (see Bevy's `TilemapChunk`, which does
+/// the same for its tile data image and material).
+fn flag_modified<AssetType: Asset>(
+    assets: &mut Assets<AssetType>,
+    handle: &Handle<AssetType>,
+    missing: MissingDrawingPart,
+) -> Result<(), MissingDrawingPart> {
+    assets
+        .get_mut(handle)
+        .map(AssetMut::into_inner)
+        .map(|_| ())
+        .ok_or(missing)
 }
 
 /// Decides which cells to redraw. A grid that changed without its dirty list changing was
@@ -167,222 +238,170 @@ fn effective_dirty_cells(
     }
 }
 
-/// Brings one layer's tiles up to date and reports whether any tile differed.
-fn sync_layer_tiles(
+/// Brings the cell data bytes up to date and reports whether any byte differed.
+fn sync_cell_data(
     grid: &TerminalGrid,
-    layer: GridLayer,
     loaded: &LoadedFont,
     dirty_cells: &PendingCells,
-    current_tiles: &mut Vec<Option<TileData>>,
+    data: &mut Vec<u8>,
 ) -> bool {
     match dirty_cells {
-        PendingCells::All => rewrite_all_tiles(grid, layer, loaded, current_tiles),
-        PendingCells::Indices(indices) => {
-            rewrite_dirty_tiles(grid, layer, loaded, indices, current_tiles)
-        }
+        PendingCells::All => replace_all_cell_data(grid, loaded, data),
+        PendingCells::Indices(indices) => rewrite_dirty_cell_data(grid, loaded, indices, data),
     }
 }
 
-fn rewrite_all_tiles(
-    grid: &TerminalGrid,
-    layer: GridLayer,
-    loaded: &LoadedFont,
-    current_tiles: &mut Vec<Option<TileData>>,
-) -> bool {
-    let Some(new_tiles) = layer_tiles(grid, layer, loaded) else {
-        return false;
-    };
-    let unchanged = new_tiles.0.len() == current_tiles.len()
-        && new_tiles
-            .0
-            .iter()
-            .zip(current_tiles.iter())
-            .all(|(new_tile, current_tile)| {
-                tiles_look_the_same(new_tile.as_ref(), current_tile.as_ref())
-            });
-    if unchanged {
+fn replace_all_cell_data(grid: &TerminalGrid, loaded: &LoadedFont, data: &mut Vec<u8>) -> bool {
+    let wanted = pack_cells(grid.cells(), loaded);
+    if wanted == *data {
         return false;
     }
-    *current_tiles = new_tiles.0;
+    *data = wanted;
     true
 }
 
-fn rewrite_dirty_tiles(
+fn rewrite_dirty_cell_data(
     grid: &TerminalGrid,
-    layer: GridLayer,
     loaded: &LoadedFont,
     indices: &[usize],
-    current_tiles: &mut [Option<TileData>],
+    data: &mut [u8],
 ) -> bool {
-    let mut any_tile_changed = false;
-    for &grid_index in indices {
+    let mut any_byte_changed = false;
+    for &cell_index in indices {
         // Out-of-range indices cannot come from `set`, so they are ignored.
-        let (Some(cell), Some(chunk_index)) = (
-            grid.cells().get(grid_index),
-            chunk_index_of_cell(grid_index, grid.width(), grid.height()),
-        ) else {
+        let Some(cell) = grid.cells().get(cell_index) else {
             continue;
         };
-        let Some(current_tile) = current_tiles.get_mut(chunk_index) else {
-            continue;
-        };
-        let wanted_tile = tile_for_cell(layer, cell, loaded);
-        if !tiles_look_the_same(Some(&wanted_tile), current_tile.as_ref()) {
-            *current_tile = Some(wanted_tile);
-            any_tile_changed = true;
-        }
+        any_byte_changed |= rewrite_cell(data, cell_index, cell, loaded);
     }
-    any_tile_changed
+    any_byte_changed
 }
 
-/// Only the fields the grid sets are compared; `TileData` has no `PartialEq`.
-fn tiles_look_the_same(wanted: Option<&TileData>, current: Option<&TileData>) -> bool {
-    match (wanted, current) {
-        (Some(wanted), Some(current)) => {
-            wanted.tileset_index == current.tileset_index && wanted.color == current.color
-        }
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-fn tile_for_cell(layer: GridLayer, cell: &Cell, loaded: &LoadedFont) -> TileData {
-    let (tileset_index, color) = match layer {
-        GridLayer::Background => (loaded.background_slot(), cell.background),
-        GridLayer::Foreground => (loaded.slot_for(cell.glyph), cell.foreground),
-    };
-    TileData {
-        tileset_index,
-        color,
-        ..default()
-    }
-}
-
-/// Maps a top-down row-major grid index to the chunk's bottom-up index, or `None` outside it.
-fn chunk_index_of_cell(grid_index: usize, width: u32, height: u32) -> Option<usize> {
-    let (width, height) = (width as usize, height as usize);
-    let row_from_top = grid_index.checked_div(width)?;
-    if row_from_top >= height {
-        return None;
-    }
-    let column = grid_index % width;
-    Some((height - 1 - row_from_top) * width + column)
-}
-
-fn layers_match_grid(
-    children: &[Entity],
-    grid: &TerminalGrid,
-    layers: &Query<(&GridLayer, &TilemapChunk, &mut TilemapChunkTileData)>,
-) -> bool {
-    let grid_size = UVec2::new(grid.width(), grid.height());
-    let mut layer_count = 0;
-    for &child in children {
-        if let Ok((_, chunk, _)) = layers.get(child) {
-            if chunk.chunk_size != grid_size {
-                return false;
-            }
-            layer_count += 1;
-        }
-    }
-    layer_count == GridLayer::ALL.len()
-}
-
-fn rebuild_grid_layers(world: &mut World, grid_entity: Entity) -> Result {
-    match plan_layer_rebuild(world, grid_entity)? {
-        LayerRebuild::KeepCurrentLayers => {
-            // The kept layers no longer match the requested font, so a later sync must
-            // rewrite every tile rather than only the cells edited since.
+fn rebuild_grid_drawing(world: &mut World, grid_entity: Entity) -> Result {
+    match plan_drawing_rebuild(world, grid_entity)? {
+        DrawingRebuild::KeepCurrentDrawing => {
+            // The kept drawing no longer matches the requested font, so a later sync must
+            // rewrite every cell rather than only the cells edited since.
             let mut dirty_cells = world
                 .get_mut::<DirtyCells>(grid_entity)
-                .ok_or(LayerError::MissingDirtyCells)?;
+                .ok_or(MissingDrawingPart::DirtyCells)?;
             dirty_cells.bypass_change_detection().mark_all_dirty();
         }
-        LayerRebuild::ClearLayers => despawn_layer_children(world, grid_entity),
-        LayerRebuild::Replace(specifications) => {
-            despawn_layer_children(world, grid_entity);
-            for specification in specifications {
-                world.spawn((
-                    ChildOf(grid_entity),
-                    RebuiltChild,
-                    specification.layer,
-                    specification.chunk,
-                    specification.tiles,
-                    Transform::from_translation(specification.translation),
-                    Visibility::Inherited,
-                ));
-            }
-            // The new layers already show every cell. Bypassing change detection keeps the
+        DrawingRebuild::ClearDrawing => despawn_drawing_children(world, grid_entity),
+        DrawingRebuild::Replace(specification) => {
+            despawn_drawing_children(world, grid_entity);
+            spawn_drawing(world, grid_entity, *specification)?;
+            // The new drawing already shows every cell. Bypassing change detection keeps the
             // list from looking edited. The grid's own insert still makes the next sync treat
-            // it as All; that only compares identical tiles and uploads nothing.
+            // it as All; that only compares identical bytes and uploads nothing.
             let mut dirty_cells = world
                 .get_mut::<DirtyCells>(grid_entity)
-                .ok_or(LayerError::MissingDirtyCells)?;
+                .ok_or(MissingDrawingPart::DirtyCells)?;
             dirty_cells.bypass_change_detection().mark_clean();
         }
     }
     Ok(())
 }
 
-fn despawn_layer_children(world: &mut World, grid_entity: Entity) {
+fn assets_mut<AssetType: Asset>(
+    world: &mut World,
+) -> Result<Mut<'_, Assets<AssetType>>, MissingDrawingPart> {
+    world
+        .get_resource_mut::<Assets<AssetType>>()
+        .ok_or(MissingDrawingPart::Assets {
+            asset_type: std::any::type_name::<AssetType>(),
+        })
+}
+
+fn spawn_drawing(
+    world: &mut World,
+    grid_entity: Entity,
+    specification: DrawingSpecification,
+) -> Result<(), MissingDrawingPart> {
+    let cell_data = assets_mut::<Image>(world)?.add(specification.cell_data);
+    let material = assets_mut::<GridMaterial>(world)?.add(GridMaterial::new(
+        specification.atlas,
+        cell_data.clone(),
+        &specification.atlas_layout,
+        specification.glyph_count,
+    ));
+    let mesh =
+        assets_mut::<Mesh>(world)?.add(Rectangle::from_size(specification.pixel_size.as_vec2()));
+    world.spawn((
+        ChildOf(grid_entity),
+        RebuiltChild,
+        GridDrawing,
+        CellDataImage(cell_data),
+        Mesh2d(mesh),
+        MeshMaterial2d(material),
+        Transform::from_translation(drawing_translation(specification.pixel_size)),
+        Visibility::Inherited,
+    ));
+    Ok(())
+}
+
+fn despawn_drawing_children(world: &mut World, grid_entity: Entity) {
     let Some(children) = world.get::<Children>(grid_entity) else {
         return;
     };
-    let mut layer_children = Vec::new();
+    let mut drawing_children = Vec::new();
     for &child in children {
-        if world.get::<GridLayer>(child).is_some() {
-            layer_children.push(child);
+        if world.get::<GridDrawing>(child).is_some() {
+            drawing_children.push(child);
         }
     }
-    for child in layer_children {
+    for child in drawing_children {
         world.despawn(child);
     }
 }
 
-enum LayerRebuild {
-    Replace([LayerSpecification; 2]),
-    /// The grid cannot be drawn at all, so stale layers must not stay on screen.
-    ClearLayers,
+enum DrawingRebuild {
+    Replace(Box<DrawingSpecification>),
+    /// The grid cannot be drawn at all, so a stale drawing must not stay on screen.
+    ClearDrawing,
     /// Only the requested font is unavailable; the grid keeps showing its previous font.
-    KeepCurrentLayers,
+    KeepCurrentDrawing,
 }
 
-/// Decides what a rebuild does with the grid's layers.
+/// Decides what a rebuild does with the grid's drawing.
 ///
 /// A grid missing its font or cells component is normal while components arrive one at a time
 /// (savestate load), because the later insert triggers another rebuild.
-fn plan_layer_rebuild(world: &World, grid_entity: Entity) -> Result<LayerRebuild, LayerError> {
+fn plan_drawing_rebuild(
+    world: &World,
+    grid_entity: Entity,
+) -> Result<DrawingRebuild, MissingDrawingPart> {
     let glyph_fonts = world
         .get_resource::<GlyphFonts>()
-        .ok_or(LayerError::MissingGlyphFonts)?;
+        .ok_or(MissingDrawingPart::GlyphFonts)?;
     let (Some(grid), Some(font)) = (
         world.get::<TerminalGrid>(grid_entity),
         world.get::<GridFont>(grid_entity),
     ) else {
-        return Ok(LayerRebuild::ClearLayers);
+        return Ok(DrawingRebuild::ClearDrawing);
     };
     if let Some(problem) = undrawable_grid_problem(grid) {
         warn!("grid {grid_entity} is not drawn: {problem}");
-        return Ok(LayerRebuild::ClearLayers);
+        return Ok(DrawingRebuild::ClearDrawing);
     }
     let Some(loaded) = glyph_fonts.get(font) else {
         warn!(
-            "font {} is not loaded; grid {grid_entity} keeps its previous layers",
+            "font {} is not loaded; grid {grid_entity} keeps its previous drawing",
             font.name()
         );
-        return Ok(LayerRebuild::KeepCurrentLayers);
+        return Ok(DrawingRebuild::KeepCurrentDrawing);
     };
-    let specifications = GridLayer::ALL.map(|layer| layer_specification(layer, grid, loaded));
-    let [Some(background), Some(foreground)] = specifications else {
+    let Some(specification) = drawing_specification(grid, loaded) else {
         warn!("grid {grid_entity} is not drawn: its pixel size overflows");
-        return Ok(LayerRebuild::ClearLayers);
+        return Ok(DrawingRebuild::ClearDrawing);
     };
-    Ok(LayerRebuild::Replace([background, foreground]))
+    Ok(DrawingRebuild::Replace(Box::new(specification)))
 }
 
 /// Why a grid cannot be drawn, or `None` if it can.
 ///
-/// The GPU rejects zero-sized tilemaps, and the side cap keeps a corrupt savestate from
-/// allocating huge layers.
+/// The GPU rejects zero-sized textures, and the side cap keeps a corrupt savestate from
+/// allocating a huge cell data texture.
 fn undrawable_grid_problem(grid: &TerminalGrid) -> Option<String> {
     let (width, height) = (grid.width(), grid.height());
     if width == 0 || height == 0 {
@@ -402,25 +421,20 @@ fn undrawable_grid_problem(grid: &TerminalGrid) -> Option<String> {
     None
 }
 
-fn layer_specification(
-    layer: GridLayer,
-    grid: &TerminalGrid,
-    loaded: &LoadedFont,
-) -> Option<LayerSpecification> {
-    Some(LayerSpecification {
-        layer,
-        chunk: TilemapChunk {
-            chunk_size: UVec2::new(grid.width(), grid.height()),
-            tile_display_size: loaded.cell_size(),
-            tileset: loaded.tileset().clone(),
-            alpha_mode: AlphaMode2d::Blend,
-        },
-        tiles: layer_tiles(grid, layer, loaded)?,
-        translation: layer_translation(grid_pixel_size(grid, loaded.cell_size())?, layer),
+/// `None` when the pixel size overflows, which only a corrupt savestate can produce, or when
+/// the grid's cell count does not match its size.
+fn drawing_specification(grid: &TerminalGrid, loaded: &LoadedFont) -> Option<DrawingSpecification> {
+    let pixel_size = grid_pixel_size(grid, loaded.cell_size())?;
+    let packed_data = packed_cell_data(grid, loaded)?;
+    Some(DrawingSpecification {
+        pixel_size,
+        cell_data: cell_data_image(grid.width(), grid.height(), packed_data),
+        atlas: loaded.atlas().clone(),
+        atlas_layout: *loaded.atlas_layout(),
+        glyph_count: loaded.glyph_count(),
     })
 }
 
-/// `None` when the size overflows, which only a corrupt savestate can produce.
 fn grid_pixel_size(grid: &TerminalGrid, cell_size: UVec2) -> Option<UVec2> {
     Some(UVec2::new(
         grid.width().checked_mul(cell_size.x)?,
@@ -428,37 +442,24 @@ fn grid_pixel_size(grid: &TerminalGrid, cell_size: UVec2) -> Option<UVec2> {
     ))
 }
 
-/// A chunk is centered on its entity, so the layer sits half the grid size right of and below
+/// A mesh is centered on its entity, so the drawing sits half the grid size right of and below
 /// the grid entity, which marks the grid's top-left corner.
-fn layer_translation(pixel_size: UVec2, layer: GridLayer) -> Vec3 {
+fn drawing_translation(pixel_size: UVec2) -> Vec3 {
     let half = pixel_size.as_vec2() / 2.0;
-    Vec3::new(half.x, -half.y, layer.local_z())
+    Vec3::new(half.x, -half.y, 0.0)
 }
 
-/// Tiles for one layer in the chunk's bottom-up row order, or `None` if the grid's cell count
-/// does not match its size.
-fn layer_tiles(
-    grid: &TerminalGrid,
-    layer: GridLayer,
-    loaded: &LoadedFont,
-) -> Option<TilemapChunkTileData> {
-    if !grid.is_consistent() {
-        return None;
-    }
-    let tiles = grid
-        .cells()
-        .iter()
-        .map(|cell| Some(tile_for_cell(layer, cell, loaded)))
-        .collect();
-    Some(TilemapChunkTileData::from_y_down_tiles(
-        UVec2::new(grid.width(), grid.height()),
-        tiles,
-    ))
+/// The cell data bytes of the whole grid, rows top-down, or `None` if the grid's cell count does
+/// not match its size.
+fn packed_cell_data(grid: &TerminalGrid, loaded: &LoadedFont) -> Option<Vec<u8>> {
+    grid.is_consistent()
+        .then(|| pack_cells(grid.cells(), loaded))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::{cell_data::CELL_BYTES, grid::Cell};
 
     fn test_font() -> LoadedFont {
         let slots = vec![
@@ -469,41 +470,52 @@ mod tests {
             Some('?'),
             Some('█'),
         ];
-        LoadedFont::new(Handle::default(), UVec2::new(8, 16), slots, '?', 5)
+        LoadedFont::for_test(UVec2::new(8, 16), slots, '?')
+    }
+
+    fn plain_cell(glyph: char) -> Cell {
+        Cell::new(glyph, Color::WHITE, Color::BLACK)
+    }
+
+    fn glyph_slots(data: &[u8]) -> Vec<u8> {
+        data.chunks(CELL_BYTES).map(|texel| texel[0]).collect()
+    }
+
+    fn background_bytes(data: &[u8]) -> Vec<&[u8]> {
+        data.chunks(CELL_BYTES).map(|texel| &texel[8..12]).collect()
     }
 
     #[test]
-    fn rows_are_flipped_to_y_up() {
+    fn cells_keep_the_grids_top_down_order() {
         let mut grid = TerminalGrid::new(2, 2, Cell::default());
-        grid.set(0, 0, Cell::new('a', Color::WHITE, Color::BLACK));
-        grid.set(1, 0, Cell::new('b', Color::WHITE, Color::BLACK));
-        grid.set(0, 1, Cell::new('c', Color::WHITE, Color::BLACK));
-        grid.set(1, 1, Cell::new('d', Color::WHITE, Color::BLACK));
-        let tiles = layer_tiles(&grid, GridLayer::Foreground, &test_font()).unwrap();
-        let slots: Vec<u16> = tiles
-            .0
-            .iter()
-            .map(|tile| tile.map(|tile| tile.tileset_index).unwrap())
-            .collect();
-        // The bottom grid row (c, d) comes first in Y-up order.
-        assert_eq!(slots, vec![2, 3, 0, 1]);
+        grid.set(0, 0, plain_cell('a'));
+        grid.set(1, 0, plain_cell('b'));
+        grid.set(0, 1, plain_cell('c'));
+        grid.set(1, 1, plain_cell('d'));
+        let data = packed_cell_data(&grid, &test_font()).unwrap();
+        assert_eq!(glyph_slots(&data), vec![0, 1, 2, 3]);
     }
 
     #[test]
-    fn background_uses_solid_tile_and_cell_background() {
-        let background = Color::srgb(1.0, 0.0, 0.0);
-        let grid = TerminalGrid::new(1, 1, Cell::new('a', Color::WHITE, background));
-        let tiles = layer_tiles(&grid, GridLayer::Background, &test_font()).unwrap();
-        let tile = tiles.0[0].unwrap();
-        assert_eq!(tile.tileset_index, 5);
-        assert_eq!(tile.color, background);
+    fn cells_carry_their_foreground_and_background_bytes() {
+        let cell = Cell::new(
+            'a',
+            Color::srgba_u8(1, 2, 3, 4),
+            Color::srgba_u8(5, 6, 7, 8),
+        );
+        let grid = TerminalGrid::new(1, 1, cell);
+        let data = packed_cell_data(&grid, &test_font()).unwrap();
+        assert_eq!(&data[4..8], &[1, 2, 3, 4]);
+        assert_eq!(&data[8..12], &[5, 6, 7, 8]);
     }
 
     #[test]
     fn inconsistent_grid_draws_nothing() {
         let mut grid = TerminalGrid::new(2, 2, Cell::default());
         grid.truncate_cells_for_test();
-        assert!(layer_tiles(&grid, GridLayer::Foreground, &test_font()).is_none());
+        assert!(packed_cell_data(&grid, &test_font()).is_none());
+        assert!(drawing_specification(&grid, &test_font()).is_none());
+        assert!(undrawable_grid_problem(&grid).is_some());
     }
 
     #[test]
@@ -521,124 +533,78 @@ mod tests {
     }
 
     #[test]
-    fn chunk_index_flips_rows_on_a_non_square_grid() {
-        // 3 wide, 2 high: grid row 0 is the chunk's last row.
-        assert_eq!(chunk_index_of_cell(0, 3, 2), Some(3));
-        assert_eq!(chunk_index_of_cell(2, 3, 2), Some(5));
-        assert_eq!(chunk_index_of_cell(3, 3, 2), Some(0));
-        assert_eq!(chunk_index_of_cell(5, 3, 2), Some(2));
-        assert_eq!(chunk_index_of_cell(6, 3, 2), None);
-        assert_eq!(chunk_index_of_cell(0, 0, 0), None);
-    }
-
-    fn plain_cell(glyph: char) -> Cell {
-        Cell::new(glyph, Color::WHITE, Color::BLACK)
-    }
-
-    #[test]
-    fn grid_with_a_missing_font_loses_its_stale_layers() {
+    fn grid_with_a_missing_font_loses_its_stale_drawing() {
         use bevy::ecs::system::RunSystemOnce;
 
         let mut world = World::new();
         world.init_resource::<GlyphFonts>();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<GridMaterial>>();
         let grid = world
             .spawn((
                 TerminalGrid::new(2, 2, Cell::default()),
                 GridFont::named("not-registered"),
             ))
             .id();
-        let layer = world.spawn((GridLayer::Background, ChildOf(grid))).id();
-        world.run_system_once(sync_changed_grids).unwrap();
-        assert!(world.get_entity(layer).is_err());
+        let drawing = world.spawn((GridDrawing, ChildOf(grid))).id();
+        let sync_result: Result = world.run_system_once(sync_changed_grids).unwrap();
+        assert!(sync_result.is_ok());
+        assert!(world.get_entity(drawing).is_err());
         assert!(world.get_entity(grid).is_ok());
     }
 
     #[test]
-    fn foreground_edit_changes_one_foreground_tile_and_no_background_tile() {
+    fn foreground_edit_changes_exactly_one_cell() {
         let font = test_font();
         let mut grid = TerminalGrid::new(3, 2, plain_cell('a'));
-        let mut background = layer_tiles(&grid, GridLayer::Background, &font).unwrap().0;
-        let mut foreground = layer_tiles(&grid, GridLayer::Foreground, &font).unwrap().0;
-        let background_before = background.clone();
+        let mut data = packed_cell_data(&grid, &font).unwrap();
+        let before = data.clone();
         grid.set(1, 0, plain_cell('d'));
-        let dirty = PendingCells::Indices(vec![1]);
 
-        let background_changed =
-            sync_layer_tiles(&grid, GridLayer::Background, &font, &dirty, &mut background);
-        let foreground_changed =
-            sync_layer_tiles(&grid, GridLayer::Foreground, &font, &dirty, &mut foreground);
+        let changed = sync_cell_data(&grid, &font, &PendingCells::Indices(vec![1]), &mut data);
 
-        assert!(!background_changed);
-        assert!(foreground_changed);
-        assert!(
-            background
-                .iter()
-                .zip(&background_before)
-                .all(|(now, before)| tiles_look_the_same(now.as_ref(), before.as_ref()))
-        );
-        let letter_d_count = foreground
-            .iter()
-            .filter(|tile| tile.is_some_and(|tile| tile.tileset_index == 3))
-            .count();
-        assert_eq!(letter_d_count, 1);
-        // Grid (1, 0) is on the top row, which is the chunk's second row.
-        assert_eq!(foreground[4].map(|tile| tile.tileset_index), Some(3));
+        assert!(changed);
+        let differing_cells: Vec<usize> = data
+            .chunks(CELL_BYTES)
+            .zip(before.chunks(CELL_BYTES))
+            .enumerate()
+            .filter(|(_, (now, then))| now != then)
+            .map(|(cell_index, _)| cell_index)
+            .collect();
+        assert_eq!(differing_cells, vec![1]);
+        assert_eq!(background_bytes(&data), background_bytes(&before));
+        assert_eq!(glyph_slots(&data)[1], 3);
     }
 
     #[test]
-    fn rewriting_identical_cells_changes_no_tile() {
+    fn rewriting_identical_cells_changes_nothing() {
         let font = test_font();
         let grid = TerminalGrid::new(3, 2, plain_cell('a'));
-        let mut foreground = layer_tiles(&grid, GridLayer::Foreground, &font).unwrap().0;
+        let mut data = packed_cell_data(&grid, &font).unwrap();
         let some_indices = PendingCells::Indices(vec![0, 4]);
-        let layer = GridLayer::Foreground;
-        assert!(!sync_layer_tiles(
-            &grid,
-            layer,
-            &font,
-            &some_indices,
-            &mut foreground
-        ));
-        assert!(!sync_layer_tiles(
-            &grid,
-            layer,
-            &font,
-            &PendingCells::All,
-            &mut foreground
-        ));
+        assert!(!sync_cell_data(&grid, &font, &some_indices, &mut data));
+        assert!(!sync_cell_data(&grid, &font, &PendingCells::All, &mut data));
     }
 
     #[test]
     fn out_of_range_dirty_indices_are_ignored() {
         let font = test_font();
         let grid = TerminalGrid::new(3, 2, plain_cell('a'));
-        let mut foreground = layer_tiles(&grid, GridLayer::Foreground, &font).unwrap().0;
+        let mut data = packed_cell_data(&grid, &font).unwrap();
+        let before = data.clone();
         let stray = PendingCells::Indices(vec![6, 99]);
-        let layer = GridLayer::Foreground;
-        assert!(!sync_layer_tiles(
-            &grid,
-            layer,
-            &font,
-            &stray,
-            &mut foreground
-        ));
+        assert!(!sync_cell_data(&grid, &font, &stray, &mut data));
+        assert_eq!(data, before);
     }
 
     #[test]
-    fn full_redraw_replaces_differing_tiles() {
+    fn full_redraw_replaces_differing_cells() {
         let font = test_font();
         let mut grid = TerminalGrid::new(3, 2, plain_cell('a'));
-        let mut foreground = layer_tiles(&grid, GridLayer::Foreground, &font).unwrap().0;
+        let mut data = packed_cell_data(&grid, &font).unwrap();
         grid.set(0, 0, plain_cell('b'));
-        let layer = GridLayer::Foreground;
-        assert!(sync_layer_tiles(
-            &grid,
-            layer,
-            &font,
-            &PendingCells::All,
-            &mut foreground
-        ));
-        assert_eq!(foreground[3].map(|tile| tile.tileset_index), Some(1));
+        assert!(sync_cell_data(&grid, &font, &PendingCells::All, &mut data));
+        assert_eq!(glyph_slots(&data), vec![1, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -657,11 +623,19 @@ mod tests {
     }
 
     #[test]
-    fn layers_are_offset_to_the_top_left_corner() {
-        let pixel_size = UVec2::new(640, 400);
-        let background = layer_translation(pixel_size, GridLayer::Background);
-        let foreground = layer_translation(pixel_size, GridLayer::Foreground);
-        assert_eq!(background, Vec3::new(320.0, -200.0, 0.0));
-        assert!(foreground.z > background.z);
+    fn the_drawing_is_offset_to_the_top_left_corner() {
+        assert_eq!(
+            drawing_translation(UVec2::new(640, 400)),
+            Vec3::new(320.0, -200.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn pixel_size_multiplies_cells_by_cell_size() {
+        let grid = TerminalGrid::new(80, 25, Cell::default());
+        assert_eq!(
+            grid_pixel_size(&grid, UVec2::new(8, 16)),
+            Some(UVec2::new(640, 400))
+        );
     }
 }

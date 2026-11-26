@@ -192,6 +192,10 @@ impl AtlasLayout {
     }
 
     /// The rows of glyphs in each layer.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the atlas tests read the row count")
+    )]
     pub(crate) const fn rows_per_layer(&self) -> u32 {
         self.rows_per_layer
     }

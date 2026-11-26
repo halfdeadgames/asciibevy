@@ -106,7 +106,7 @@ mod tests {
 
     fn test_font() -> LoadedFont {
         let slots = vec![Some('a'), Some('b'), Some('?')];
-        LoadedFont::new(Handle::default(), UVec2::new(8, 16), slots, '?', 2)
+        LoadedFont::for_test(UVec2::new(8, 16), slots, '?')
     }
 
     fn cell(glyph: char, foreground: Color, background: Color) -> Cell {

@@ -1,12 +1,14 @@
-//! Terminal-style grids of glyphs, drawn with Bevy's built-in `TilemapChunk`.
+//! Terminal-style grids of glyphs, drawn with one mesh per grid.
 //!
 //! Build a grid with [`GridCanvas`], then spawn an entity with `TerminalGrid::from(canvas)`, a
 //! [`GridFont`], a `Transform` (the grid's top-left corner), a `Visibility`, and the `Saved`
-//! marker. The plugin gives it background and foreground layer children and keeps them in sync
-//! with the cells.
+//! marker. The plugin gives it one drawing child and keeps it in sync with the cells. The child
+//! is a `Mesh2d` painted by a custom material: a cell data texture holds each cell's glyph and
+//! colors, and a font atlas holds the glyphs, many to each array layer, so fonts fit GPUs with
+//! only 256 texture layers and 2048-pixel textures (WebGL2, phones).
 //!
 //! A spawned [`TerminalGrid`] is read-only. Edit it with a `Query<GridWriter>`, which records the
-//! changed cells in the grid's [`DirtyCells`] so only those tiles are redrawn.
+//! changed cells in the grid's [`DirtyCells`] so only those cells are rewritten.
 //!
 //! # Fonts
 //!
@@ -20,15 +22,7 @@
 //! resized to the sheet's cell size, so a sheet can hold only the glyphs it wants to change. A
 //! character that no font has draws the layout's fallback glyph.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "connected to font loading in a later step")
-)]
 mod atlas;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "connected to grid drawing in a later step")
-)]
 mod cell_data;
 mod character_list;
 mod draw;
@@ -37,28 +31,18 @@ mod draw;
 pub mod font;
 pub mod glyph_sheet;
 mod grid;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "connected to grid drawing in a later step")
-)]
 mod grid_material;
 mod layers;
 mod line;
 mod shape;
 
-use bevy::{
-    app::MainScheduleOrder,
-    ecs::schedule::ScheduleLabel,
-    prelude::*,
-    sprite_render::{TilemapChunk, TilemapChunkTileData},
-};
+use bevy::{app::MainScheduleOrder, ecs::schedule::ScheduleLabel, prelude::*};
 use bevy_save_state::SaveStateAppExt;
 
 pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
 pub use font::{GlyphFonts, GridFont};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
-pub use layers::GridLayer;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use shape::{CenteredShape, ShapeFill};
 
@@ -96,11 +80,12 @@ impl Plugin for TerminalPlugin {
             .register_saved_component::<Visibility>()
             .register_rebuilt_component::<InheritedVisibility>()
             .register_rebuilt_component::<ViewVisibility>()
-            .register_rebuilt_component::<GridLayer>()
-            .register_rebuilt_component::<TilemapChunk>()
-            .register_rebuilt_component::<TilemapChunkTileData>()
+            .register_rebuilt_component::<layers::GridDrawing>()
+            .register_rebuilt_component::<layers::CellDataImage>()
+            .register_rebuilt_component::<Mesh2d>()
+            .register_rebuilt_component::<MeshMaterial2d<grid_material::GridMaterial>>()
             .add_plugins(grid_material::GridMaterialPlugin)
-            .add_observer(layers::queue_layer_rebuild)
+            .add_observer(layers::queue_drawing_rebuild)
             .add_systems(
                 TerminalStartup,
                 font::load_glyph_fonts.in_set(TerminalSystems::LoadFonts),

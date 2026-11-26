@@ -52,7 +52,7 @@ The number of columns and rows comes from the image size, the cell size, the mar
 
 Your sheet only needs the glyphs you want to change. When it loads, every character that Saiksistt has and your sheet lacks is copied in from the Saiksistt font closest to your cell shape, resized to your cell size. A character that neither font has draws the layout's `fallback_glyph`.
 
-Cell backgrounds don't use a glyph from any sheet. Every font gets a generated solid tile for them, so a sheet's `█` can have gaps without showing through.
+Cell backgrounds don't use a glyph from any sheet. The grid shader paints them itself, so a sheet's `█` can have gaps without showing through.
 
 ## Glyphs the drawing helpers rely on
 
