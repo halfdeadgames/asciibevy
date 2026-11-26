@@ -109,11 +109,11 @@ pub fn first_row_with_wrong_length(text: &str, row_length: usize) -> Option<(usi
 }
 
 /// Maps each character to its first slot. Later duplicates are ignored.
-pub fn first_slot_per_character(slots: &[Option<char>]) -> HashMap<char, u16> {
+pub fn first_slot_per_character(slots: &[Option<char>]) -> HashMap<char, u32> {
     let mut slot_by_character = HashMap::new();
     for (index, slot) in slots.iter().enumerate() {
-        let Ok(slot_index) = u16::try_from(index) else {
-            // Slot indices beyond u16 cannot be stored in a tile, so later slots stay unmapped.
+        let Ok(slot_index) = u32::try_from(index) else {
+            // The cell data texture stores slots as u32, so later slots stay unmapped.
             break;
         };
         if let Some(character) = slot {
@@ -302,5 +302,17 @@ mod tests {
         assert_eq!(map.get(&'a'), Some(&0));
         assert_eq!(map.get(&'b'), Some(&2));
         assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn slots_beyond_sixteen_bits_stay_mapped() {
+        let slot_count = 70_000;
+        let slots: Vec<Option<char>> = (0x1_0000..0x1_0000 + slot_count)
+            .map(char::from_u32)
+            .collect();
+        let map = first_slot_per_character(&slots);
+        let last_character = char::from_u32(0x1_0000 + slot_count - 1).unwrap();
+        assert_eq!(map.get(&last_character), Some(&(slot_count - 1)));
+        assert_eq!(map.len(), 70_000);
     }
 }

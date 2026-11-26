@@ -26,7 +26,7 @@ fn pack_color(color: Color) -> u32 {
 /// The four texel channels of one cell: glyph slot, foreground, background, and a spare zero.
 pub(crate) fn pack_cell(cell: &Cell, font: &LoadedFont) -> [u32; 4] {
     [
-        u32::from(font.slot_for(cell.glyph)),
+        font.slot_for(cell.glyph),
         pack_color(cell.foreground),
         pack_color(cell.background),
         0,

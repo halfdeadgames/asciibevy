@@ -37,8 +37,8 @@ use super::glyph_sheet::{
     GlyphSheetSource, SheetGeometry, code_page_437_slots, resize_nearest, restack_sheet,
 };
 
-/// Largest slot count a glyph index (`u16`) can address.
-const MAXIMUM_SLOT_COUNT: usize = u16::MAX as usize + 1;
+/// Largest slot count the cell data texture's `u32` glyph channel can address.
+const MAXIMUM_SLOT_COUNT: usize = u32::MAX as usize;
 const WEBGL2_MAXIMUM_TEXTURE_DIMENSION: u32 = 2048;
 const WEBGL2_MAXIMUM_TEXTURE_LAYERS: u32 = 256;
 const ASSETS_FOLDER: &str = "assets";
@@ -138,7 +138,7 @@ pub struct LoadedFont {
     atlas: Handle<Image>,
     atlas_layout: AtlasLayout,
     slots: Vec<Option<char>>,
-    slot_by_character: HashMap<char, u16>,
+    slot_by_character: HashMap<char, u32>,
     fallback_glyph: char,
 }
 
@@ -211,7 +211,7 @@ impl LoadedFont {
 
     /// Slot of `character`. A character missing from the font gives the slot of the font's
     /// fallback glyph, and slot 0 if the font has no fallback glyph either.
-    pub fn slot_for(&self, character: char) -> u16 {
+    pub fn slot_for(&self, character: char) -> u32 {
         self.slot_by_character
             .get(&character)
             .or_else(|| self.slot_by_character.get(&self.fallback_glyph))
@@ -329,7 +329,7 @@ pub enum FontLoadError {
         /// Cells in the sheet.
         sheet_slots: usize,
     },
-    /// More slots than a `u16` tile index can address.
+    /// More slots than a `u32` glyph number can address.
     TooManySlots {
         /// Slots in the font.
         slot_count: usize,
@@ -424,7 +424,7 @@ impl fmt::Display for FontLoadError {
             ),
             Self::TooManySlots { slot_count } => write!(
                 formatter,
-                "{slot_count} slots exceed the {MAXIMUM_SLOT_COUNT} a tile can address"
+                "{slot_count} slots exceed the {MAXIMUM_SLOT_COUNT} a glyph number can address"
             ),
             Self::AtlasTooLarge {
                 layers_needed,
@@ -1157,6 +1157,17 @@ mod tests {
         assert_eq!(font.slot_for('Z'), 2);
         let without_fallback = LoadedFont::for_test(UVec2::new(8, 8), slots, 'x');
         assert_eq!(without_fallback.slot_for('Z'), 0);
+    }
+
+    #[test]
+    fn slot_for_reaches_slots_beyond_sixteen_bits() {
+        let slot_count = 70_000;
+        let slots: Vec<Option<char>> = (0x1_0000..0x1_0000 + slot_count)
+            .map(char::from_u32)
+            .collect();
+        let font = LoadedFont::for_test(UVec2::new(1, 1), slots, '?');
+        let last_character = char::from_u32(0x1_0000 + slot_count - 1).unwrap();
+        assert_eq!(font.slot_for(last_character), slot_count - 1);
     }
 
     #[test]
