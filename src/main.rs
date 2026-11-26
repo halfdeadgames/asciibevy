@@ -1,6 +1,8 @@
 mod demo;
 #[cfg(feature = "dev_tools")]
 mod dev_tools;
+#[cfg(feature = "input_driver")]
+mod drive_checks;
 mod performance_diagnostics;
 mod seeded_random;
 mod terminal;
@@ -35,7 +37,8 @@ fn main() -> AppExit {
         app.set_driver_state_handlers(
             bevy_save_state::save_state_system,
             bevy_save_state::load_state_system,
-        );
+        )
+        .add_plugins(drive_checks::DriveChecksPlugin);
     }
 
     #[cfg(feature = "inspector")]

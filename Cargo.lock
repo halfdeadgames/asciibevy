@@ -317,6 +317,7 @@ dependencies = [
  "bevy_save_state",
  "rand",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1228,7 +1229,7 @@ dependencies = [
 [[package]]
 name = "bevy_input_driver"
 version = "0.1.0"
-source = "git+https://github.com/halfdeadgames/bevy_input_driver#5b3c0731bdc9c069b735f1a57c8909114c4cc943"
+source = "git+https://github.com/halfdeadgames/bevy_input_driver#7b240fed27f1b0910cfdb4b178e5b15d37dc9874"
 dependencies = [
  "bevy",
  "bevy_winit",

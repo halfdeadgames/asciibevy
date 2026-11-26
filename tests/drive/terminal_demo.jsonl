@@ -1,5 +1,8 @@
 {"cmd":"wait_until_drawn"}
 {"cmd":"screenshot","path":"screenshots/terminal/01-start.png"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":0,"length":25},"equals":"Saiksistt 8x16 test card:"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":21,"column":1,"length":30},"equals":"Press Space to swap the colors"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Font box","row":0,"column":2,"length":12},"equals":" Font cycle "}
 {"cmd":"key_tap","key":"Space"}
 {"cmd":"wait_frames","frames":3}
 {"cmd":"screenshot","path":"screenshots/terminal/02-space.png"}
@@ -19,4 +22,6 @@
 {"cmd":"wait_frames","frames":3}
 {"cmd":"screenshot","path":"screenshots/terminal/07-tab-16x16.png"}
 {"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":21,"column":1,"length":30},"equals":"Press Space to swap the colors"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Font box","row":0,"column":2,"length":12},"equals":" Font cycle "}
 {"cmd":"quit"}
