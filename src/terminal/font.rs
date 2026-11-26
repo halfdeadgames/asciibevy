@@ -64,6 +64,13 @@ impl GridFont {
         }
     }
 
+    /// Cell width divided by cell height: 1.0 for square cells, 0.5 for cells twice as tall as
+    /// wide. Pass it to [`CenteredShape`](super::CenteredShape) so shapes look round on screen.
+    pub fn cell_aspect(self) -> f32 {
+        let size = self.cell_size();
+        size.x as f32 / size.y as f32
+    }
+
     /// File name without extension, shared by the sheet PNG and the character list.
     pub const fn file_stem(self) -> &'static str {
         match self {
@@ -440,6 +447,22 @@ mod tests {
     fn file_stems_and_sizes() {
         assert_eq!(GridFont::Saiksistt8x16.file_stem(), "saiksistt-8x16");
         assert_eq!(GridFont::Saiksistt16x32.cell_size(), UVec2::new(16, 32));
+    }
+
+    #[test]
+    fn cell_aspect_is_width_over_height() {
+        let expected = [
+            (GridFont::Saiksistt8x8, 1.0),
+            (GridFont::Saiksistt8x16, 0.5),
+            (GridFont::Saiksistt16x16, 1.0),
+            (GridFont::Saiksistt16x32, 0.5),
+        ];
+        for (font, aspect) in expected {
+            assert!(
+                (font.cell_aspect() - aspect).abs() < f32::EPSILON,
+                "{font:?}"
+            );
+        }
     }
 
     #[test]

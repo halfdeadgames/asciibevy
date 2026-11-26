@@ -240,12 +240,18 @@ impl DistanceMeasure {
     /// Symmetric, and 0.0 for equal cells. Differences are computed without overflow for any
     /// `u32` coordinates and converted to `f32` last.
     pub fn between(self, first: UVec2, second: UVec2) -> f32 {
-        let horizontal = first.x.abs_diff(second.x);
-        let vertical = first.y.abs_diff(second.y);
+        let horizontal = f64::from(first.x.abs_diff(second.x));
+        let vertical = f64::from(first.y.abs_diff(second.y));
+        self.of_differences(horizontal, vertical) as f32
+    }
+
+    /// The distance for non-negative horizontal and vertical differences. Shared with
+    /// [`CenteredShape`](super::CenteredShape) so that distances and shapes agree.
+    pub(super) fn of_differences(self, horizontal: f64, vertical: f64) -> f64 {
         match self {
-            Self::Euclidean => f64::from(horizontal).hypot(f64::from(vertical)) as f32,
-            Self::Manhattan => (u64::from(horizontal) + u64::from(vertical)) as f32,
-            Self::Chebyshev => horizontal.max(vertical) as f32,
+            Self::Euclidean => horizontal.hypot(vertical),
+            Self::Manhattan => horizontal + vertical,
+            Self::Chebyshev => horizontal.max(vertical),
         }
     }
 }

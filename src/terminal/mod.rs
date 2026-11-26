@@ -14,6 +14,7 @@ mod font;
 mod grid;
 mod layers;
 mod line;
+mod shape;
 
 use bevy::{
     prelude::*,
@@ -26,6 +27,7 @@ pub use font::{GlyphFonts, GridFont};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use layers::GridLayer;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
+pub use shape::{CenteredShape, ShapeFill};
 
 /// Ordering labels for the terminal's startup work.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]

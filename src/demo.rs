@@ -11,8 +11,9 @@ use bevy::{
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::terminal::{
-    BarDirection, Cell, CellRectangle, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas,
-    GridFont, GridWriter, LineSteps, LineStyle, TerminalGrid, TerminalSystems, line_cells,
+    BarDirection, Cell, CellRectangle, CenteredShape, DistanceMeasure, DrawTarget, GlyphFonts,
+    GridCanvas, GridFont, GridWriter, LineSteps, LineStyle, ShapeFill, TerminalGrid,
+    TerminalSystems, line_cells,
 };
 
 const CARD_FONT: GridFont = GridFont::Saiksistt8x16;
@@ -68,6 +69,28 @@ const DISTANCE_MARKER_B: UVec2 = UVec2::new(60, 8);
 const DISTANCE_TEXT_COLUMN: u32 = 55;
 const DISTANCE_TEXT_FIRST_ROW: u32 = 10;
 
+const SHAPES_FONT: GridFont = GridFont::Saiksistt8x16;
+const SHAPES_COLUMNS: u32 = 30;
+const SHAPES_ROWS: u32 = 13;
+// Right of the font box (which ends at x = 380 even with the 16x32 font) and below the FPS
+// overlay, whose graph reaches about y = 238: 240 by 208 pixels, so it spans x = 395 to 635 and
+// y = 225 to 17, just above the drawing demo, which starts at y = 10.
+const SHAPES_TOP_LEFT: Vec3 = Vec3::new(395.0, 225.0, 0.0);
+// A full block reads as a solid shape, where '#' leaves gaps between rows.
+const SHAPE_GLYPH: char = '█';
+const SHAPE_RADIUS_SMALL: f32 = 2.0;
+const SHAPE_RADIUS_LARGE: f32 = 4.0;
+const SHAPE_ROUND_CELL_ASPECT: f32 = 1.0;
+const SHAPES_UPPER_CENTER_ROW: u32 = 4;
+const SHAPES_LOWER_CENTER_ROW: u32 = 10;
+const SHAPES_UPPER_LABEL_ROW: u32 = 1;
+const SHAPES_LOWER_LABEL_ROW: u32 = 7;
+const SHAPES_CIRCLE_COLOR: Color = Color::srgb(0.4, 0.9, 1.0);
+const SHAPES_CORRECTED_COLOR: Color = Color::srgb(0.5, 1.0, 0.5);
+const SHAPES_DIAMOND_COLOR: Color = Color::srgb(1.0, 0.6, 0.2);
+const SHAPES_SQUARE_COLOR: Color = Color::srgb(1.0, 0.4, 0.9);
+const SHAPES_OUTLINE_COLOR: Color = Color::srgb(1.0, 1.0, 0.4);
+
 const PANEL_FOREGROUND: Color = Color::srgb(1.0, 0.9, 0.2);
 const PANEL_BACKGROUND: Color = Color::srgb(0.1, 0.1, 0.4);
 const BOX_FOREGROUND: Color = Color::srgb(0.6, 0.9, 1.0);
@@ -93,6 +116,11 @@ pub struct DrawingDemoGrid;
 #[reflect(Component, Default)]
 pub struct LinesDemoGrid;
 
+/// Marks the grid that shows centered shapes.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+pub struct ShapesDemoGrid;
+
 /// Spawns the demo grids and handles their keys.
 pub struct DemoPlugin;
 
@@ -102,6 +130,7 @@ impl Plugin for DemoPlugin {
             .register_saved_component::<FontCycleGrid>()
             .register_saved_component::<DrawingDemoGrid>()
             .register_saved_component::<LinesDemoGrid>()
+            .register_saved_component::<ShapesDemoGrid>()
             .add_systems(Startup, spawn_demo_grids.after(TerminalSystems::LoadFonts))
             .add_systems(
                 Update,
@@ -169,6 +198,15 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
         TerminalGrid::from(build_lines_demo()),
         GridFont::Saiksistt8x16,
         Transform::from_translation(LINES_TOP_LEFT),
+        Visibility::default(),
+        Saved,
+    ));
+    commands.spawn((
+        ShapesDemoGrid,
+        Name::new("Shapes demo"),
+        TerminalGrid::from(build_shapes_demo()),
+        SHAPES_FONT,
+        Transform::from_translation(SHAPES_TOP_LEFT),
         Visibility::default(),
         Saved,
     ));
@@ -340,6 +378,103 @@ fn build_lines_demo() -> GridCanvas {
     );
     draw_distances_panel(&mut grid);
     grid
+}
+
+/// A labeled shape: the label sits at (`label_x`, `label_y`) and the shape is drawn in `color`.
+struct ShapeExample {
+    label: &'static str,
+    label_x: u32,
+    label_y: u32,
+    shape: CenteredShape,
+    fill: ShapeFill,
+    color: Color,
+}
+
+fn build_shapes_demo() -> GridCanvas {
+    let mut grid = GridCanvas::new(SHAPES_COLUMNS, SHAPES_ROWS, Cell::default());
+    grid.write_text(0, 0, "Shapes demo", Color::WHITE, Color::BLACK);
+    for example in shape_examples(SHAPES_FONT.cell_aspect()) {
+        draw_shape_example(&mut grid, &example);
+    }
+    grid
+}
+
+/// The upper pair shows the same circle with and without the font's aspect, and the lower row
+/// shows the three measures at the font's aspect.
+fn shape_examples(corrected_aspect: f32) -> [ShapeExample; 5] {
+    let large = |center_x, measure| {
+        CenteredShape::new(
+            UVec2::new(center_x, SHAPES_LOWER_CENTER_ROW),
+            SHAPE_RADIUS_LARGE,
+            corrected_aspect,
+            measure,
+        )
+    };
+    [
+        ShapeExample {
+            label: "Aspect 1",
+            label_x: 0,
+            label_y: SHAPES_UPPER_LABEL_ROW,
+            shape: CenteredShape::circle(
+                UVec2::new(2, SHAPES_UPPER_CENTER_ROW),
+                SHAPE_RADIUS_SMALL,
+                SHAPE_ROUND_CELL_ASPECT,
+            ),
+            fill: ShapeFill::Filled,
+            color: SHAPES_CIRCLE_COLOR,
+        },
+        ShapeExample {
+            label: "Corrected",
+            label_x: 12,
+            label_y: SHAPES_UPPER_LABEL_ROW,
+            shape: CenteredShape::circle(
+                UVec2::new(16, SHAPES_UPPER_CENTER_ROW),
+                SHAPE_RADIUS_SMALL,
+                corrected_aspect,
+            ),
+            fill: ShapeFill::Filled,
+            color: SHAPES_CORRECTED_COLOR,
+        },
+        ShapeExample {
+            label: "Diamond",
+            label_x: 0,
+            label_y: SHAPES_LOWER_LABEL_ROW,
+            shape: large(4, DistanceMeasure::Manhattan),
+            fill: ShapeFill::Filled,
+            color: SHAPES_DIAMOND_COLOR,
+        },
+        ShapeExample {
+            label: "Square",
+            label_x: 10,
+            label_y: SHAPES_LOWER_LABEL_ROW,
+            shape: large(14, DistanceMeasure::Chebyshev),
+            fill: ShapeFill::Filled,
+            color: SHAPES_SQUARE_COLOR,
+        },
+        ShapeExample {
+            label: "Outline",
+            label_x: 20,
+            label_y: SHAPES_LOWER_LABEL_ROW,
+            shape: large(24, DistanceMeasure::Euclidean),
+            fill: ShapeFill::Outlined,
+            color: SHAPES_OUTLINE_COLOR,
+        },
+    ]
+}
+
+fn draw_shape_example(grid: &mut GridCanvas, example: &ShapeExample) {
+    grid.write_text(
+        example.label_x,
+        example.label_y,
+        example.label,
+        Color::WHITE,
+        Color::BLACK,
+    );
+    grid.draw_shape(
+        example.shape,
+        example.fill,
+        Cell::new(SHAPE_GLYPH, example.color, Color::BLACK),
+    );
 }
 
 /// Lines from `center` to every endpoint of [`LINES_FAN_OFFSETS`], then a marker on the center.

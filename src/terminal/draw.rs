@@ -16,6 +16,7 @@ use bevy::{
 use super::{
     grid::{Cell, GridCanvas, GridWriterItem},
     line::{LineSteps, line_cells},
+    shape::{CenteredShape, ShapeFill, shape_cells_within},
 };
 
 /// A rectangle of cells with its top-left corner at `x`, `y`.
@@ -189,6 +190,17 @@ pub trait DrawTarget {
             if past_right_edge || past_bottom_edge {
                 break;
             }
+            self.set(position.x, position.y, cell);
+        }
+    }
+
+    /// Draws `shape` with `cell`, solid or as a ring depending on `fill`.
+    ///
+    /// The cells are those of `shape_cells`, and replace what was there (no box-glyph merging).
+    /// Only the part of the shape's bounding box that overlaps the
+    /// grid is visited, so a huge or infinite radius costs no more than the grid's size.
+    fn draw_shape(&mut self, shape: CenteredShape, fill: ShapeFill, cell: Cell) {
+        for position in shape_cells_within(shape, fill, self.width(), self.height()) {
             self.set(position.x, position.y, cell);
         }
     }
