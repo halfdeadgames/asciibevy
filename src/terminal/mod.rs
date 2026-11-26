@@ -20,6 +20,11 @@
 //! resized to the sheet's cell size, so a sheet can hold only the glyphs it wants to change. A
 //! character that no font has draws the layout's fallback glyph.
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "connected to font loading in a later step")
+)]
+mod atlas;
 mod character_list;
 mod draw;
 // Public so the types the game does not import (`LoadedFont`, `GlyphSheetLayout`,
