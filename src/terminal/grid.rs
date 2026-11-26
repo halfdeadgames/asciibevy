@@ -36,6 +36,19 @@ pub struct TerminalGrid {
     width: u32,
     height: u32,
     cells: Vec<Cell>,
+    // Not saved: a loaded grid defaults to `All`, so it redraws fully.
+    #[reflect(ignore)]
+    dirty_cells: DirtyCells,
+}
+
+/// Which cells changed since the drawing code last looked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum DirtyCells {
+    /// Redraw every cell.
+    #[default]
+    All,
+    /// Row-major indices of changed cells. May hold duplicates.
+    Indices(Vec<usize>),
 }
 
 impl TerminalGrid {
@@ -46,6 +59,7 @@ impl TerminalGrid {
             width,
             height,
             cells: vec![fill; cell_count],
+            dirty_cells: DirtyCells::All,
         }
     }
 
@@ -76,15 +90,41 @@ impl TerminalGrid {
 
     /// Replaces the cell at `x`, `y`. Returns `false` and changes nothing outside the grid.
     pub fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
-        match self
-            .index_of(x, y)
-            .and_then(|index| self.cells.get_mut(index))
-        {
-            Some(slot) => {
-                *slot = cell;
-                true
+        let Some(index) = self.index_of(x, y) else {
+            return false;
+        };
+        let Some(slot) = self.cells.get_mut(index) else {
+            return false;
+        };
+        if *slot != cell {
+            *slot = cell;
+            self.record_dirty_cell(index);
+        }
+        true
+    }
+
+    /// Hands the drawing code the changed cells and starts a fresh empty list.
+    pub(super) fn take_dirty_cells(&mut self) -> DirtyCells {
+        std::mem::replace(&mut self.dirty_cells, DirtyCells::Indices(Vec::new()))
+    }
+
+    /// Forgets all pending changes, because the layers were just rebuilt from the full grid.
+    pub(super) fn mark_all_cells_clean(&mut self) {
+        self.dirty_cells = DirtyCells::Indices(Vec::new());
+    }
+
+    /// Makes the next sync rewrite every cell, because the drawn layers may be stale.
+    pub(super) fn mark_all_cells_dirty(&mut self) {
+        self.dirty_cells = DirtyCells::All;
+    }
+
+    fn record_dirty_cell(&mut self, index: usize) {
+        let redraw_all_above = self.cells.len() / 2;
+        if let DirtyCells::Indices(indices) = &mut self.dirty_cells {
+            indices.push(index);
+            if indices.len() > redraw_all_above {
+                self.dirty_cells = DirtyCells::All;
             }
-            None => false,
         }
     }
 
@@ -164,6 +204,50 @@ mod tests {
         assert_eq!(grid.get(2, 0).map(|cell| cell.glyph), Some('a'));
         assert_eq!(grid.get(3, 0).map(|cell| cell.glyph), Some('b'));
         assert_eq!(grid.get(0, 1).map(|cell| cell.glyph), Some(' '));
+    }
+
+    #[test]
+    fn new_grid_is_fully_dirty() {
+        let mut grid = TerminalGrid::new(3, 2, Cell::default());
+        assert_eq!(grid.take_dirty_cells(), DirtyCells::All);
+        assert_eq!(grid.take_dirty_cells(), DirtyCells::Indices(Vec::new()));
+    }
+
+    #[test]
+    fn changing_a_cell_records_its_index() {
+        let mut grid = TerminalGrid::new(3, 2, Cell::default());
+        grid.take_dirty_cells();
+        grid.set(2, 1, marked_cell('x'));
+        assert_eq!(grid.take_dirty_cells(), DirtyCells::Indices(vec![5]));
+    }
+
+    #[test]
+    fn setting_the_same_cell_records_nothing() {
+        let mut grid = TerminalGrid::new(3, 2, Cell::default());
+        grid.take_dirty_cells();
+        assert!(grid.set(1, 1, Cell::default()));
+        assert_eq!(grid.take_dirty_cells(), DirtyCells::Indices(Vec::new()));
+    }
+
+    #[test]
+    fn many_changes_switch_to_all() {
+        let mut grid = TerminalGrid::new(2, 2, Cell::default());
+        grid.take_dirty_cells();
+        grid.set(0, 0, marked_cell('a'));
+        grid.set(1, 0, marked_cell('b'));
+        assert_eq!(grid.take_dirty_cells(), DirtyCells::Indices(vec![0, 1]));
+        grid.set(0, 0, marked_cell('c'));
+        grid.set(1, 0, marked_cell('d'));
+        grid.set(0, 1, marked_cell('e'));
+        assert_eq!(grid.take_dirty_cells(), DirtyCells::All);
+    }
+
+    #[test]
+    fn out_of_bounds_set_records_nothing() {
+        let mut grid = TerminalGrid::new(3, 2, Cell::default());
+        grid.take_dirty_cells();
+        assert!(!grid.set(3, 0, marked_cell('x')));
+        assert_eq!(grid.take_dirty_cells(), DirtyCells::Indices(Vec::new()));
     }
 
     #[test]
