@@ -1,9 +1,22 @@
-//! Font choice per grid and the loaded glyph textures.
+//! Font choice per grid, the loaded glyph textures, and how fonts are built.
+//!
+//! A [`GridFont`] is only a name. The four Saiksistt fonts are embedded in the program and always
+//! present. Register your own sheet with
+//! [`GlyphSheetAppExt::register_glyph_sheet`](super::GlyphSheetAppExt::register_glyph_sheet); see
+//! [`GlyphSheetLayout`] for the layout file.
+//!
+//! Every loaded font becomes one array texture with a layer per glyph slot, ending with a
+//! generated fully white tile that paints cell backgrounds. A custom font also gets every
+//! character it lacks from the Saiksistt font whose cells look most like its own, resized to its
+//! cell size, so a sheet only needs to hold the glyphs it wants to change. A font that fails to
+//! load is logged and stays absent.
 
 use std::{
-    collections::HashMap,
+    borrow::Cow,
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
     fmt, fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use bevy::{
@@ -14,7 +27,7 @@ use bevy::{
     },
     prelude::*,
     render::{
-        render_resource::{Extent3d, TextureDimension},
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
         renderer::RenderDevice,
     },
 };
@@ -22,73 +35,98 @@ use bevy::{
 use super::character_list::{
     CharacterListError, first_row_with_wrong_length, first_slot_per_character, parse_character_list,
 };
+use super::glyph_sheet::{
+    CODE_PAGE_437_SLOT_COUNT, CharacterOrder, GlyphSheetLayout, GlyphSheetRegistrations,
+    GlyphSheetSource, SheetGeometry, code_page_437_slots, resize_nearest, restack_sheet,
+};
 
-/// Glyphs per row of a sheet PNG.
-const SHEET_COLUMNS: u32 = 16;
 /// Largest slot count a tile index (`u16`) can address.
 const MAXIMUM_SLOT_COUNT: usize = u16::MAX as usize + 1;
-const FONT_FOLDER: &str = "assets/fonts/saiksistt";
-const FULL_BLOCK: char = '█';
-const FALLBACK_CHARACTER: char = '?';
+const ASSETS_FOLDER: &str = "assets";
+const FALLBACK_GLYPH: char = '?';
+const BYTES_PER_PIXEL: usize = 4;
 
-/// Which bitmap font a grid is drawn with. Replace the component to switch fonts.
-#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[reflect(Component)]
-pub enum GridFont {
-    /// 8 by 8 pixel cells.
-    Saiksistt8x8,
-    /// 8 by 16 pixel cells.
-    Saiksistt8x16,
-    /// 16 by 16 pixel cells.
-    Saiksistt16x16,
-    /// 16 by 32 pixel cells.
-    Saiksistt16x32,
+const NAME_8X8: &str = "saiksistt-8x8";
+const NAME_8X16: &str = "saiksistt-8x16";
+const NAME_16X16: &str = "saiksistt-16x16";
+const NAME_16X32: &str = "saiksistt-16x32";
+
+/// A built-in font: its name, cell size, and the embedded sheet and character list.
+struct EmbeddedFont {
+    name: &'static str,
+    cell_size: UVec2,
+    sheet: &'static [u8],
+    list: &'static str,
 }
 
+const EMBEDDED_FONTS: [EmbeddedFont; 4] = [
+    EmbeddedFont {
+        name: NAME_8X8,
+        cell_size: UVec2::new(8, 8),
+        sheet: include_bytes!("../../assets/fonts/saiksistt/saiksistt-8x8.png"),
+        list: include_str!("../../assets/fonts/saiksistt/saiksistt-8x8.txt"),
+    },
+    EmbeddedFont {
+        name: NAME_8X16,
+        cell_size: UVec2::new(8, 16),
+        sheet: include_bytes!("../../assets/fonts/saiksistt/saiksistt-8x16.png"),
+        list: include_str!("../../assets/fonts/saiksistt/saiksistt-8x16.txt"),
+    },
+    EmbeddedFont {
+        name: NAME_16X16,
+        cell_size: UVec2::new(16, 16),
+        sheet: include_bytes!("../../assets/fonts/saiksistt/saiksistt-16x16.png"),
+        list: include_str!("../../assets/fonts/saiksistt/saiksistt-16x16.txt"),
+    },
+    EmbeddedFont {
+        name: NAME_16X32,
+        cell_size: UVec2::new(16, 32),
+        sheet: include_bytes!("../../assets/fonts/saiksistt/saiksistt-16x32.png"),
+        list: include_str!("../../assets/fonts/saiksistt/saiksistt-16x32.txt"),
+    },
+];
+
+/// Which bitmap font a grid is drawn with, by name. Replace the component to switch fonts.
+///
+/// The name must belong to a built-in or registered font, or the grid keeps its previous look.
+#[derive(Component, Reflect, Clone, Debug, PartialEq, Eq, Hash)]
+#[reflect(Component)]
+pub struct GridFont(Cow<'static, str>);
+
 impl GridFont {
-    /// Every font, in cycling order.
-    pub const ALL: [Self; 4] = [
-        Self::Saiksistt8x8,
-        Self::Saiksistt8x16,
-        Self::Saiksistt16x16,
-        Self::Saiksistt16x32,
+    /// Saiksistt with 8 by 8 pixel cells.
+    pub const SAIKSISTT_8X8: Self = Self::named_static(NAME_8X8);
+    /// Saiksistt with 8 by 16 pixel cells.
+    pub const SAIKSISTT_8X16: Self = Self::named_static(NAME_8X16);
+    /// Saiksistt with 16 by 16 pixel cells.
+    pub const SAIKSISTT_16X16: Self = Self::named_static(NAME_16X16);
+    /// Saiksistt with 16 by 32 pixel cells.
+    pub const SAIKSISTT_16X32: Self = Self::named_static(NAME_16X32);
+    /// Every Saiksistt font, smallest first.
+    pub const SAIKSISTT_ALL: [Self; 4] = [
+        Self::SAIKSISTT_8X8,
+        Self::SAIKSISTT_8X16,
+        Self::SAIKSISTT_16X16,
+        Self::SAIKSISTT_16X32,
     ];
 
-    /// Size of one cell in pixels.
-    pub const fn cell_size(self) -> UVec2 {
-        match self {
-            Self::Saiksistt8x8 => UVec2::new(8, 8),
-            Self::Saiksistt8x16 => UVec2::new(8, 16),
-            Self::Saiksistt16x16 => UVec2::new(16, 16),
-            Self::Saiksistt16x32 => UVec2::new(16, 32),
-        }
+    /// A font name known at compile time. Usable in `const` items.
+    pub const fn named_static(name: &'static str) -> Self {
+        Self(Cow::Borrowed(name))
     }
 
-    /// Cell width divided by cell height: 1.0 for square cells, 0.5 for cells twice as tall as
-    /// wide. Pass it to [`CenteredShape`](super::CenteredShape) so shapes look round on screen.
-    pub fn cell_aspect(self) -> f32 {
-        let size = self.cell_size();
-        size.x as f32 / size.y as f32
+    /// A font name built at run time.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API; the game itself only uses static names")
+    )]
+    pub fn named(name: impl Into<Cow<'static, str>>) -> Self {
+        Self(name.into())
     }
 
-    /// File name without extension, shared by the sheet PNG and the character list.
-    pub const fn file_stem(self) -> &'static str {
-        match self {
-            Self::Saiksistt8x8 => "saiksistt-8x8",
-            Self::Saiksistt8x16 => "saiksistt-8x16",
-            Self::Saiksistt16x16 => "saiksistt-16x16",
-            Self::Saiksistt16x32 => "saiksistt-16x32",
-        }
-    }
-
-    /// The next font in [`GridFont::ALL`], wrapping around after the last.
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Saiksistt8x8 => Self::Saiksistt8x16,
-            Self::Saiksistt8x16 => Self::Saiksistt16x16,
-            Self::Saiksistt16x16 => Self::Saiksistt16x32,
-            Self::Saiksistt16x32 => Self::Saiksistt8x8,
-        }
+    /// The font's name.
+    pub fn name(&self) -> &str {
+        &self.0
     }
 }
 
@@ -96,18 +134,33 @@ impl GridFont {
 #[derive(Clone, Debug)]
 pub struct LoadedFont {
     tileset: Handle<Image>,
+    cell_size: UVec2,
     slots: Vec<Option<char>>,
     slot_by_character: HashMap<char, u16>,
+    fallback_glyph: char,
+    background_slot: u16,
 }
 
 impl LoadedFont {
-    /// Builds a font from its array texture and slot list.
-    pub fn new(tileset: Handle<Image>, slots: Vec<Option<char>>) -> Self {
+    /// Builds a font from its array texture, cell size, and slot list.
+    ///
+    /// `background_slot` is the slot of the solid tile; it should hold `None` in `slots` so no
+    /// character maps to it.
+    pub fn new(
+        tileset: Handle<Image>,
+        cell_size: UVec2,
+        slots: Vec<Option<char>>,
+        fallback_glyph: char,
+        background_slot: u16,
+    ) -> Self {
         let slot_by_character = first_slot_per_character(&slots);
         Self {
             tileset,
+            cell_size,
             slots,
             slot_by_character,
+            fallback_glyph,
+            background_slot,
         }
     }
 
@@ -116,24 +169,45 @@ impl LoadedFont {
         &self.tileset
     }
 
-    /// The character in each slot, in slot order. `None` is an empty slot.
+    /// Size of one cell in pixels.
+    pub fn cell_size(&self) -> UVec2 {
+        self.cell_size
+    }
+
+    /// Cell width divided by cell height: 1.0 for square cells, 0.5 for cells twice as tall as
+    /// wide. Pass it to [`CenteredShape`](super::CenteredShape) so shapes look round on screen.
+    pub fn cell_aspect(&self) -> f32 {
+        self.cell_size.x as f32 / self.cell_size.y as f32
+    }
+
+    /// The character in each slot, in slot order. `None` is an empty slot or the solid tile.
     pub fn slots(&self) -> &[Option<char>] {
         &self.slots
     }
 
-    /// Slot of `character`. A character missing from the font gives the slot of `?`, and slot 0
-    /// if the font has no `?` either.
+    /// Slot of `character`. A character missing from the font gives the slot of the font's
+    /// fallback glyph, and slot 0 if the font has no fallback glyph either.
     pub fn slot_for(&self, character: char) -> u16 {
         self.slot_by_character
             .get(&character)
-            .or_else(|| self.slot_by_character.get(&FALLBACK_CHARACTER))
+            .or_else(|| self.slot_by_character.get(&self.fallback_glyph))
             .copied()
             .unwrap_or(0)
     }
 
-    /// Slot of the full block `█`, used to paint cell backgrounds.
+    /// The character drawn for characters the font lacks.
+    pub fn fallback_glyph(&self) -> char {
+        self.fallback_glyph
+    }
+
+    /// Whether the fallback glyph has a slot. If not, missing characters draw slot 0.
+    pub fn has_fallback_glyph(&self) -> bool {
+        self.slot_by_character.contains_key(&self.fallback_glyph)
+    }
+
+    /// Slot of the fully filled tile that paints cell backgrounds.
     pub fn background_slot(&self) -> u16 {
-        self.slot_for(FULL_BLOCK)
+        self.background_slot
     }
 }
 
@@ -144,9 +218,14 @@ pub struct GlyphFonts {
 }
 
 impl GlyphFonts {
-    /// The loaded font, or `None` if it failed to load.
-    pub fn get(&self, font: GridFont) -> Option<&LoadedFont> {
-        self.fonts.get(&font)
+    /// The loaded font, or `None` if it failed to load or was never registered.
+    pub fn get(&self, font: &GridFont) -> Option<&LoadedFont> {
+        self.fonts.get(font)
+    }
+
+    /// Every loaded font, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&GridFont, &LoadedFont)> {
+        self.fonts.iter()
     }
 }
 
@@ -165,7 +244,7 @@ pub enum FontLoadError {
         /// The file.
         path: PathBuf,
         /// The decoder error.
-        source: TextureError,
+        source: Box<TextureError>,
     },
     /// The character list is malformed.
     CharacterList {
@@ -174,8 +253,38 @@ pub enum FontLoadError {
         /// The parse error.
         source: CharacterListError,
     },
+    /// The RON layout file is malformed.
+    LayoutParse {
+        /// The file.
+        path: PathBuf,
+        /// The parse error, with its position.
+        source: Box<ron::error::SpannedError>,
+    },
     /// The decoded sheet has no CPU pixel data.
     MissingPixelData,
+    /// The decoded sheet is not 8-bit RGBA and could not be converted to it.
+    NotRgba8 {
+        /// Sheet width in pixels.
+        width: u32,
+        /// Sheet height in pixels.
+        height: u32,
+        /// The texture format the PNG decoded to.
+        format: TextureFormat,
+    },
+    /// A path from a layout is absolute or leaves the assets folder.
+    UnsafePath {
+        /// The rejected path, as written.
+        path: PathBuf,
+    },
+    /// The cells, margin, and spacing do not tile the sheet exactly.
+    SheetGrid {
+        /// Sheet width in pixels.
+        width: u32,
+        /// Sheet height in pixels.
+        height: u32,
+        /// The cell size, margin, and spacing that were tried.
+        geometry: SheetGeometry,
+    },
     /// A character list row does not hold one slot per sheet column.
     CharacterListRowLength {
         /// The character list file.
@@ -184,25 +293,39 @@ pub enum FontLoadError {
         line: usize,
         /// How many slots that row holds.
         slot_count: usize,
+        /// How many columns the sheet has.
+        columns: u32,
     },
-    /// Sheet size, pixel size, and slot count do not agree.
-    SheetShape {
-        /// Sheet width in pixels.
-        width: u32,
-        /// Sheet height in pixels.
-        height: u32,
-        /// Length of the pixel data in bytes.
-        data_length: usize,
+    /// The character list and the sheet hold different numbers of slots.
+    SlotCountMismatch {
+        /// The character list file.
+        path: PathBuf,
         /// Slots in the character list.
-        slot_count: usize,
+        list_slots: usize,
+        /// Cells in the sheet.
+        sheet_slots: usize,
+    },
+    /// A code page 437 sheet has fewer than 256 cells.
+    TooFewSlots {
+        /// Cells in the sheet.
+        sheet_slots: usize,
     },
     /// More slots than a `u16` tile index can address.
     TooManySlots {
-        /// Slots in the character list.
+        /// Slots in the font.
+        slot_count: usize,
+    },
+    /// The stacked texture is taller than a texture can be.
+    TilesetTooLarge {
+        /// Size of one cell in pixels.
+        cell_size: UVec2,
+        /// Slots in the font.
         slot_count: usize,
     },
     /// The restacked image could not become an array texture.
     Reinterpret(TextureReinterpretationError),
+    /// The font name is a built-in name or was registered before.
+    DuplicateName,
 }
 
 impl fmt::Display for FontLoadError {
@@ -217,32 +340,76 @@ impl fmt::Display for FontLoadError {
             Self::CharacterList { path, source } => {
                 write!(formatter, "bad character list {}: {source}", path.display())
             }
+            Self::LayoutParse { path, source } => {
+                write!(formatter, "bad layout file {}: {source}", path.display())
+            }
             Self::MissingPixelData => write!(formatter, "decoded sheet has no pixel data"),
+            Self::NotRgba8 {
+                width,
+                height,
+                format,
+            } => write!(
+                formatter,
+                "sheet {width}x{height} decoded as {format:?} and cannot be converted; an 8-bit \
+                 RGBA PNG is required"
+            ),
+            Self::UnsafePath { path } => write!(
+                formatter,
+                "path {} must be relative to the assets folder and must not contain `..`",
+                path.display()
+            ),
+            Self::SheetGrid {
+                width,
+                height,
+                geometry,
+            } => write!(
+                formatter,
+                "sheet {width}x{height} cannot be cut into {}x{} cells with margin {} and \
+                 spacing {}; the cells must tile the sheet exactly",
+                geometry.cell_size.x, geometry.cell_size.y, geometry.margin, geometry.spacing
+            ),
             Self::CharacterListRowLength {
                 path,
                 line,
                 slot_count,
+                columns,
             } => write!(
                 formatter,
-                "{} line {line} has {slot_count} slots instead of {SHEET_COLUMNS}; look for a \
-                 stray or invisible character",
+                "{} line {line} has {slot_count} slots instead of {columns}; look for a stray \
+                 or invisible character",
                 path.display()
             ),
-            Self::SheetShape {
-                width,
-                height,
-                data_length,
-                slot_count,
+            Self::SlotCountMismatch {
+                path,
+                list_slots,
+                sheet_slots,
             } => write!(
                 formatter,
-                "sheet {width}x{height} with {data_length} bytes does not fit the {slot_count} \
-                 slots in the character list"
+                "{} has {list_slots} slots but the sheet has {sheet_slots} cells",
+                path.display()
+            ),
+            Self::TooFewSlots { sheet_slots } => write!(
+                formatter,
+                "code page 437 needs {CODE_PAGE_437_SLOT_COUNT} cells but the sheet has \
+                 {sheet_slots}"
             ),
             Self::TooManySlots { slot_count } => write!(
                 formatter,
                 "{slot_count} slots exceed the {MAXIMUM_SLOT_COUNT} a tile can address"
             ),
+            Self::TilesetTooLarge {
+                cell_size,
+                slot_count,
+            } => write!(
+                formatter,
+                "{slot_count} slots of {}x{} pixels make a texture that is too tall",
+                cell_size.x, cell_size.y
+            ),
             Self::Reinterpret(source) => write!(formatter, "cannot build array texture: {source}"),
+            Self::DuplicateName => write!(
+                formatter,
+                "the name is a built-in font or was registered before; keeping the first"
+            ),
         }
     }
 }
@@ -251,27 +418,159 @@ impl std::error::Error for FontLoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Read { source, .. } => Some(source),
-            Self::Decode { source, .. } => Some(source),
+            Self::Decode { source, .. } => Some(source.as_ref()),
             Self::CharacterList { source, .. } => Some(source),
+            Self::LayoutParse { source, .. } => Some(source.as_ref()),
             Self::Reinterpret(source) => Some(source),
             Self::MissingPixelData
+            | Self::NotRgba8 { .. }
+            | Self::UnsafePath { .. }
+            | Self::SheetGrid { .. }
             | Self::CharacterListRowLength { .. }
-            | Self::SheetShape { .. }
-            | Self::TooManySlots { .. } => None,
+            | Self::SlotCountMismatch { .. }
+            | Self::TooFewSlots { .. }
+            | Self::TooManySlots { .. }
+            | Self::TilesetTooLarge { .. }
+            | Self::DuplicateName => None,
         }
     }
 }
 
-/// Loads all four fonts from the asset folder, synchronously. A failure is logged and that font
-/// stays absent.
-pub fn load_glyph_fonts(mut glyph_fonts: ResMut<GlyphFonts>, mut images: ResMut<Assets<Image>>) {
-    let folder = FileAssetReader::get_base_path().join(FONT_FOLDER);
-    for font in GridFont::ALL {
-        match load_font(font, &folder, &mut images) {
+/// Glyphs on the CPU: one RGBA layer per slot, stacked in slot order.
+struct GlyphSet {
+    cell_size: UVec2,
+    format: TextureFormat,
+    fallback_glyph: char,
+    slots: Vec<Option<char>>,
+    pixels: Vec<u8>,
+}
+
+impl GlyphSet {
+    fn layer_length(&self) -> usize {
+        self.cell_size.x as usize * self.cell_size.y as usize * BYTES_PER_PIXEL
+    }
+
+    fn layer(&self, slot: usize) -> &[u8] {
+        let length = self.layer_length();
+        &self.pixels[slot * length..(slot + 1) * length]
+    }
+
+    /// Appends, in the donor's slot order, every character this set lacks, resized to this set's
+    /// cell size. Own glyphs are never replaced.
+    fn append_missing_from(&mut self, donor: &Self) {
+        let mut known: HashSet<char> = self.slots.iter().flatten().copied().collect();
+        for (donor_slot, character) in donor.slots.iter().enumerate() {
+            let Some(character) = character else {
+                continue;
+            };
+            if !known.insert(*character) {
+                continue;
+            }
+            let layer = resize_nearest(donor.layer(donor_slot), donor.cell_size, self.cell_size);
+            self.slots.push(Some(*character));
+            self.pixels.extend_from_slice(&layer);
+        }
+    }
+
+    /// Appends a fully white, fully opaque tile mapped to no character and returns its slot.
+    fn append_solid_tile(&mut self) -> usize {
+        let length = self.layer_length();
+        self.pixels.extend(std::iter::repeat_n(u8::MAX, length));
+        self.slots.push(None);
+        self.slots.len() - 1
+    }
+}
+
+/// Where a font's characters come from.
+enum CharacterSource<'a> {
+    CodePage437,
+    List { path: &'a Path, text: &'a str },
+}
+
+impl CharacterSource<'_> {
+    /// One entry per cell of a sheet with `columns` columns and `slot_count` cells.
+    fn slots(&self, columns: u32, slot_count: usize) -> Result<Vec<Option<char>>, FontLoadError> {
+        match self {
+            Self::CodePage437 => {
+                if slot_count < CODE_PAGE_437_SLOT_COUNT {
+                    return Err(FontLoadError::TooFewSlots {
+                        sheet_slots: slot_count,
+                    });
+                }
+                let mut slots = code_page_437_slots();
+                slots.resize(slot_count, None);
+                Ok(slots)
+            }
+            Self::List { path, text } => {
+                let slots =
+                    parse_character_list(text).map_err(|source| FontLoadError::CharacterList {
+                        path: path.to_path_buf(),
+                        source,
+                    })?;
+                if let Some((line, row_slots)) = first_row_with_wrong_length(text, columns as usize)
+                {
+                    return Err(FontLoadError::CharacterListRowLength {
+                        path: path.to_path_buf(),
+                        line,
+                        slot_count: row_slots,
+                        columns,
+                    });
+                }
+                if slots.len() != slot_count {
+                    return Err(FontLoadError::SlotCountMismatch {
+                        path: path.to_path_buf(),
+                        list_slots: slots.len(),
+                        sheet_slots: slot_count,
+                    });
+                }
+                Ok(slots)
+            }
+        }
+    }
+}
+
+/// Loads the built-in fonts, then every registered sheet, synchronously. A failure is logged and
+/// that font stays absent.
+pub fn load_glyph_fonts(
+    mut glyph_fonts: ResMut<GlyphFonts>,
+    registrations: Res<GlyphSheetRegistrations>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let assets_folder = FileAssetReader::get_base_path().join(ASSETS_FOLDER);
+    let builtins = build_builtin_sets();
+    let mut customs = Vec::new();
+    let mut taken_names: HashSet<GridFont> = EMBEDDED_FONTS
+        .iter()
+        .map(|embedded| GridFont::named_static(embedded.name))
+        .collect();
+    for (font, source) in registrations.entries() {
+        if !taken_names.insert(font.clone()) {
+            error!(
+                "failed to load font {}: {}",
+                font.name(),
+                FontLoadError::DuplicateName
+            );
+            continue;
+        }
+        match build_registered_set(source, &assets_folder, &builtins) {
+            Ok(set) => customs.push((font.clone(), set)),
+            Err(error) => error!("failed to load font {}: {error}", font.name()),
+        }
+    }
+    for (font, set) in builtins.into_iter().chain(customs) {
+        match finish_font(set, &mut images) {
             Ok(loaded) => {
+                if !loaded.has_fallback_glyph() {
+                    warn!(
+                        "font {} has no slot for its fallback glyph {:?}; missing characters \
+                         draw slot 0",
+                        font.name(),
+                        loaded.fallback_glyph()
+                    );
+                }
                 glyph_fonts.fonts.insert(font, loaded);
             }
-            Err(error) => error!("failed to load font {}: {error}", font.file_stem()),
+            Err(error) => error!("failed to load font {}: {error}", font.name()),
         }
     }
 }
@@ -280,54 +579,135 @@ pub fn load_glyph_fonts(mut glyph_fonts: ResMut<GlyphFonts>, mut images: ResMut<
 pub fn report_font_capacity(glyph_fonts: Res<GlyphFonts>, render_device: Res<RenderDevice>) {
     let layer_limit = render_device.limits().max_texture_array_layers;
     info!("GPU max_texture_array_layers: {layer_limit}");
-    for font in GridFont::ALL {
-        let Some(loaded) = glyph_fonts.get(font) else {
-            warn!("font {} is not loaded", font.file_stem());
-            continue;
-        };
+    let mut fonts: Vec<_> = glyph_fonts.iter().collect();
+    fonts.sort_by(|(left, _), (right, _)| left.name().cmp(right.name()));
+    for (font, loaded) in fonts {
         let slot_count = loaded.slots().len();
-        info!("font {}: {slot_count} slots", font.file_stem());
+        info!("font {}: {slot_count} slots", font.name());
         if !u32::try_from(slot_count).is_ok_and(|count| count <= layer_limit) {
             error!(
                 "font {} has {slot_count} slots, over the GPU limit of {layer_limit} array layers",
-                font.file_stem()
+                font.name()
             );
         }
     }
 }
 
-fn load_font(
-    font: GridFont,
-    folder: &Path,
-    images: &mut Assets<Image>,
-) -> Result<LoadedFont, FontLoadError> {
-    let list_path = folder.join(format!("{}.txt", font.file_stem()));
-    let sheet_path = folder.join(format!("{}.png", font.file_stem()));
+fn build_builtin_sets() -> Vec<(GridFont, GlyphSet)> {
+    let mut sets = Vec::new();
+    for embedded in &EMBEDDED_FONTS {
+        match build_embedded_set(embedded) {
+            Ok(set) => sets.push((GridFont::named_static(embedded.name), set)),
+            Err(error) => error!("failed to load font {}: {error}", embedded.name),
+        }
+    }
+    sets
+}
 
-    let list_text = fs::read_to_string(&list_path).map_err(|source| FontLoadError::Read {
-        path: list_path.clone(),
+fn build_embedded_set(embedded: &EmbeddedFont) -> Result<GlyphSet, FontLoadError> {
+    let path = Path::new(embedded.name);
+    let sheet = decode_sheet(embedded.sheet, path)?;
+    let geometry = SheetGeometry {
+        cell_size: embedded.cell_size,
+        margin: 0,
+        spacing: 0,
+    };
+    let characters = CharacterSource::List {
+        path,
+        text: embedded.list,
+    };
+    build_glyph_set(&sheet, geometry, &characters, FALLBACK_GLYPH)
+}
+
+fn build_registered_set(
+    source: &GlyphSheetSource,
+    assets_folder: &Path,
+    builtins: &[(GridFont, GlyphSet)],
+) -> Result<GlyphSet, FontLoadError> {
+    let parsed_layout;
+    let layout = match source {
+        GlyphSheetSource::Layout(layout) => layout,
+        GlyphSheetSource::LayoutFile(relative) => {
+            parsed_layout = read_layout(&join_asset_path(assets_folder, relative)?)?;
+            &parsed_layout
+        }
+    };
+    let mut set = build_custom_set(layout, assets_folder)?;
+    let donor_sizes: Vec<UVec2> = builtins.iter().map(|(_, donor)| donor.cell_size).collect();
+    // No donor only happens when every built-in failed, which was already logged.
+    if let Some(index) = closest_cell_size(set.cell_size, &donor_sizes) {
+        set.append_missing_from(&builtins[index].1);
+    }
+    Ok(set)
+}
+
+/// Joins a layout's relative path onto the assets folder. Rejects absolute paths, drive or root
+/// components, and `..`, so a layout cannot read files outside the assets folder.
+fn join_asset_path(assets_folder: &Path, relative: &Path) -> Result<PathBuf, FontLoadError> {
+    let stays_inside = !relative.is_absolute()
+        && relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
+    if stays_inside {
+        Ok(assets_folder.join(relative))
+    } else {
+        Err(FontLoadError::UnsafePath {
+            path: relative.to_path_buf(),
+        })
+    }
+}
+
+fn read_layout(path: &Path) -> Result<GlyphSheetLayout, FontLoadError> {
+    let text = fs::read_to_string(path).map_err(|source| FontLoadError::Read {
+        path: path.to_path_buf(),
         source,
     })?;
-    let slots =
-        parse_character_list(&list_text).map_err(|source| FontLoadError::CharacterList {
-            path: list_path.clone(),
-            source,
-        })?;
-    if let Some((line, slot_count)) =
-        first_row_with_wrong_length(&list_text, SHEET_COLUMNS as usize)
-    {
-        return Err(FontLoadError::CharacterListRowLength {
-            path: list_path,
-            line,
-            slot_count,
-        });
-    }
+    ron::from_str(&text).map_err(|source| FontLoadError::LayoutParse {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })
+}
+
+fn build_custom_set(
+    layout: &GlyphSheetLayout,
+    assets_folder: &Path,
+) -> Result<GlyphSet, FontLoadError> {
+    let sheet_path = join_asset_path(assets_folder, &layout.image)?;
     let sheet_bytes = fs::read(&sheet_path).map_err(|source| FontLoadError::Read {
         path: sheet_path.clone(),
         source,
     })?;
-    let sheet = Image::from_buffer(
-        &sheet_bytes,
+    let sheet = decode_sheet(&sheet_bytes, &sheet_path)?;
+    match &layout.character_order {
+        CharacterOrder::CodePage437 => build_glyph_set(
+            &sheet,
+            layout.geometry(),
+            &CharacterSource::CodePage437,
+            layout.fallback_glyph,
+        ),
+        CharacterOrder::CharacterListFile(relative) => {
+            let list_path = join_asset_path(assets_folder, relative)?;
+            let text = fs::read_to_string(&list_path).map_err(|source| FontLoadError::Read {
+                path: list_path.clone(),
+                source,
+            })?;
+            let characters = CharacterSource::List {
+                path: &list_path,
+                text: &text,
+            };
+            build_glyph_set(
+                &sheet,
+                layout.geometry(),
+                &characters,
+                layout.fallback_glyph,
+            )
+        }
+    }
+}
+
+fn decode_sheet(bytes: &[u8], path: &Path) -> Result<Image, FontLoadError> {
+    Image::from_buffer(
+        bytes,
         ImageType::Extension("png"),
         CompressedImageFormats::NONE,
         true,
@@ -335,179 +715,343 @@ fn load_font(
         RenderAssetUsages::default(),
     )
     .map_err(|source| FontLoadError::Decode {
-        path: sheet_path,
-        source,
-    })?;
-
-    let tileset = stack_glyph_layers(&sheet, font.cell_size(), slots.len())?;
-    Ok(LoadedFont::new(images.add(tileset), slots))
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })
 }
 
-fn stack_glyph_layers(
-    sheet: &Image,
-    cell_size: UVec2,
-    slot_count: usize,
-) -> Result<Image, FontLoadError> {
-    if slot_count > MAXIMUM_SLOT_COUNT {
-        return Err(FontLoadError::TooManySlots { slot_count });
+/// The sheet itself if it is 8-bit RGBA, else a converted copy (grayscale and 16-bit PNGs
+/// decode to other formats). Fails when Bevy cannot convert it.
+fn as_rgba8(sheet: &Image) -> Result<Cow<'_, Image>, FontLoadError> {
+    let format = sheet.texture_descriptor.format;
+    let is_rgba8 = matches!(
+        format,
+        TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm
+    );
+    if is_rgba8 {
+        return Ok(Cow::Borrowed(sheet));
     }
+    let not_rgba8 = || FontLoadError::NotRgba8 {
+        width: sheet.width(),
+        height: sheet.height(),
+        format,
+    };
+    let converted = sheet
+        .convert(TextureFormat::Rgba8UnormSrgb)
+        .ok_or_else(not_rgba8)?;
+    let data_length = converted.data.as_deref().map(<[u8]>::len);
+    let expected = sheet.width() as usize * sheet.height() as usize * BYTES_PER_PIXEL;
+    if data_length == Some(expected) {
+        Ok(Cow::Owned(converted))
+    } else {
+        Err(not_rgba8())
+    }
+}
+
+/// Cuts a decoded sheet into glyph layers and pairs them with their characters.
+fn build_glyph_set(
+    sheet: &Image,
+    geometry: SheetGeometry,
+    characters: &CharacterSource<'_>,
+    fallback_glyph: char,
+) -> Result<GlyphSet, FontLoadError> {
+    let sheet = as_rgba8(sheet)?;
     let data = sheet
         .data
         .as_deref()
         .ok_or(FontLoadError::MissingPixelData)?;
-    check_sheet_shape(
-        sheet.width(),
-        sheet.height(),
-        data.len(),
-        cell_size,
-        slot_count,
-    )?;
+    let (width, height) = (sheet.width(), sheet.height());
+    let grid = geometry
+        .grid(UVec2::new(width, height))
+        .ok_or(FontLoadError::SheetGrid {
+            width,
+            height,
+            geometry,
+        })?;
+    let slot_count = grid.slot_count();
+    if slot_count > MAXIMUM_SLOT_COUNT {
+        return Err(FontLoadError::TooManySlots { slot_count });
+    }
+    Ok(GlyphSet {
+        cell_size: geometry.cell_size,
+        format: sheet.texture_descriptor.format,
+        fallback_glyph,
+        slots: characters.slots(grid.columns, slot_count)?,
+        pixels: restack_sheet(data, width, geometry, grid),
+    })
+}
 
-    let stacked = restack_sheet(data, sheet.width(), cell_size, slot_count);
-    let layer_count =
-        u32::try_from(slot_count).map_err(|_| FontLoadError::TooManySlots { slot_count })?;
+/// Adds the solid tile, checks the slot ceiling, and uploads the array texture.
+fn finish_font(
+    mut set: GlyphSet,
+    images: &mut Assets<Image>,
+) -> Result<LoadedFont, FontLoadError> {
+    let solid_slot = set.append_solid_tile();
+    let slot_count = set.slots.len();
+    if slot_count > MAXIMUM_SLOT_COUNT {
+        return Err(FontLoadError::TooManySlots { slot_count });
+    }
+    // The solid tile is the last slot, so a count within the ceiling also fits a `u16` and `u32`.
+    let too_many = || FontLoadError::TooManySlots { slot_count };
+    let background_slot = u16::try_from(solid_slot).map_err(|_| too_many())?;
+    let layer_count = u32::try_from(slot_count).map_err(|_| too_many())?;
+    let height = set
+        .cell_size
+        .y
+        .checked_mul(layer_count)
+        .ok_or(FontLoadError::TilesetTooLarge {
+            cell_size: set.cell_size,
+            slot_count,
+        })?;
     let mut tileset = Image::new(
         Extent3d {
-            width: cell_size.x,
-            height: cell_size.y * layer_count,
+            width: set.cell_size.x,
+            height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        stacked,
-        sheet.texture_descriptor.format,
+        set.pixels,
+        set.format,
         RenderAssetUsages::default(),
     );
     tileset.sampler = ImageSampler::nearest();
     tileset
         .reinterpret_stacked_2d_as_array(layer_count)
         .map_err(FontLoadError::Reinterpret)?;
-    Ok(tileset)
+    Ok(LoadedFont::new(
+        images.add(tileset),
+        set.cell_size,
+        set.slots,
+        set.fallback_glyph,
+        background_slot,
+    ))
 }
 
-/// Checks the sheet is 16 glyphs wide, whole rows tall, 4 bytes per pixel, and holds exactly
-/// `slot_count` slots.
-fn check_sheet_shape(
-    width: u32,
-    height: u32,
-    data_length: usize,
-    cell_size: UVec2,
-    slot_count: usize,
-) -> Result<(), FontLoadError> {
-    let rows = (height / cell_size.y) as usize;
-    let fits = width == SHEET_COLUMNS * cell_size.x
-        && height.is_multiple_of(cell_size.y)
-        && rows * SHEET_COLUMNS as usize == slot_count
-        && data_length == width as usize * height as usize * 4;
-    if fits {
-        Ok(())
-    } else {
-        Err(FontLoadError::SheetShape {
-            width,
-            height,
-            data_length,
-            slot_count,
-        })
-    }
+/// Index of the candidate that best matches `target`: the closest cell aspect ratio (width over
+/// height) first, then the closest cell height, and at equal distance the taller one. So 8x8
+/// picks 8x8, 12x12 picks 16x16, and 10x20 picks 8x16 (aspect 0.5 beats 16x32 on height).
+/// `None` when there are no candidates.
+fn closest_cell_size(target: UVec2, candidates: &[UVec2]) -> Option<usize> {
+    candidates
+        .iter()
+        .enumerate()
+        .min_by(|(_, left), (_, right)| compare_matches(target, **left, **right))
+        .map(|(index, _)| index)
 }
 
-/// Copies glyph cells out of the 16-column sheet into one tall column, slot order preserved.
-/// The shape must have passed [`check_sheet_shape`].
-fn restack_sheet(data: &[u8], sheet_width: u32, cell_size: UVec2, slot_count: usize) -> Vec<u8> {
-    const BYTES_PER_PIXEL: usize = 4;
-    let sheet_width = sheet_width as usize;
-    let (cell_width, cell_height) = (cell_size.x as usize, cell_size.y as usize);
-    let columns = SHEET_COLUMNS as usize;
-    let mut stacked = Vec::with_capacity(slot_count * cell_width * cell_height * BYTES_PER_PIXEL);
-    for slot in 0..slot_count {
-        let (sheet_row, sheet_column) = (slot / columns, slot % columns);
-        for pixel_row in 0..cell_height {
-            let start = ((sheet_row * cell_height + pixel_row) * sheet_width
-                + sheet_column * cell_width)
-                * BYTES_PER_PIXEL;
-            stacked.extend_from_slice(&data[start..start + cell_width * BYTES_PER_PIXEL]);
-        }
-    }
-    stacked
+fn compare_matches(target: UVec2, left: UVec2, right: UVec2) -> Ordering {
+    let (left_gap, left_scale) = aspect_gap(target, left);
+    let (right_gap, right_scale) = aspect_gap(target, right);
+    // Compares left_gap / left_scale with right_gap / right_scale without dividing.
+    (left_gap * right_scale)
+        .cmp(&(right_gap * left_scale))
+        .then_with(|| height_rank(target, left).cmp(&height_rank(target, right)))
+}
+
+/// The distance between the aspect ratios of `target` and `candidate` as a fraction.
+fn aspect_gap(target: UVec2, candidate: UVec2) -> (u64, u64) {
+    let crossed_left = u64::from(candidate.x) * u64::from(target.y);
+    let crossed_right = u64::from(target.x) * u64::from(candidate.y);
+    let scale = u64::from(candidate.y) * u64::from(target.y);
+    (crossed_left.abs_diff(crossed_right), scale.max(1))
+}
+
+/// Closer height first; at equal distance a cell at or above the target height wins.
+fn height_rank(target: UVec2, candidate: UVec2) -> (u32, bool) {
+    (candidate.y.abs_diff(target.y), candidate.y < target.y)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn glyph_set(cell_size: UVec2, characters: &[Option<char>], first_value: u8) -> GlyphSet {
+        let length = cell_size.x as usize * cell_size.y as usize * BYTES_PER_PIXEL;
+        let mut pixels = Vec::new();
+        for slot in 0..characters.len() {
+            let value = first_value + u8::try_from(slot).unwrap();
+            pixels.extend(std::iter::repeat_n(value, length));
+        }
+        GlyphSet {
+            cell_size,
+            format: TextureFormat::Rgba8UnormSrgb,
+            fallback_glyph: '?',
+            slots: characters.to_vec(),
+            pixels,
+        }
+    }
+
+    fn small_image(format: TextureFormat, data: Vec<u8>) -> Image {
+        Image::new(
+            Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            data,
+            format,
+            RenderAssetUsages::default(),
+        )
+    }
+
     #[test]
-    fn next_cycles_through_all_fonts() {
-        let mut font = GridFont::ALL[0];
-        for expected in GridFont::ALL.iter().skip(1).chain(GridFont::ALL.first()) {
-            font = font.next();
-            assert_eq!(font, *expected);
+    fn asset_paths_must_stay_inside_the_assets_folder() {
+        let assets = Path::new("assets");
+        assert!(join_asset_path(assets, Path::new("fonts/a/a.png")).is_ok());
+        assert!(join_asset_path(assets, Path::new("./a.png")).is_ok());
+        let outside = std::env::temp_dir().join("a.png");
+        for bad in [Path::new("../a.png"), Path::new("fonts/../../a.png"), &outside] {
+            assert!(matches!(
+                join_asset_path(assets, bad),
+                Err(FontLoadError::UnsafePath { .. })
+            ));
         }
     }
 
     #[test]
-    fn file_stems_and_sizes() {
-        assert_eq!(GridFont::Saiksistt8x16.file_stem(), "saiksistt-8x16");
-        assert_eq!(GridFont::Saiksistt16x32.cell_size(), UVec2::new(16, 32));
+    fn grayscale_sheet_is_converted_to_rgba8() {
+        let gray = small_image(TextureFormat::R8Unorm, vec![0, 85, 170, 255]);
+        let converted = as_rgba8(&gray).unwrap();
+        assert_eq!(converted.data.as_deref().map(<[u8]>::len), Some(16));
+        assert_eq!(converted.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
     }
 
     #[test]
-    fn cell_aspect_is_width_over_height() {
-        let expected = [
-            (GridFont::Saiksistt8x8, 1.0),
-            (GridFont::Saiksistt8x16, 0.5),
-            (GridFont::Saiksistt16x16, 1.0),
-            (GridFont::Saiksistt16x32, 0.5),
-        ];
-        for (font, aspect) in expected {
-            assert!(
-                (font.cell_aspect() - aspect).abs() < f32::EPSILON,
-                "{font:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn restack_moves_each_slot_into_its_own_layer() {
-        // 1x1 cells: a 16x2 sheet holds 32 slots, each pixel's first byte is its slot number.
-        let mut sheet = Vec::new();
-        for slot in 0..32u8 {
-            sheet.extend_from_slice(&[slot, 0, 0, 255]);
-        }
-        let stacked = restack_sheet(&sheet, 16, UVec2::new(1, 1), 32);
-        let first_bytes: Vec<u8> = stacked.chunks(4).map(|pixel| pixel[0]).collect();
-        assert_eq!(first_bytes, (0..32).collect::<Vec<u8>>());
-    }
-
-    #[test]
-    fn restack_keeps_rows_of_wider_cells_together() {
-        // 2x2 cells, 2 slots in one 32x2 sheet row: pixel value encodes slot and pixel row.
-        let mut sheet = Vec::new();
-        for pixel_row in 0..2u8 {
-            for column in 0..32u8 {
-                let slot = column / 2;
-                sheet.extend_from_slice(&[slot * 10 + pixel_row, 0, 0, 255]);
+    fn unconvertible_sheet_names_its_format() {
+        let float = small_image(TextureFormat::Rgba32Float, vec![0; 64]);
+        let error = as_rgba8(&float).unwrap_err();
+        assert!(matches!(
+            error,
+            FontLoadError::NotRgba8 {
+                format: TextureFormat::Rgba32Float,
+                ..
             }
-        }
-        let stacked = restack_sheet(&sheet, 32, UVec2::new(2, 2), 2);
-        let values: Vec<u8> = stacked.chunks(4).map(|pixel| pixel[0]).collect();
-        assert_eq!(values, vec![0, 0, 1, 1, 10, 10, 11, 11]);
+        ));
+        assert!(error.to_string().contains("Rgba32Float"));
     }
 
     #[test]
-    fn shape_check_accepts_matching_and_rejects_others() {
-        let cell = UVec2::new(8, 16);
-        let good = check_sheet_shape(128, 736, 128 * 736 * 4, cell, 736);
-        assert!(good.is_ok());
-        assert!(check_sheet_shape(128, 736, 128 * 736 * 4, cell, 735).is_err());
-        assert!(check_sheet_shape(120, 736, 120 * 736 * 4, cell, 736).is_err());
-        assert!(check_sheet_shape(128, 736, 128 * 736 * 3, cell, 736).is_err());
+    fn missing_fallback_glyph_is_detected() {
+        let slots = vec![Some('a'), None];
+        let with = LoadedFont::new(Handle::default(), UVec2::new(8, 8), slots.clone(), 'a', 1);
+        let without = LoadedFont::new(Handle::default(), UVec2::new(8, 8), slots, '?', 1);
+        assert!(with.has_fallback_glyph());
+        assert!(!without.has_fallback_glyph());
+        assert_eq!(without.fallback_glyph(), '?');
     }
 
     #[test]
-    fn missing_character_falls_back_to_question_mark() {
-        let slots = vec![Some('a'), Some('?'), Some('█')];
-        let font = LoadedFont::new(Handle::default(), slots);
+    fn grid_font_names_and_constants() {
+        assert_eq!(GridFont::SAIKSISTT_8X16.name(), "saiksistt-8x16");
+        assert_eq!(GridFont::named("saiksistt-16x32"), GridFont::SAIKSISTT_16X32);
+        assert_eq!(GridFont::SAIKSISTT_ALL.len(), 4);
+    }
+
+    #[test]
+    fn loaded_font_reports_cell_size_and_aspect() {
+        let font = LoadedFont::new(Handle::default(), UVec2::new(8, 16), vec![None], '?', 0);
+        assert_eq!(font.cell_size(), UVec2::new(8, 16));
+        assert!((font.cell_aspect() - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn closest_cell_size_matches_aspect_then_height() {
+        let sizes = [
+            UVec2::new(8, 8),
+            UVec2::new(8, 16),
+            UVec2::new(16, 16),
+            UVec2::new(16, 32),
+        ];
+        assert_eq!(closest_cell_size(UVec2::new(8, 8), &sizes), Some(0));
+        assert_eq!(closest_cell_size(UVec2::new(12, 12), &sizes), Some(2));
+        assert_eq!(closest_cell_size(UVec2::new(10, 20), &sizes), Some(1));
+        assert_eq!(closest_cell_size(UVec2::new(16, 32), &sizes), Some(3));
+        assert_eq!(closest_cell_size(UVec2::new(8, 8), &[]), None);
+    }
+
+    #[test]
+    fn merge_appends_only_missing_characters_and_keeps_own_glyphs() {
+        let mut own = glyph_set(UVec2::new(2, 2), &[Some('a'), None, Some('b')], 1);
+        let donor = glyph_set(
+            UVec2::new(1, 1),
+            &[Some('b'), Some('c'), Some('c'), None, Some('d')],
+            10,
+        );
+        own.append_missing_from(&donor);
+        assert_eq!(
+            own.slots,
+            vec![Some('a'), None, Some('b'), Some('c'), Some('d')]
+        );
+        assert_eq!(own.layer(0), &[1u8; 16][..]);
+        assert_eq!(own.layer(2), &[3u8; 16][..]);
+        assert_eq!(own.layer(3), &[11u8; 16][..]);
+        assert_eq!(own.layer(4), &[14u8; 16][..]);
+        assert_eq!(own.pixels.len(), 5 * 16);
+    }
+
+    #[test]
+    fn solid_tile_is_the_last_slot_and_all_white() {
+        let mut set = glyph_set(UVec2::new(2, 2), &[Some('a'), Some('b')], 1);
+        let solid = set.append_solid_tile();
+        assert_eq!(solid, set.slots.len() - 1);
+        assert_eq!(set.slots[solid], None);
+        assert_eq!(set.layer(solid), &[u8::MAX; 16][..]);
+    }
+
+    #[test]
+    fn slot_for_falls_back_to_the_fallback_glyph_then_slot_zero() {
+        let slots = vec![Some('a'), Some('?'), Some('!'), None];
+        let font = LoadedFont::new(Handle::default(), UVec2::new(8, 8), slots.clone(), '!', 3);
         assert_eq!(font.slot_for('a'), 0);
-        assert_eq!(font.slot_for('Z'), 1);
-        assert_eq!(font.background_slot(), 2);
+        assert_eq!(font.slot_for('Z'), 2);
+        assert_eq!(font.background_slot(), 3);
+        let without_fallback = LoadedFont::new(Handle::default(), UVec2::new(8, 8), slots, 'x', 3);
+        assert_eq!(without_fallback.slot_for('Z'), 0);
+    }
+
+    #[test]
+    fn solid_tile_is_not_reachable_through_any_character() {
+        let font = LoadedFont::new(
+            Handle::default(),
+            UVec2::new(8, 8),
+            vec![Some('a'), None, None],
+            '?',
+            2,
+        );
+        for character in ['a', '?', '█', ' '] {
+            assert_ne!(font.slot_for(character), 2);
+        }
+    }
+
+    #[test]
+    fn code_page_437_needs_256_cells() {
+        let source = CharacterSource::CodePage437;
+        assert!(matches!(
+            source.slots(16, 255),
+            Err(FontLoadError::TooFewSlots { sheet_slots: 255 })
+        ));
+        let slots = source.slots(16, 300).unwrap();
+        assert_eq!(slots.len(), 300);
+        assert_eq!(slots[65], Some('A'));
+        assert_eq!(slots[299], None);
+    }
+
+    #[test]
+    fn character_list_must_match_columns_and_cells() {
+        let path = Path::new("list.txt");
+        let source = CharacterSource::List {
+            path,
+            text: "ab\ncd\n",
+        };
+        assert_eq!(source.slots(2, 4).unwrap().len(), 4);
+        assert!(matches!(
+            source.slots(3, 4),
+            Err(FontLoadError::CharacterListRowLength { line: 1, .. })
+        ));
+        assert!(matches!(
+            source.slots(2, 6),
+            Err(FontLoadError::SlotCountMismatch { .. })
+        ));
     }
 }

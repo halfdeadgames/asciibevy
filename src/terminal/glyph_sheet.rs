@@ -1,0 +1,410 @@
+//! Glyph sheet layouts: how a sheet image is cut into glyph cells, which character each cell
+//! shows, and how a game registers its own sheet.
+//!
+//! A sheet is a grid of equally sized cells with an optional border (`margin`) around the whole
+//! sheet and an optional gap (`spacing`) between neighboring cells. The column and row counts
+//! come from the image size, so they are never written down.
+//!
+//! A layout is a RON file next to the sheet image:
+//!
+//! ```ron
+//! (
+//!     image: "fonts/my-font/my-font.png",
+//!     cell_size: (12, 12),
+//!     margin: 2,
+//!     spacing: 1,
+//!     character_order: CodePage437,
+//!     fallback_glyph: '?',
+//! )
+//! ```
+//!
+//! `margin` and `spacing` default to 0 and `fallback_glyph` to `?`. Paths are relative to the
+//! assets folder. Register the file with [`GlyphSheetAppExt::register_glyph_sheet`].
+
+use std::path::PathBuf;
+
+use bevy::prelude::*;
+use serde::{Deserialize, Deserializer};
+
+use super::font::GridFont;
+
+/// Slots in the standard code page 437 table.
+pub const CODE_PAGE_437_SLOT_COUNT: usize = 256;
+const BYTES_PER_PIXEL: usize = 4;
+const DEFAULT_FALLBACK_GLYPH: char = '?';
+
+/// The code page 437 characters, one string per sheet row of 16 slots. Slot 0 is the null
+/// character and slot 255 the no-break space.
+const CODE_PAGE_437_ROWS: [&str; 16] = [
+    "\u{0}☺☻♥♦♣♠•◘○◙♂♀♪♫☼",
+    "►◄↕‼¶§▬↨↑↓→←∟↔▲▼",
+    " !\"#$%&'()*+,-./",
+    "0123456789:;<=>?",
+    "@ABCDEFGHIJKLMNO",
+    "PQRSTUVWXYZ[\\]^_",
+    "`abcdefghijklmno",
+    "pqrstuvwxyz{|}~⌂",
+    "ÇüéâäàåçêëèïîìÄÅ",
+    "ÉæÆôöòûùÿÖÜ¢£¥₧ƒ",
+    "áíóúñÑªº¿⌐¬½¼¡«»",
+    "░▒▓│┤╡╢╖╕╣║╗╝╜╛┐",
+    "└┴┬├─┼╞╟╚╔╩╦╠═╬╧",
+    "╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀",
+    "αßΓπΣσµτΦΘΩδ∞φε∩",
+    "≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{A0}",
+];
+
+/// Which character each cell of a sheet shows, in reading order (left to right, top to bottom).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub enum CharacterOrder {
+    /// The standard code page 437 table. A sheet with more than 256 cells leaves the extra cells
+    /// empty, a sheet with fewer is an error.
+    CodePage437,
+    /// A character list file, relative to the assets folder. It must hold one character per cell
+    /// and one line per sheet row; see the module docs of the character list parser.
+    CharacterListFile(PathBuf),
+}
+
+/// How one sheet image is cut into glyph cells. See the module docs for the RON form.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct GlyphSheetLayout {
+    /// The PNG sheet, relative to the assets folder. Only PNG is supported.
+    pub image: PathBuf,
+    /// Size of one glyph cell in pixels. Written in RON as `(width, height)`.
+    #[serde(deserialize_with = "deserialize_cell_size")]
+    pub cell_size: UVec2,
+    /// Border around the whole sheet in pixels.
+    #[serde(default)]
+    pub margin: u32,
+    /// Gap between neighboring cells in pixels.
+    #[serde(default)]
+    pub spacing: u32,
+    /// Which character each cell shows.
+    pub character_order: CharacterOrder,
+    /// Drawn for characters that neither this font nor the matching Saiksistt font has.
+    #[serde(default = "default_fallback_glyph")]
+    pub fallback_glyph: char,
+}
+
+impl GlyphSheetLayout {
+    /// The cutting geometry of this layout.
+    pub fn geometry(&self) -> SheetGeometry {
+        SheetGeometry {
+            cell_size: self.cell_size,
+            margin: self.margin,
+            spacing: self.spacing,
+        }
+    }
+}
+
+fn default_fallback_glyph() -> char {
+    DEFAULT_FALLBACK_GLYPH
+}
+
+fn deserialize_cell_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<UVec2, D::Error> {
+    let (width, height) = <(u32, u32)>::deserialize(deserializer)?;
+    Ok(UVec2::new(width, height))
+}
+
+/// Where the cells sit in a sheet image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheetGeometry {
+    /// Size of one cell in pixels.
+    pub cell_size: UVec2,
+    /// Border around the whole sheet in pixels.
+    pub margin: u32,
+    /// Gap between neighboring cells in pixels.
+    pub spacing: u32,
+}
+
+/// How many cells a sheet holds across and down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheetGrid {
+    /// Cells per row.
+    pub columns: u32,
+    /// Rows of cells.
+    pub rows: u32,
+}
+
+impl SheetGrid {
+    /// Total cells, which is the slot count of the sheet.
+    pub fn slot_count(self) -> usize {
+        self.columns as usize * self.rows as usize
+    }
+}
+
+impl SheetGeometry {
+    /// Derives the cell grid of a sheet image of `sheet_size` pixels.
+    ///
+    /// Returns `None` when the cell size has a zero side or the cells, margin, and spacing do
+    /// not tile the image exactly in both directions.
+    pub fn grid(self, sheet_size: UVec2) -> Option<SheetGrid> {
+        if self.cell_size.x == 0 || self.cell_size.y == 0 {
+            return None;
+        }
+        Some(SheetGrid {
+            columns: self.cell_count(sheet_size.x, self.cell_size.x)?,
+            rows: self.cell_count(sheet_size.y, self.cell_size.y)?,
+        })
+    }
+
+    /// Cells along one axis: `(length - 2 * margin + spacing) / (cell + spacing)`, which must
+    /// divide exactly and give at least one cell.
+    fn cell_count(self, length: u32, cell: u32) -> Option<u32> {
+        let inner = length.checked_sub(self.margin.checked_mul(2)?)?;
+        let numerator = inner.checked_add(self.spacing)?;
+        let step = cell.checked_add(self.spacing)?;
+        (numerator % step == 0 && numerator >= step).then(|| numerator / step)
+    }
+
+    /// Top-left pixel of the cell in `column` and `row`.
+    fn cell_origin(self, column: usize, row: usize) -> (usize, usize) {
+        let step_x = (self.cell_size.x + self.spacing) as usize;
+        let step_y = (self.cell_size.y + self.spacing) as usize;
+        (
+            self.margin as usize + column * step_x,
+            self.margin as usize + row * step_y,
+        )
+    }
+}
+
+/// The 256 characters of code page 437, one entry per slot.
+pub fn code_page_437_slots() -> Vec<Option<char>> {
+    CODE_PAGE_437_ROWS
+        .iter()
+        .flat_map(|row| row.chars())
+        .map(Some)
+        .collect()
+}
+
+/// Copies the glyph cells out of an RGBA8 sheet into one tall column, one cell after the other in
+/// reading order. `data` must be exactly `sheet_width` pixels wide and match `grid` for
+/// `geometry`, which [`SheetGeometry::grid`] guarantees for a sheet it accepted.
+pub fn restack_sheet(
+    data: &[u8],
+    sheet_width: u32,
+    geometry: SheetGeometry,
+    grid: SheetGrid,
+) -> Vec<u8> {
+    let sheet_width = sheet_width as usize;
+    let (cell_width, cell_height) = (geometry.cell_size.x as usize, geometry.cell_size.y as usize);
+    let mut stacked = Vec::with_capacity(grid.slot_count() * cell_width * cell_height * BYTES_PER_PIXEL);
+    for row in 0..grid.rows as usize {
+        for column in 0..grid.columns as usize {
+            let (origin_x, origin_y) = geometry.cell_origin(column, row);
+            for pixel_row in 0..cell_height {
+                let start = ((origin_y + pixel_row) * sheet_width + origin_x) * BYTES_PER_PIXEL;
+                stacked.extend_from_slice(&data[start..start + cell_width * BYTES_PER_PIXEL]);
+            }
+        }
+    }
+    stacked
+}
+
+/// Scales one RGBA8 glyph from `source_size` to `target_size` with nearest-neighbor sampling:
+/// target pixel `t` takes source pixel `floor(t * source / target)` on each axis.
+pub fn resize_nearest(data: &[u8], source_size: UVec2, target_size: UVec2) -> Vec<u8> {
+    let (source_width, source_height) = (source_size.x as usize, source_size.y as usize);
+    let (target_width, target_height) = (target_size.x as usize, target_size.y as usize);
+    let mut resized = Vec::with_capacity(target_width * target_height * BYTES_PER_PIXEL);
+    for target_y in 0..target_height {
+        let source_y = target_y * source_height / target_height;
+        for target_x in 0..target_width {
+            let source_x = target_x * source_width / target_width;
+            let start = (source_y * source_width + source_x) * BYTES_PER_PIXEL;
+            resized.extend_from_slice(&data[start..start + BYTES_PER_PIXEL]);
+        }
+    }
+    resized
+}
+
+/// Where a registered sheet's layout comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GlyphSheetSource {
+    /// A RON layout file, relative to the assets folder.
+    LayoutFile(PathBuf),
+    /// A layout built in code.
+    #[expect(dead_code, reason = "public API; the game itself only uses layout files")]
+    Layout(GlyphSheetLayout),
+}
+
+/// Sheets registered with [`GlyphSheetAppExt::register_glyph_sheet`], loaded at startup.
+#[derive(Resource, Default, Debug)]
+pub struct GlyphSheetRegistrations {
+    entries: Vec<(GridFont, GlyphSheetSource)>,
+}
+
+impl GlyphSheetRegistrations {
+    /// Every registration, in the order it was made.
+    pub fn entries(&self) -> &[(GridFont, GlyphSheetSource)] {
+        &self.entries
+    }
+}
+
+/// Adds glyph sheet registration to [`App`].
+pub trait GlyphSheetAppExt {
+    /// Registers a custom font under `font`. It is loaded in `TerminalSystems::LoadFonts`, so
+    /// register before the app runs. Characters the sheet lacks come from the closest Saiksistt
+    /// font. A name that is a Saiksistt name or is registered twice is reported at load, and the
+    /// later registration is skipped.
+    fn register_glyph_sheet(&mut self, font: GridFont, source: GlyphSheetSource) -> &mut Self;
+}
+
+impl GlyphSheetAppExt for App {
+    fn register_glyph_sheet(&mut self, font: GridFont, source: GlyphSheetSource) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_insert_with(GlyphSheetRegistrations::default)
+            .entries
+            .push((font, source));
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::character_list::parse_character_list;
+
+    const LIST_8X16: &str = include_str!("../../assets/fonts/saiksistt/saiksistt-8x16.txt");
+
+    fn geometry(cell: u32, margin: u32, spacing: u32) -> SheetGeometry {
+        SheetGeometry {
+            cell_size: UVec2::new(cell, cell),
+            margin,
+            spacing,
+        }
+    }
+
+    #[test]
+    fn grid_without_margin_or_spacing() {
+        let grid = geometry(8, 0, 0).grid(UVec2::new(128, 64));
+        assert_eq!(grid, Some(SheetGrid { columns: 16, rows: 8 }));
+    }
+
+    #[test]
+    fn grid_with_margin_and_spacing() {
+        let grid = geometry(12, 2, 1).grid(UVec2::new(211, 211));
+        assert_eq!(grid, Some(SheetGrid { columns: 16, rows: 16 }));
+        assert_eq!(grid.map(SheetGrid::slot_count), Some(256));
+    }
+
+    #[test]
+    fn grid_rejects_sizes_that_do_not_tile() {
+        let sheet = geometry(12, 2, 1);
+        assert_eq!(sheet.grid(UVec2::new(210, 211)), None);
+        assert_eq!(sheet.grid(UVec2::new(211, 212)), None);
+        assert_eq!(sheet.grid(UVec2::new(3, 3)), None);
+        assert_eq!(geometry(0, 0, 0).grid(UVec2::new(16, 16)), None);
+        assert_eq!(geometry(8, u32::MAX, 0).grid(UVec2::new(16, 16)), None);
+    }
+
+    #[test]
+    fn restack_honors_margin_and_spacing() {
+        // 1x1 cells, margin 1, spacing 1: a 5x3 sheet holds 2 columns and 1 row of cells at
+        // x = 1 and x = 3, y = 1. Every pixel's first byte is its own x coordinate.
+        let mut sheet = Vec::new();
+        for _row in 0..3 {
+            for x in 0..5u8 {
+                sheet.extend_from_slice(&[x, 0, 0, 255]);
+            }
+        }
+        let sheet_geometry = geometry(1, 1, 1);
+        let grid = sheet_geometry.grid(UVec2::new(5, 3));
+        assert_eq!(grid, Some(SheetGrid { columns: 2, rows: 1 }));
+        let stacked = restack_sheet(
+            &sheet,
+            5,
+            sheet_geometry,
+            SheetGrid {
+                columns: 2,
+                rows: 1,
+            },
+        );
+        let first_bytes: Vec<u8> = stacked.chunks(4).map(|pixel| pixel[0]).collect();
+        assert_eq!(first_bytes, vec![1, 3]);
+    }
+
+    #[test]
+    fn restack_keeps_rows_of_wider_cells_together() {
+        // 2x2 cells, no margin: 2 columns and 1 row; value encodes slot and pixel row.
+        let mut sheet = Vec::new();
+        for pixel_row in 0..2u8 {
+            for column in 0..4u8 {
+                sheet.extend_from_slice(&[(column / 2) * 10 + pixel_row, 0, 0, 255]);
+            }
+        }
+        let stacked = restack_sheet(
+            &sheet,
+            4,
+            geometry(2, 0, 0),
+            SheetGrid {
+                columns: 2,
+                rows: 1,
+            },
+        );
+        let values: Vec<u8> = stacked.chunks(4).map(|pixel| pixel[0]).collect();
+        assert_eq!(values, vec![0, 0, 1, 1, 10, 10, 11, 11]);
+    }
+
+    #[test]
+    fn code_page_437_matches_the_start_of_the_saiksistt_list() {
+        let table = code_page_437_slots();
+        assert_eq!(table.len(), CODE_PAGE_437_SLOT_COUNT);
+        let parsed = parse_character_list(LIST_8X16).unwrap();
+        assert_eq!(parsed[..CODE_PAGE_437_SLOT_COUNT], table[..]);
+    }
+
+    #[test]
+    fn resize_is_identity_at_the_same_size() {
+        let data: Vec<u8> = (0..16).collect();
+        let size = UVec2::new(2, 2);
+        assert_eq!(resize_nearest(&data, size, size), data);
+    }
+
+    #[test]
+    fn resize_doubles_pixels() {
+        let data = vec![1, 1, 1, 1, 2, 2, 2, 2];
+        let resized = resize_nearest(&data, UVec2::new(2, 1), UVec2::new(4, 2));
+        let values: Vec<u8> = resized.chunks(4).map(|pixel| pixel[0]).collect();
+        assert_eq!(values, vec![1, 1, 2, 2, 1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn resize_eight_to_twelve_uses_floor_of_scaled_index() {
+        let data: Vec<u8> = (0..8u8).flat_map(|x| [x, 0, 0, 255]).collect();
+        let resized = resize_nearest(&data, UVec2::new(8, 1), UVec2::new(12, 1));
+        let values: Vec<u8> = resized.chunks(4).map(|pixel| pixel[0]).collect();
+        let expected: Vec<u8> = (0..12u8).map(|target| target * 8 / 12).collect();
+        assert_eq!(values, expected);
+    }
+
+    #[test]
+    fn layout_parses_with_all_fields() {
+        let text = r#"(
+            image: "fonts/a/a.png",
+            cell_size: (12, 10),
+            margin: 2,
+            spacing: 1,
+            character_order: CharacterListFile("fonts/a/a.txt"),
+            fallback_glyph: '!',
+        )"#;
+        let layout: GlyphSheetLayout = ron::from_str(text).unwrap();
+        assert_eq!(layout.image, PathBuf::from("fonts/a/a.png"));
+        assert_eq!(layout.cell_size, UVec2::new(12, 10));
+        assert_eq!((layout.margin, layout.spacing), (2, 1));
+        assert_eq!(
+            layout.character_order,
+            CharacterOrder::CharacterListFile(PathBuf::from("fonts/a/a.txt"))
+        );
+        assert_eq!(layout.fallback_glyph, '!');
+    }
+
+    #[test]
+    fn layout_defaults_margin_spacing_and_fallback_glyph() {
+        let text = r#"(image: "a.png", cell_size: (8, 8), character_order: CodePage437)"#;
+        let layout: GlyphSheetLayout = ron::from_str(text).unwrap();
+        assert_eq!((layout.margin, layout.spacing), (0, 0));
+        assert_eq!(layout.fallback_glyph, '?');
+        assert_eq!(layout.character_order, CharacterOrder::CodePage437);
+    }
+}

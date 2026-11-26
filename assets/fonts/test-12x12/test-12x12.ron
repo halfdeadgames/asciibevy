@@ -1,0 +1,8 @@
+(
+    image: "fonts/test-12x12/test-12x12.png",
+    cell_size: (12, 12),
+    margin: 2,
+    spacing: 1,
+    character_order: CodePage437,
+    fallback_glyph: '?',
+)

@@ -7,10 +7,25 @@
 //!
 //! A spawned [`TerminalGrid`] is read-only. Edit it with a `Query<GridWriter>`, which records the
 //! changed cells in the grid's [`DirtyCells`] so only those tiles are redrawn.
+//!
+//! # Fonts
+//!
+//! A [`GridFont`] is a name. The four Saiksistt fonts (`GridFont::SAIKSISTT_ALL`) are built in.
+//! To add a font, draw a PNG sheet and call
+//! `app.register_glyph_sheet(GridFont::named_static("my-font"), GlyphSheetSource::LayoutFile(..))`
+//! (see [`GlyphSheetAppExt`]) before the app runs. The RON layout file names the image, the cell
+//! size, an optional margin and spacing, and the character order (see [`glyph_sheet::GlyphSheetLayout`]).
+//!
+//! Characters the sheet lacks are filled in from the Saiksistt font with the closest cell shape,
+//! resized to the sheet's cell size, so a sheet can hold only the glyphs it wants to change. A
+//! character that no font has draws the layout's fallback glyph.
 
 mod character_list;
 mod draw;
-mod font;
+// Public so the types the game does not import (`LoadedFont`, `GlyphSheetLayout`,
+// `CharacterOrder`) stay reachable by path without unused re-exports.
+pub mod font;
+pub mod glyph_sheet;
 mod grid;
 mod layers;
 mod line;
@@ -24,6 +39,7 @@ use bevy_save_state::SaveStateAppExt;
 
 pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
 pub use font::{GlyphFonts, GridFont};
+pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use layers::GridLayer;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
@@ -32,7 +48,7 @@ pub use shape::{CenteredShape, ShapeFill};
 /// Ordering labels for the terminal's startup work.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TerminalSystems {
-    /// Loads every font into [`GlyphFonts`]. Spawn grids after this set.
+    /// Loads the built-in and registered fonts into [`GlyphFonts`]. Spawn grids after this set.
     LoadFonts,
 }
 
@@ -42,6 +58,7 @@ pub struct TerminalPlugin;
 impl Plugin for TerminalPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GlyphFonts>()
+            .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
             .register_saved_component::<TerminalGrid>()
             .register_rebuilt_component::<DirtyCells>()
             .register_saved_component::<GridFont>()

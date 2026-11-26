@@ -1,0 +1,211 @@
+# asciibevy
+
+A Bevy 0.20 game drawn as terminal-style grids of glyphs. The grid code lives in `src/terminal/` (`TerminalPlugin`).
+
+## Fonts
+
+A grid's font is a `GridFont`, which is a name. Four Saiksistt fonts are built into the program, so they work without an assets folder: `GridFont::SAIKSISTT_8X8`, `SAIKSISTT_8X16`, `SAIKSISTT_16X16`, and `SAIKSISTT_16X32`.
+
+### Adding your own glyph sheet
+
+Draw a PNG sheet of white glyphs on a transparent background, so the grid can tint them. Then register it under a name before the app runs:
+
+```rust
+app.register_glyph_sheet(
+    GridFont::named_static("my-font"),
+    GlyphSheetSource::LayoutFile("fonts/my-font/my-font.ron".into()),
+);
+```
+
+The layout file is RON. Its paths are relative to the `assets` folder:
+
+```ron
+(
+    image: "fonts/my-font/my-font.png",
+    cell_size: (12, 12),
+    margin: 2,          // optional: empty pixels around the whole sheet, default 0
+    spacing: 1,         // optional: empty pixels between neighboring cells, default 0
+    character_order: CodePage437,
+    fallback_glyph: '?', // optional: drawn for characters no font has, default '?'
+)
+```
+
+`character_order` is one of these:
+
+- `CodePage437`: the sheet holds the 256 Code Page 437 glyphs in their usual order.
+- `CharacterListFile("fonts/my-font/my-font.txt")`: a text file with one line per sheet row and one character per glyph. Write `\u{HEX}` for a code point (needed for the custom junctions below), `\\` for a backslash, and `\u{10FFFD}` for an empty slot.
+
+The number of columns and rows comes from the image size, the cell size, the margin, and the spacing. The image width must equal `2 × margin + columns × cell width + (columns − 1) × spacing`, and the height follows the same rule with rows, or the sheet fails to load.
+
+### Saiksistt as the fallback font
+
+Your sheet only needs the glyphs you want to change. When it loads, every character that Saiksistt has and your sheet lacks is copied in from the Saiksistt font closest to your cell shape, resized to your cell size. A character that neither font has draws the layout's `fallback_glyph`.
+
+Cell backgrounds don't use a glyph from any sheet. Every font gets a generated solid tile for them, so a sheet's `█` can have gaps without showing through.
+
+## Glyphs the drawing helpers rely on
+
+To restyle the drawing helpers, give your sheet glyphs for these characters. Anything you leave out comes from Saiksistt.
+
+- Box-drawing lines and junctions (Unicode box drawing block):
+  `─━│┃┌┍┎┏┐┑┒┓└┕┖┗┘┙┚┛├┝┞┟┠┡┢┣┤┥┦┧┨┩┪┫┬┭┮┯┰┱┲┳┴┵┶┷┸┹┺┻┼┽┾┿╀╁╂╃╄╅╆╇╈╉╊╋═║╒╓╔╕╖╗╘╙╚╛╜╝╞╟╠╡╢╣╤╥╦╧╨╩╪╫╬╴╵╶╷╸╹╺╻╼╽╾╿`
+- Rounded corners: `╭╮╯╰`
+- Eighth blocks for bars: `▏▎▍▌▋▊▉` (horizontal) and `▁▂▃▄▅▆▇` (vertical)
+- The fallback glyph, `?` unless the layout names another.
+
+### Custom junction code points
+
+Unicode has no glyphs for junctions that mix double lines with heavy lines, or single and double lines on the same axis (such as a single line ending on a double corner). The drawing helpers put these at code points in Supplementary Private Use Area-A, one per combination of arms:
+
+```
+code point = U+F0000 + up × 64 + down × 16 + left × 4 + right
+```
+
+Each arm (up, down, left, or right) is a weight digit: empty = 0, light = 1, double = 2, and heavy = 3. For example, a heavy line up, double down, and nothing left or right is `U+F0000 + 3×64 + 2×16 = U+F00E0`.
+
+Only the 142 code points in this table are used. A test in `src/terminal/draw.rs` checks that this table matches the code.
+
+| Code point | Up | Down | Left | Right |
+|---|---|---|---|---|
+| U+F0006 | empty | empty | light | double |
+| U+F0009 | empty | empty | double | light |
+| U+F000B | empty | empty | double | heavy |
+| U+F000E | empty | empty | heavy | double |
+| U+F0016 | empty | light | light | double |
+| U+F0019 | empty | light | double | light |
+| U+F001B | empty | light | double | heavy |
+| U+F001E | empty | light | heavy | double |
+| U+F0023 | empty | double | empty | heavy |
+| U+F0026 | empty | double | light | double |
+| U+F0027 | empty | double | light | heavy |
+| U+F0029 | empty | double | double | light |
+| U+F002B | empty | double | double | heavy |
+| U+F002C | empty | double | heavy | empty |
+| U+F002D | empty | double | heavy | light |
+| U+F002E | empty | double | heavy | double |
+| U+F002F | empty | double | heavy | heavy |
+| U+F0032 | empty | heavy | empty | double |
+| U+F0036 | empty | heavy | light | double |
+| U+F0038 | empty | heavy | double | empty |
+| U+F0039 | empty | heavy | double | light |
+| U+F003A | empty | heavy | double | double |
+| U+F003B | empty | heavy | double | heavy |
+| U+F003E | empty | heavy | heavy | double |
+| U+F0046 | light | empty | light | double |
+| U+F0049 | light | empty | double | light |
+| U+F004B | light | empty | double | heavy |
+| U+F004E | light | empty | heavy | double |
+| U+F0056 | light | light | light | double |
+| U+F0059 | light | light | double | light |
+| U+F005B | light | light | double | heavy |
+| U+F005E | light | light | heavy | double |
+| U+F0060 | light | double | empty | empty |
+| U+F0061 | light | double | empty | light |
+| U+F0062 | light | double | empty | double |
+| U+F0063 | light | double | empty | heavy |
+| U+F0064 | light | double | light | empty |
+| U+F0065 | light | double | light | light |
+| U+F0066 | light | double | light | double |
+| U+F0067 | light | double | light | heavy |
+| U+F0068 | light | double | double | empty |
+| U+F0069 | light | double | double | light |
+| U+F006A | light | double | double | double |
+| U+F006B | light | double | double | heavy |
+| U+F006C | light | double | heavy | empty |
+| U+F006D | light | double | heavy | light |
+| U+F006E | light | double | heavy | double |
+| U+F006F | light | double | heavy | heavy |
+| U+F0072 | light | heavy | empty | double |
+| U+F0076 | light | heavy | light | double |
+| U+F0078 | light | heavy | double | empty |
+| U+F0079 | light | heavy | double | light |
+| U+F007A | light | heavy | double | double |
+| U+F007B | light | heavy | double | heavy |
+| U+F007E | light | heavy | heavy | double |
+| U+F0083 | double | empty | empty | heavy |
+| U+F0086 | double | empty | light | double |
+| U+F0087 | double | empty | light | heavy |
+| U+F0089 | double | empty | double | light |
+| U+F008B | double | empty | double | heavy |
+| U+F008C | double | empty | heavy | empty |
+| U+F008D | double | empty | heavy | light |
+| U+F008E | double | empty | heavy | double |
+| U+F008F | double | empty | heavy | heavy |
+| U+F0090 | double | light | empty | empty |
+| U+F0091 | double | light | empty | light |
+| U+F0092 | double | light | empty | double |
+| U+F0093 | double | light | empty | heavy |
+| U+F0094 | double | light | light | empty |
+| U+F0095 | double | light | light | light |
+| U+F0096 | double | light | light | double |
+| U+F0097 | double | light | light | heavy |
+| U+F0098 | double | light | double | empty |
+| U+F0099 | double | light | double | light |
+| U+F009A | double | light | double | double |
+| U+F009B | double | light | double | heavy |
+| U+F009C | double | light | heavy | empty |
+| U+F009D | double | light | heavy | light |
+| U+F009E | double | light | heavy | double |
+| U+F009F | double | light | heavy | heavy |
+| U+F00A3 | double | double | empty | heavy |
+| U+F00A6 | double | double | light | double |
+| U+F00A7 | double | double | light | heavy |
+| U+F00A9 | double | double | double | light |
+| U+F00AB | double | double | double | heavy |
+| U+F00AC | double | double | heavy | empty |
+| U+F00AD | double | double | heavy | light |
+| U+F00AE | double | double | heavy | double |
+| U+F00AF | double | double | heavy | heavy |
+| U+F00B0 | double | heavy | empty | empty |
+| U+F00B1 | double | heavy | empty | light |
+| U+F00B2 | double | heavy | empty | double |
+| U+F00B3 | double | heavy | empty | heavy |
+| U+F00B4 | double | heavy | light | empty |
+| U+F00B5 | double | heavy | light | light |
+| U+F00B6 | double | heavy | light | double |
+| U+F00B7 | double | heavy | light | heavy |
+| U+F00B8 | double | heavy | double | empty |
+| U+F00B9 | double | heavy | double | light |
+| U+F00BA | double | heavy | double | double |
+| U+F00BB | double | heavy | double | heavy |
+| U+F00BC | double | heavy | heavy | empty |
+| U+F00BD | double | heavy | heavy | light |
+| U+F00BE | double | heavy | heavy | double |
+| U+F00BF | double | heavy | heavy | heavy |
+| U+F00C2 | heavy | empty | empty | double |
+| U+F00C6 | heavy | empty | light | double |
+| U+F00C8 | heavy | empty | double | empty |
+| U+F00C9 | heavy | empty | double | light |
+| U+F00CA | heavy | empty | double | double |
+| U+F00CB | heavy | empty | double | heavy |
+| U+F00CE | heavy | empty | heavy | double |
+| U+F00D2 | heavy | light | empty | double |
+| U+F00D6 | heavy | light | light | double |
+| U+F00D8 | heavy | light | double | empty |
+| U+F00D9 | heavy | light | double | light |
+| U+F00DA | heavy | light | double | double |
+| U+F00DB | heavy | light | double | heavy |
+| U+F00DE | heavy | light | heavy | double |
+| U+F00E0 | heavy | double | empty | empty |
+| U+F00E1 | heavy | double | empty | light |
+| U+F00E2 | heavy | double | empty | double |
+| U+F00E3 | heavy | double | empty | heavy |
+| U+F00E4 | heavy | double | light | empty |
+| U+F00E5 | heavy | double | light | light |
+| U+F00E6 | heavy | double | light | double |
+| U+F00E7 | heavy | double | light | heavy |
+| U+F00E8 | heavy | double | double | empty |
+| U+F00E9 | heavy | double | double | light |
+| U+F00EA | heavy | double | double | double |
+| U+F00EB | heavy | double | double | heavy |
+| U+F00EC | heavy | double | heavy | empty |
+| U+F00ED | heavy | double | heavy | light |
+| U+F00EE | heavy | double | heavy | double |
+| U+F00EF | heavy | double | heavy | heavy |
+| U+F00F2 | heavy | heavy | empty | double |
+| U+F00F6 | heavy | heavy | light | double |
+| U+F00F8 | heavy | heavy | double | empty |
+| U+F00F9 | heavy | heavy | double | light |
+| U+F00FA | heavy | heavy | double | double |
+| U+F00FB | heavy | heavy | double | heavy |
+| U+F00FE | heavy | heavy | heavy | double |

@@ -8,7 +8,9 @@
 //! double, or heavy. A line drawn over a cell merges its arms into the arms already there, and the
 //! result is encoded back to a glyph, so crossing lines turn into `┼`, `├`, `╫`, and so on.
 //! Junctions that Unicode lacks (double mixed with heavy, and single mixed with double on one
-//! axis) use the Saiksistt fonts' custom glyphs in the Private Use Area.
+//! axis) use the Saiksistt fonts' custom glyphs in the Private Use Area. README.md lists every
+//! glyph these helpers draw, the custom junction formula, and all of its code points, for anyone
+//! restyling a font.
 
 use bevy::{
     color::{LinearRgba, Mix, Srgba},
@@ -1108,6 +1110,43 @@ mod tests {
         for (arms, expected) in cases {
             assert_eq!(encode_arms(arms), Some(expected), "{arms:?}");
         }
+    }
+
+    fn weight_named(name: &str) -> ArmWeight {
+        match name {
+            "empty" => Empty,
+            "light" => Light,
+            "double" => Double,
+            "heavy" => Heavy,
+            other => panic!("README table has unknown weight {other:?}"),
+        }
+    }
+
+    /// Font makers follow the README table, so it must list exactly the custom junctions the
+    /// helpers draw, each with the arms it decodes to.
+    #[test]
+    fn readme_custom_junction_table_matches_the_code() {
+        let readme = include_str!("../../README.md");
+        let mut documented = Vec::new();
+        for row in readme.lines().filter(|line| line.starts_with("| U+F")) {
+            let columns: Vec<&str> = row.split('|').map(str::trim).collect();
+            let code_point = u32::from_str_radix(&columns[1]["U+".len()..], 16).unwrap();
+            let glyph = char::from_u32(code_point).unwrap();
+            let arms = Arms::new(
+                weight_named(columns[2]),
+                weight_named(columns[3]),
+                weight_named(columns[4]),
+                weight_named(columns[5]),
+            );
+            assert_eq!(decode_glyph(glyph), Some(arms), "README row {row}");
+            documented.push(glyph);
+        }
+        let mut expected: Vec<char> = every_arm_set()
+            .filter(|&arms| is_custom_junction(arms))
+            .filter_map(encode_arms)
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(documented, expected);
     }
 
     #[test]

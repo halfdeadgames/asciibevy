@@ -316,6 +316,7 @@ dependencies = [
  "bevy_input_driver",
  "bevy_save_state",
  "rand",
+ "ron",
  "serde",
  "serde_json",
 ]

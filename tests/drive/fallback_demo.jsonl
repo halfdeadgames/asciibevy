@@ -1,0 +1,11 @@
+{"cmd": "wait_until_drawn"}
+{"cmd": "key_tap", "key": "KeyG"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/fallback-demo.png"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Fallback demo", "row": 3, "length": 17}, "equals": "Single and double"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Fallback demo", "row": 3, "column": 18, "length": 15}, "equals": "Heavy, borrowed"}
+{"cmd": "key_tap", "key": "KeyG"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/fallback-demo-swapped-back.png"}
+{"cmd": "wait_frames", "frames": 10}
+{"cmd": "quit"}

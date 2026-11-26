@@ -29,7 +29,7 @@ pub struct CenteredShape {
     /// The reach of the shape, measured in columns.
     pub radius: f32,
     /// Cell width divided by cell height, see
-    /// [`GridFont::cell_aspect`](super::GridFont::cell_aspect). Use 1.0 for square cells.
+    /// [`LoadedFont::cell_aspect`](super::font::LoadedFont::cell_aspect). Use 1.0 for square cells.
     pub cell_aspect: f32,
     /// Picks the shape: a circle, a diamond, or a square.
     pub measure: DistanceMeasure,

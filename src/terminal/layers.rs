@@ -24,7 +24,7 @@ pub const MAXIMUM_DRAWN_GRID_SIDE: u32 = 1024;
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
 #[reflect(Component)]
 pub enum GridLayer {
-    /// Full-block tiles tinted with each cell's background color.
+    /// Solid tiles tinted with each cell's background color.
     Background,
     /// Glyph tiles tinted with each cell's foreground color, drawn above the background.
     Foreground,
@@ -97,19 +97,23 @@ type GridOrDirtyCellsChanged = Or<(Changed<TerminalGrid>, Changed<DirtyCells>)>;
 pub fn sync_changed_grids(
     mut grids: Query<ChangedGridData, GridOrDirtyCellsChanged>,
     mut layers: Query<(&GridLayer, &TilemapChunk, &mut TilemapChunkTileData)>,
+    layer_markers: Query<(), With<GridLayer>>,
     glyph_fonts: Res<GlyphFonts>,
     mut commands: Commands,
 ) {
     for (grid_entity, grid, mut dirty_cells, font, children) in &mut grids {
         let children = children.map(|children| &children[..]).unwrap_or_default();
-        if !layers_match_grid(children, &grid, &layers) {
-            commands.entity(grid_entity).insert(*font);
-            continue;
-        }
-        // A missing font was already reported when the layers were rebuilt.
-        let Some(loaded) = glyph_fonts.get(*font) else {
+        // A missing font was reported once when the font was inserted; re-inserting it on every
+        // edit would only repeat that warning. The layers of the previous font are removed so the
+        // grid shows blank instead of stale glyphs; a later valid font insert rebuilds them.
+        let Some(loaded) = glyph_fonts.get(font) else {
+            despawn_layers(children, &layer_markers, commands.reborrow());
             continue;
         };
+        if !layers_match_grid(children, &grid, &layers) {
+            commands.entity(grid_entity).insert(font.clone());
+            continue;
+        }
         if !grid.is_consistent() {
             warn!(
                 "grid has {} cells for a {}x{} size; not redrawn",
@@ -133,6 +137,18 @@ pub fn sync_changed_grids(
             if sync_layer_tiles(&grid, *layer, loaded, &dirty_cells, raw_tiles) {
                 tiles.set_changed();
             }
+        }
+    }
+}
+
+fn despawn_layers(
+    children: &[Entity],
+    layer_markers: &Query<(), With<GridLayer>>,
+    mut commands: Commands,
+) {
+    for &child in children {
+        if layer_markers.contains(child) {
+            commands.entity(child).despawn();
         }
     }
 }
@@ -348,15 +364,14 @@ fn plan_layer_rebuild(world: &World, grid_entity: Entity) -> Result<LayerRebuild
         warn!("grid {grid_entity} is not drawn: {problem}");
         return Ok(LayerRebuild::ClearLayers);
     }
-    let Some(loaded) = glyph_fonts.get(*font) else {
+    let Some(loaded) = glyph_fonts.get(font) else {
         warn!(
             "font {} is not loaded; grid {grid_entity} keeps its previous layers",
-            font.file_stem()
+            font.name()
         );
         return Ok(LayerRebuild::KeepCurrentLayers);
     };
-    let specifications =
-        GridLayer::ALL.map(|layer| layer_specification(layer, grid, *font, loaded));
+    let specifications = GridLayer::ALL.map(|layer| layer_specification(layer, grid, loaded));
     let [Some(background), Some(foreground)] = specifications else {
         warn!("grid {grid_entity} is not drawn: its pixel size overflows");
         return Ok(LayerRebuild::ClearLayers);
@@ -390,25 +405,23 @@ fn undrawable_grid_problem(grid: &TerminalGrid) -> Option<String> {
 fn layer_specification(
     layer: GridLayer,
     grid: &TerminalGrid,
-    font: GridFont,
     loaded: &LoadedFont,
 ) -> Option<LayerSpecification> {
     Some(LayerSpecification {
         layer,
         chunk: TilemapChunk {
             chunk_size: UVec2::new(grid.width(), grid.height()),
-            tile_display_size: font.cell_size(),
+            tile_display_size: loaded.cell_size(),
             tileset: loaded.tileset().clone(),
             alpha_mode: AlphaMode2d::Blend,
         },
         tiles: layer_tiles(grid, layer, loaded)?,
-        translation: layer_translation(grid_pixel_size(grid, font)?, layer),
+        translation: layer_translation(grid_pixel_size(grid, loaded.cell_size())?, layer),
     })
 }
 
 /// `None` when the size overflows, which only a corrupt savestate can produce.
-fn grid_pixel_size(grid: &TerminalGrid, font: GridFont) -> Option<UVec2> {
-    let cell_size = font.cell_size();
+fn grid_pixel_size(grid: &TerminalGrid, cell_size: UVec2) -> Option<UVec2> {
     Some(UVec2::new(
         grid.width().checked_mul(cell_size.x)?,
         grid.height().checked_mul(cell_size.y)?,
@@ -456,7 +469,7 @@ mod tests {
             Some('?'),
             Some('█'),
         ];
-        LoadedFont::new(Handle::default(), slots)
+        LoadedFont::new(Handle::default(), UVec2::new(8, 16), slots, '?', 5)
     }
 
     #[test]
@@ -477,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn background_uses_full_block_and_cell_background() {
+    fn background_uses_solid_tile_and_cell_background() {
         let background = Color::srgb(1.0, 0.0, 0.0);
         let grid = TerminalGrid::new(1, 1, Cell::new('a', Color::WHITE, background));
         let tiles = layer_tiles(&grid, GridLayer::Background, &test_font()).unwrap();
@@ -520,6 +533,29 @@ mod tests {
 
     fn plain_cell(glyph: char) -> Cell {
         Cell::new(glyph, Color::WHITE, Color::BLACK)
+    }
+
+    #[test]
+    fn grid_with_a_missing_font_loses_its_stale_layers() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<GlyphFonts>();
+        let grid = world
+            .spawn((
+                TerminalGrid::new(2, 2, Cell::default()),
+                GridFont::named("not-registered"),
+            ))
+            .id();
+        let layer = world
+            .spawn((
+                GridLayer::Background,
+                ChildOf(grid),
+            ))
+            .id();
+        world.run_system_once(sync_changed_grids).unwrap();
+        assert!(world.get_entity(layer).is_err());
+        assert!(world.get_entity(grid).is_ok());
     }
 
     #[test]

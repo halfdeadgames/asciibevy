@@ -1,9 +1,10 @@
-//! Demo screen: a font test card, a font-cycling box, and the keys that change them.
+//! Demo screen: a font test card, a font-cycling box, drawing demos, and a custom font with
+//! Saiksistt fallback, plus the keys that change them.
 //!
 //! Space swaps the colors in the bottom-left panel of the test card, and Tab switches the font of
 //! the box on the right.
 
-use std::{fmt, ops::Range};
+use std::{fmt, ops::Range, path::PathBuf};
 
 use bevy::{
     ecs::reflect::ReflectComponent, input::common_conditions::input_just_pressed, prelude::*,
@@ -12,11 +13,11 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::terminal::{
     BarDirection, Cell, CellRectangle, CenteredShape, DistanceMeasure, DrawTarget, GlyphFonts,
-    GridCanvas, GridFont, GridWriter, LineSteps, LineStyle, ShapeFill, TerminalGrid,
-    TerminalSystems, line_cells,
+    GlyphSheetAppExt, GlyphSheetSource, GridCanvas, GridFont, GridWriter, LineSteps, LineStyle,
+    ShapeFill, TerminalGrid, TerminalSystems, line_cells,
 };
 
-const CARD_FONT: GridFont = GridFont::Saiksistt8x16;
+const CARD_FONT: GridFont = GridFont::SAIKSISTT_8X16;
 const CARD_COLUMNS: u32 = 80;
 const CARD_ROWS: u32 = 25;
 const CARD_TOP_LEFT: Vec3 = Vec3::new(-620.0, 340.0, 0.0);
@@ -69,7 +70,21 @@ const DISTANCE_MARKER_B: UVec2 = UVec2::new(60, 8);
 const DISTANCE_TEXT_COLUMN: u32 = 55;
 const DISTANCE_TEXT_FIRST_ROW: u32 = 10;
 
-const SHAPES_FONT: GridFont = GridFont::Saiksistt8x16;
+const FALLBACK_FONT: GridFont = GridFont::named_static("test-12x12");
+const FALLBACK_LAYOUT_FILE: &str = "fonts/test-12x12/test-12x12.ron";
+// 56 by 22 cells of 12 pixels: 672 by 264 pixels.
+const FALLBACK_COLUMNS: u32 = 56;
+const FALLBACK_ROWS: u32 = 22;
+// The 1280 by 720 window is full, so this grid shares the lines demo's spot (ends at x = 52, left
+// of the drawing demo at x = 60, bottom at y = -334). It starts hidden; G swaps which of the two
+// is visible.
+const FALLBACK_TOP_LEFT: Vec3 = LINES_TOP_LEFT;
+const FALLBACK_BOX_ROW: u32 = 4;
+const FALLBACK_BOX_HEIGHT: u32 = 7;
+const FALLBACK_SECOND_ROW: u32 = 13;
+const FALLBACK_MISSING_CHARACTER: char = '\u{4E00}';
+
+const SHAPES_FONT: GridFont = GridFont::SAIKSISTT_8X16;
 const SHAPES_COLUMNS: u32 = 30;
 const SHAPES_ROWS: u32 = 13;
 // Right of the font box (which ends at x = 380 even with the 16x32 font) and below the FPS
@@ -121,24 +136,35 @@ pub struct LinesDemoGrid;
 #[reflect(Component, Default)]
 pub struct ShapesDemoGrid;
 
+/// Marks the grid drawn with the custom 12 by 12 sheet and its Saiksistt fallback.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+pub struct FallbackDemoGrid;
+
 /// Spawns the demo grids and handles their keys.
 pub struct DemoPlugin;
 
 impl Plugin for DemoPlugin {
     fn build(&self, app: &mut App) {
-        app.register_saved_component::<TestCardGrid>()
-            .register_saved_component::<FontCycleGrid>()
-            .register_saved_component::<DrawingDemoGrid>()
-            .register_saved_component::<LinesDemoGrid>()
-            .register_saved_component::<ShapesDemoGrid>()
-            .add_systems(Startup, spawn_demo_grids.after(TerminalSystems::LoadFonts))
-            .add_systems(
-                Update,
-                (
-                    swap_test_card_panel_colors.run_if(input_just_pressed(KeyCode::Space)),
-                    cycle_box_font.run_if(input_just_pressed(KeyCode::Tab)),
-                ),
-            );
+        app.register_glyph_sheet(
+            FALLBACK_FONT,
+            GlyphSheetSource::LayoutFile(PathBuf::from(FALLBACK_LAYOUT_FILE)),
+        )
+        .register_saved_component::<TestCardGrid>()
+        .register_saved_component::<FontCycleGrid>()
+        .register_saved_component::<DrawingDemoGrid>()
+        .register_saved_component::<LinesDemoGrid>()
+        .register_saved_component::<ShapesDemoGrid>()
+        .register_saved_component::<FallbackDemoGrid>()
+        .add_systems(Startup, spawn_demo_grids.after(TerminalSystems::LoadFonts))
+        .add_systems(
+            Update,
+            (
+                swap_test_card_panel_colors.run_if(input_just_pressed(KeyCode::Space)),
+                cycle_box_font.run_if(input_just_pressed(KeyCode::Tab)),
+                swap_lines_and_fallback_demos.run_if(input_just_pressed(KeyCode::KeyG)),
+            ),
+        );
     }
 }
 
@@ -151,7 +177,7 @@ enum DemoError {
 impl fmt::Display for DemoError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FontNotLoaded(font) => write!(formatter, "font {font:?} is not loaded"),
+            Self::FontNotLoaded(font) => write!(formatter, "font {} is not loaded", font.name()),
             Self::CellOutsideGrid { x, y } => {
                 write!(formatter, "cell {x},{y} is outside the grid")
             }
@@ -163,8 +189,11 @@ impl std::error::Error for DemoError {}
 
 fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Result {
     let card_font = glyph_fonts
-        .get(CARD_FONT)
+        .get(&CARD_FONT)
         .ok_or(DemoError::FontNotLoaded(CARD_FONT))?;
+    let shapes_font = glyph_fonts
+        .get(&SHAPES_FONT)
+        .ok_or(DemoError::FontNotLoaded(SHAPES_FONT))?;
     commands.spawn((
         TestCardGrid,
         Name::new("Test card"),
@@ -178,7 +207,7 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
         FontCycleGrid,
         Name::new("Font box"),
         TerminalGrid::from(build_box_grid()?),
-        GridFont::Saiksistt16x16,
+        GridFont::SAIKSISTT_16X16,
         Transform::from_translation(BOX_TOP_LEFT),
         Visibility::default(),
         Saved,
@@ -187,7 +216,7 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
         DrawingDemoGrid,
         Name::new("Drawing demo"),
         TerminalGrid::from(build_drawing_demo()),
-        GridFont::Saiksistt8x16,
+        GridFont::SAIKSISTT_8X16,
         Transform::from_translation(DRAWING_TOP_LEFT),
         Visibility::default(),
         Saved,
@@ -196,7 +225,7 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
         LinesDemoGrid,
         Name::new("Lines demo"),
         TerminalGrid::from(build_lines_demo()),
-        GridFont::Saiksistt8x16,
+        GridFont::SAIKSISTT_8X16,
         Transform::from_translation(LINES_TOP_LEFT),
         Visibility::default(),
         Saved,
@@ -204,10 +233,19 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
     commands.spawn((
         ShapesDemoGrid,
         Name::new("Shapes demo"),
-        TerminalGrid::from(build_shapes_demo()),
+        TerminalGrid::from(build_shapes_demo(shapes_font.cell_aspect())),
         SHAPES_FONT,
         Transform::from_translation(SHAPES_TOP_LEFT),
         Visibility::default(),
+        Saved,
+    ));
+    commands.spawn((
+        FallbackDemoGrid,
+        Name::new("Fallback demo"),
+        TerminalGrid::from(build_fallback_demo()),
+        FALLBACK_FONT,
+        Transform::from_translation(FALLBACK_TOP_LEFT),
+        Visibility::Hidden,
         Saved,
     ));
     Ok(())
@@ -236,8 +274,33 @@ fn cycle_box_font(
 ) -> Result {
     let (entity, font) = grids.single()?;
     // Inserting (not mutating in place) is what makes the layers rebuild for the new cell size.
-    commands.entity(entity).insert(font.next());
+    commands.entity(entity).insert(next_saiksistt_font(font));
     Ok(())
+}
+
+type LinesOrFallbackDemoGrid = Or<(With<LinesDemoGrid>, With<FallbackDemoGrid>)>;
+
+/// Shows whichever of the lines demo and the fallback demo is hidden and hides the other. The
+/// layer children follow through normal visibility propagation.
+fn swap_lines_and_fallback_demos(mut grids: Query<&mut Visibility, LinesOrFallbackDemoGrid>) {
+    for mut visibility in &mut grids {
+        *visibility = if *visibility == Visibility::Hidden {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
+}
+
+/// The Saiksistt font after `font`, wrapping around. A font outside the list starts the cycle
+/// over, which only happens if a savestate holds another font name.
+fn next_saiksistt_font(font: &GridFont) -> GridFont {
+    let fonts = GridFont::SAIKSISTT_ALL;
+    let next_index = fonts
+        .iter()
+        .position(|candidate| candidate == font)
+        .map_or(0, |index| (index + 1) % fonts.len());
+    GridFont::SAIKSISTT_ALL[next_index].clone()
 }
 
 fn put_cell(grid: &mut GridCanvas, x: u32, y: u32, cell: Cell) -> Result<(), DemoError> {
@@ -381,6 +444,101 @@ fn build_lines_demo() -> GridCanvas {
     grid
 }
 
+/// Shows the custom sheet: lines it has itself, lines it borrows from Saiksistt, and a character
+/// that neither font has.
+fn build_fallback_demo() -> GridCanvas {
+    let mut grid = GridCanvas::new(FALLBACK_COLUMNS, FALLBACK_ROWS, Cell::default());
+    label(&mut grid, 0, 0, "Test 12x12 sheet: CP437 glyphs from the sheet,");
+    label(&mut grid, 0, 1, "the rest from Saiksistt");
+    draw_sheet_crossing(&mut grid);
+    draw_borrowed_heavy_box(&mut grid);
+    draw_fallback_custom_joins(&mut grid);
+    draw_rounded_box(&mut grid);
+    draw_fallback_bars(&mut grid);
+    draw_missing_character(&mut grid);
+    grid
+}
+
+fn label(grid: &mut GridCanvas, x: u32, y: u32, text: &str) {
+    grid.write_text(x, y, text, Color::WHITE, Color::BLACK);
+}
+
+/// Single box with a double line across and down: every glyph is in the sheet itself.
+fn draw_sheet_crossing(grid: &mut GridCanvas) {
+    label(grid, 0, FALLBACK_BOX_ROW - 1, "Single and double");
+    let frame = CellRectangle::new(0, FALLBACK_BOX_ROW, 16, FALLBACK_BOX_HEIGHT);
+    grid.draw_box(frame, LineStyle::Single, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_horizontal_line(
+        frame.x,
+        frame.y + 3,
+        frame.width,
+        LineStyle::Double,
+        BOX_FOREGROUND,
+        Color::BLACK,
+    );
+    grid.draw_vertical_line(
+        frame.x + 7,
+        frame.y,
+        frame.height,
+        LineStyle::Double,
+        BOX_FOREGROUND,
+        Color::BLACK,
+    );
+}
+
+/// Heavy lines are not in code page 437, so every glyph here comes from Saiksistt.
+fn draw_borrowed_heavy_box(grid: &mut GridCanvas) {
+    label(grid, 18, FALLBACK_BOX_ROW - 1, "Heavy, borrowed");
+    let frame = CellRectangle::new(18, FALLBACK_BOX_ROW, 14, FALLBACK_BOX_HEIGHT);
+    grid.draw_box(frame, LineStyle::Heavy, BOX_FOREGROUND, Color::BLACK);
+}
+
+/// A double box split by heavy and single lines, like the drawing demo's custom joins.
+fn draw_fallback_custom_joins(grid: &mut GridCanvas) {
+    label(grid, 34, FALLBACK_BOX_ROW - 1, "Custom joins");
+    let frame = CellRectangle::new(34, FALLBACK_BOX_ROW, 14, FALLBACK_BOX_HEIGHT);
+    grid.draw_box(frame, LineStyle::Double, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_horizontal_line(
+        frame.x,
+        frame.y + 3,
+        frame.width,
+        LineStyle::Heavy,
+        BOX_FOREGROUND,
+        Color::BLACK,
+    );
+    let vertical_lines = [(frame.x + 4, LineStyle::Single), (frame.x + 9, LineStyle::Heavy)];
+    for (x, style) in vertical_lines {
+        grid.draw_vertical_line(x, frame.y, frame.height, style, BOX_FOREGROUND, Color::BLACK);
+    }
+}
+
+fn draw_rounded_box(grid: &mut GridCanvas) {
+    label(grid, 0, FALLBACK_SECOND_ROW - 1, "Rounded corners");
+    let frame = CellRectangle::new(0, FALLBACK_SECOND_ROW, 14, FALLBACK_BOX_HEIGHT);
+    grid.draw_box(frame, LineStyle::Rounded, BOX_FOREGROUND, Color::BLACK);
+}
+
+fn draw_fallback_bars(grid: &mut GridCanvas) {
+    label(grid, 16, FALLBACK_SECOND_ROW - 1, "Eighth-block bars");
+    let bars = [
+        (CellRectangle::new(16, FALLBACK_SECOND_ROW, 20, 1), BarDirection::LeftToRight, 0.55),
+        (CellRectangle::new(16, FALLBACK_SECOND_ROW + 1, 20, 1), BarDirection::RightToLeft, 0.3),
+    ];
+    for (rectangle, direction, fill) in bars {
+        grid.draw_bar(rectangle, direction, fill, BAR_FILLED, BAR_EMPTY);
+    }
+}
+
+/// Neither font has this character, so it shows the layout's fallback glyph.
+fn draw_missing_character(grid: &mut GridCanvas) {
+    label(grid, 0, FALLBACK_ROWS - 1, "In neither font, drawn as the fallback:");
+    grid.set(
+        41,
+        FALLBACK_ROWS - 1,
+        Cell::new(FALLBACK_MISSING_CHARACTER, Color::WHITE, Color::BLACK),
+    );
+}
+
 /// A labeled shape: the label sits at (`label_x`, `label_y`) and the shape is drawn in `color`.
 struct ShapeExample {
     label: &'static str,
@@ -391,10 +549,10 @@ struct ShapeExample {
     color: Color,
 }
 
-fn build_shapes_demo() -> GridCanvas {
+fn build_shapes_demo(cell_aspect: f32) -> GridCanvas {
     let mut grid = GridCanvas::new(SHAPES_COLUMNS, SHAPES_ROWS, Cell::default());
     grid.write_text(0, 0, "Shapes demo", Color::WHITE, Color::BLACK);
-    for example in shape_examples(SHAPES_FONT.cell_aspect()) {
+    for example in shape_examples(cell_aspect) {
         draw_shape_example(&mut grid, &example);
     }
     grid
@@ -678,4 +836,25 @@ fn draw_box_swatches(grid: &mut GridCanvas) -> Result<(), DemoError> {
         put_cell(grid, x, 6, Cell::new(letter, Color::BLACK, hue))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_font_cycles_through_all_saiksistt_fonts() {
+        let fonts = GridFont::SAIKSISTT_ALL;
+        let mut font = fonts[0].clone();
+        for expected in fonts.iter().cycle().skip(1).take(fonts.len()) {
+            font = next_saiksistt_font(&font);
+            assert_eq!(&font, expected);
+        }
+    }
+
+    #[test]
+    fn unknown_font_restarts_the_cycle() {
+        let font = GridFont::named("somewhere-else");
+        assert_eq!(next_saiksistt_font(&font), GridFont::SAIKSISTT_8X8);
+    }
 }
