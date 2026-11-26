@@ -86,6 +86,7 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
         .ok_or(DemoError::FontNotLoaded(CARD_FONT))?;
     commands.spawn((
         TestCardGrid,
+        Name::new("Test card"),
         TerminalGrid::from(build_test_card(card_font.slots())?),
         CARD_FONT,
         Transform::from_translation(CARD_TOP_LEFT),
@@ -94,6 +95,7 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
     ));
     commands.spawn((
         FontCycleGrid,
+        Name::new("Font box"),
         TerminalGrid::from(build_box_grid()?),
         GridFont::Saiksistt16x16,
         Transform::from_translation(BOX_TOP_LEFT),
