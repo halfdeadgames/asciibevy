@@ -25,6 +25,11 @@
     expect(dead_code, reason = "connected to font loading in a later step")
 )]
 mod atlas;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "connected to grid drawing in a later step")
+)]
+mod cell_data;
 mod character_list;
 mod draw;
 // Public so the types the game does not import (`LoadedFont`, `GlyphSheetLayout`,
@@ -32,6 +37,11 @@ mod draw;
 pub mod font;
 pub mod glyph_sheet;
 mod grid;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "connected to grid drawing in a later step")
+)]
+mod grid_material;
 mod layers;
 mod line;
 mod shape;
@@ -89,6 +99,7 @@ impl Plugin for TerminalPlugin {
             .register_rebuilt_component::<GridLayer>()
             .register_rebuilt_component::<TilemapChunk>()
             .register_rebuilt_component::<TilemapChunkTileData>()
+            .add_plugins(grid_material::GridMaterialPlugin)
             .add_observer(layers::queue_layer_rebuild)
             .add_systems(
                 TerminalStartup,

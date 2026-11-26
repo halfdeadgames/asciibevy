@@ -9,7 +9,15 @@
 
 use std::fmt;
 
-use bevy::prelude::UVec2;
+use bevy::{
+    asset::RenderAssetUsages,
+    image::ImageSampler,
+    prelude::{Image, UVec2},
+    render::render_resource::{
+        Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+        TextureViewDescriptor, TextureViewDimension,
+    },
+};
 
 const BYTES_PER_PIXEL: usize = 4;
 
@@ -283,9 +291,62 @@ pub(crate) fn pack_glyphs(
     Ok(packed)
 }
 
+/// Wraps the output of [`pack_glyphs`] in an array texture image, one texture layer per atlas
+/// layer.
+///
+/// The view is always `D2Array`: Bevy gives a one-layer image a plain 2D view, which would not
+/// match the shader's array binding.
+pub(crate) fn atlas_image(layout: &AtlasLayout, packed_pixels: Vec<u8>) -> Image {
+    let layer_size = layout.layer_size();
+    Image {
+        data: Some(packed_pixels),
+        texture_descriptor: TextureDescriptor {
+            label: None,
+            size: Extent3d {
+                width: layer_size.x,
+                height: layer_size.y,
+                depth_or_array_layers: layout.layer_count(),
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        sampler: ImageSampler::nearest(),
+        texture_view_descriptor: Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..TextureViewDescriptor::default()
+        }),
+        asset_usage: RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+        ..Image::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_layer_atlas_still_has_an_array_view() -> Result<(), AtlasError> {
+        let layout = AtlasLayout::plan(UVec2::new(2, 2), 3, SMALL)?;
+        let packed = pack_glyphs(&layout, &stacked_glyphs(3, 16))?;
+        let image = atlas_image(&layout, packed);
+        let size = image.texture_descriptor.size;
+        assert_eq!(size.depth_or_array_layers, 1);
+        assert_eq!(UVec2::new(size.width, size.height), layout.layer_size());
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        let view_dimension = image
+            .texture_view_descriptor
+            .as_ref()
+            .and_then(|descriptor| descriptor.dimension);
+        assert_eq!(view_dimension, Some(TextureViewDimension::D2Array));
+        Ok(())
+    }
 
     const WEBGL2: AtlasLimits = AtlasLimits {
         maximum_dimension: 2048,
