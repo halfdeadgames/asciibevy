@@ -1,6 +1,7 @@
 use bevy::dev_tools::fps_overlay::{FPS_OVERLAY_ZINDEX, FpsOverlayConfig, FpsOverlayPlugin};
 use bevy::input::common_conditions::input_just_pressed;
 use bevy::prelude::*;
+use bevy::render::settings::{WgpuSettingsPriority, settings_priority_from_env};
 
 const FPS_OVERLAY_TOGGLE_KEY: KeyCode = KeyCode::F10;
 const UI_DEBUG_OUTLINES_TOGGLE_KEY: KeyCode = KeyCode::F9;
@@ -9,22 +10,42 @@ const FPS_OVERLAY_SCREEN_MARGIN: Val = Val::Px(8.0);
 /// Shows an on-screen FPS counter with a frame-time graph in the top right
 /// corner (F10 hides or shows it) and outlines around every UI node (F9, off
 /// at start). Asset hot reload comes from the `file_watcher` feature, not
-/// this plugin.
+/// this plugin. With `WGPU_SETTINGS_PRIO=webgl2` set, the FPS overlay is
+/// left out, since its graph cannot run under WebGL2 limits.
 ///
 /// Built only with `--features dev_tools`.
 pub struct DevToolsPlugin;
 
 impl Plugin for DevToolsPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            toggle_ui_debug_outlines.run_if(input_just_pressed(UI_DEBUG_OUTLINES_TOGGLE_KEY)),
+        );
+        if webgl2_limits_requested() {
+            info!(
+                "FPS overlay left out: its frame-time graph needs storage buffers, which WebGL2 lacks"
+            );
+            return;
+        }
         app.add_plugins(FpsOverlayPlugin::default()).add_systems(
             Update,
             (
                 move_fps_overlay_to_top_right,
                 toggle_fps_overlay.run_if(input_just_pressed(FPS_OVERLAY_TOGGLE_KEY)),
-                toggle_ui_debug_outlines.run_if(input_just_pressed(UI_DEBUG_OUTLINES_TOGGLE_KEY)),
             ),
         );
     }
+}
+
+// `WGPU_SETTINGS_PRIO=webgl2` makes Bevy request WebGL2-level GPU limits, for testing
+// phone and browser limits on a desktop. Bevy's frame-time graph always creates its
+// storage-buffer material on desktop, even when hidden, so the overlay must not be added.
+fn webgl2_limits_requested() -> bool {
+    matches!(
+        settings_priority_from_env(),
+        Some(WgpuSettingsPriority::WebGL2)
+    )
 }
 
 // Bevy always spawns the overlay in the top left, where the world inspector
