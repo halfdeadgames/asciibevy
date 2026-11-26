@@ -1,0 +1,21 @@
+{"cmd": "wait_until_drawn"}
+{"cmd": "screenshot", "path": "screenshots/terminal/drawing-demo.png"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 1, "length": 69}, "equals": "Filled rectangle  Dimmed area       Box with divider      Mixed joins"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 2, "length": 69}, "equals": "▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒                    ┌──────────────────┐  ╔═════════╗"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 3, "length": 69}, "equals": "▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒  Bright and dimmed │                  │  ║         ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 4, "length": 69}, "equals": "▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒                    ├──────────────────┤  ╟─────────╢"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 6, "length": 69}, "equals": "One box per LineStyle:              └──────────────────┘  ╚═════════╝"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 7, "length": 35}, "equals": "┌──────┐ ╔══════╗ ┏━━━━━━┓ ╭──────╮"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 8, "length": 35}, "equals": "│      │ ║      ║ ┃      ┃ │      │"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 10, "length": 35}, "equals": "└──────┘ ╚══════╝ ┗━━━━━━┛ ╰──────╯"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 11, "length": 34}, "equals": "Single   Double   Heavy    Rounded"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 14, "length": 21}, "equals": "  │       ║       ┃  "}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 15, "length": 21}, "equals": "──┼──   ──╫──   ──╂──"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 18, "length": 21}, "equals": "══╪══   ══╬══   ══╋══"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 21, "length": 21}, "equals": "━━┿━━   ━━╬━━   ━━╋━━"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Font box", "row": 0, "length": 20}, "equals": "┌─ Font cycle ─────┐"}
+{"cmd": "key_tap", "key": "Tab"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/terminal/drawing-demo-16x32-box.png"}
+{"cmd": "wait_frames", "frames": 5}
+{"cmd": "quit"}

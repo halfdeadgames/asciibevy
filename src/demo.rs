@@ -11,7 +11,8 @@ use bevy::{
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::terminal::{
-    Cell, GlyphFonts, GridCanvas, GridFont, GridWriter, TerminalGrid, TerminalSystems,
+    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, GridWriter, LineStyle,
+    TerminalGrid, TerminalSystems,
 };
 
 const CARD_FONT: GridFont = GridFont::Saiksistt8x16;
@@ -28,10 +29,19 @@ const BOX_COLUMNS: u32 = 20;
 const BOX_ROWS: u32 = 10;
 const BOX_TOP_LEFT: Vec3 = Vec3::new(60.0, 340.0, 0.0);
 
-const PANEL_FG: Color = Color::srgb(1.0, 0.9, 0.2);
-const PANEL_BG: Color = Color::srgb(0.1, 0.1, 0.4);
-const BOX_FG: Color = Color::srgb(0.6, 0.9, 1.0);
-const BOX_BG: Color = Color::srgb(0.05, 0.1, 0.15);
+const DRAWING_COLUMNS: u32 = 70;
+const DRAWING_ROWS: u32 = 23;
+// Below the tallest font box (16x32 glyphs end at y = 20), bottom edge at y = -358, inside the
+// default 1280 by 720 window.
+const DRAWING_TOP_LEFT: Vec3 = Vec3::new(60.0, 10.0, 0.0);
+const FILL_FOREGROUND: Color = Color::srgb(0.4, 0.8, 0.4);
+const FILL_BACKGROUND: Color = Color::srgb(0.05, 0.2, 0.05);
+const DIM_BACKGROUND: Color = Color::srgb(0.8, 0.3, 0.2);
+
+const PANEL_FOREGROUND: Color = Color::srgb(1.0, 0.9, 0.2);
+const PANEL_BACKGROUND: Color = Color::srgb(0.1, 0.1, 0.4);
+const BOX_FOREGROUND: Color = Color::srgb(0.6, 0.9, 1.0);
+const BOX_BACKGROUND: Color = Color::srgb(0.05, 0.1, 0.15);
 
 /// Marks the 80 by 25 test card grid.
 #[derive(Component, Reflect, Default, Debug)]
@@ -43,6 +53,11 @@ pub struct TestCardGrid;
 #[reflect(Component, Default)]
 pub struct FontCycleGrid;
 
+/// Marks the grid that shows the drawing helpers.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+pub struct DrawingDemoGrid;
+
 /// Spawns the demo grids and handles their keys.
 pub struct DemoPlugin;
 
@@ -50,6 +65,7 @@ impl Plugin for DemoPlugin {
     fn build(&self, app: &mut App) {
         app.register_saved_component::<TestCardGrid>()
             .register_saved_component::<FontCycleGrid>()
+            .register_saved_component::<DrawingDemoGrid>()
             .add_systems(Startup, spawn_demo_grids.after(TerminalSystems::LoadFonts))
             .add_systems(
                 Update,
@@ -102,6 +118,15 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
         Visibility::default(),
         Saved,
     ));
+    commands.spawn((
+        DrawingDemoGrid,
+        Name::new("Drawing demo"),
+        TerminalGrid::from(build_drawing_demo()),
+        GridFont::Saiksistt8x16,
+        Transform::from_translation(DRAWING_TOP_LEFT),
+        Visibility::default(),
+        Saved,
+    ));
     Ok(())
 }
 
@@ -110,7 +135,11 @@ fn swap_test_card_panel_colors(mut grids: Query<GridWriter, With<TestCardGrid>>)
     for y in SWAP_PANEL_ROWS {
         for x in SWAP_PANEL_COLUMNS {
             let cell = *grid.get(x, y).ok_or(DemoError::CellOutsideGrid { x, y })?;
-            if !grid.set(x, y, Cell::new(cell.glyph, cell.bg, cell.fg)) {
+            if !grid.set(
+                x,
+                y,
+                Cell::new(cell.glyph, cell.background, cell.foreground),
+            ) {
                 return Err(DemoError::CellOutsideGrid { x, y }.into());
             }
         }
@@ -179,7 +208,12 @@ fn draw_color_bands(grid: &mut GridCanvas) -> Result<(), DemoError> {
 fn draw_swap_panel(grid: &mut GridCanvas) -> Result<(), DemoError> {
     for y in SWAP_PANEL_ROWS {
         for x in SWAP_PANEL_COLUMNS {
-            put_cell(grid, x, y, Cell::new(' ', PANEL_FG, PANEL_BG))?;
+            put_cell(
+                grid,
+                x,
+                y,
+                Cell::new(' ', PANEL_FOREGROUND, PANEL_BACKGROUND),
+            )?;
         }
     }
     let first_row = SWAP_PANEL_ROWS.start;
@@ -189,40 +223,133 @@ fn draw_swap_panel(grid: &mut GridCanvas) -> Result<(), DemoError> {
         "to put them back.",
     ];
     for (row_offset, line) in (1u32..).zip(lines) {
-        grid.write_text(1, first_row + row_offset, line, PANEL_FG, PANEL_BG);
+        grid.write_text(
+            1,
+            first_row + row_offset,
+            line,
+            PANEL_FOREGROUND,
+            PANEL_BACKGROUND,
+        );
     }
     Ok(())
 }
 
 fn build_box_grid() -> Result<GridCanvas, DemoError> {
-    let mut grid = GridCanvas::new(BOX_COLUMNS, BOX_ROWS, Cell::new(' ', BOX_FG, BOX_BG));
-    draw_box_border(&mut grid)?;
-    grid.write_text(2, 0, " Font cycle ", Color::WHITE, BOX_BG);
-    grid.write_text(2, 2, "Press Tab to", BOX_FG, BOX_BG);
-    grid.write_text(2, 3, "change the font", BOX_FG, BOX_BG);
+    let mut grid = GridCanvas::new(
+        BOX_COLUMNS,
+        BOX_ROWS,
+        Cell::new(' ', BOX_FOREGROUND, BOX_BACKGROUND),
+    );
+    grid.draw_box(
+        CellRectangle::new(0, 0, BOX_COLUMNS, BOX_ROWS),
+        LineStyle::Single,
+        BOX_FOREGROUND,
+        BOX_BACKGROUND,
+    );
+    grid.write_text(2, 0, " Font cycle ", Color::WHITE, BOX_BACKGROUND);
+    grid.write_text(2, 2, "Press Tab to", BOX_FOREGROUND, BOX_BACKGROUND);
+    grid.write_text(2, 3, "change the font", BOX_FOREGROUND, BOX_BACKGROUND);
     draw_box_swatches(&mut grid)?;
     Ok(grid)
 }
 
-fn draw_box_border(grid: &mut GridCanvas) -> Result<(), DemoError> {
-    let (last_x, last_y) = (BOX_COLUMNS - 1, BOX_ROWS - 1);
-    for x in 1..last_x {
-        put_cell(grid, x, 0, Cell::new('─', BOX_FG, BOX_BG))?;
-        put_cell(grid, x, last_y, Cell::new('─', BOX_FG, BOX_BG))?;
+fn build_drawing_demo() -> GridCanvas {
+    let mut grid = GridCanvas::new(DRAWING_COLUMNS, DRAWING_ROWS, Cell::default());
+    grid.write_text(
+        0,
+        0,
+        "Drawing demo: fill, dim, boxes, crossings, and joins",
+        Color::WHITE,
+        Color::BLACK,
+    );
+    draw_fill_and_dim_examples(&mut grid);
+    draw_divider_boxes(&mut grid);
+    draw_style_boxes(&mut grid);
+    draw_crossings(&mut grid);
+    grid
+}
+
+fn draw_fill_and_dim_examples(grid: &mut GridCanvas) {
+    grid.write_text(0, 1, "Filled rectangle", Color::WHITE, Color::BLACK);
+    grid.fill_rectangle(
+        CellRectangle::new(0, 2, 16, 3),
+        Cell::new('▒', FILL_FOREGROUND, FILL_BACKGROUND),
+    );
+    grid.write_text(18, 1, "Dimmed area", Color::WHITE, Color::BLACK);
+    grid.fill_rectangle(
+        CellRectangle::new(18, 2, 17, 3),
+        Cell::new(' ', Color::WHITE, DIM_BACKGROUND),
+    );
+    grid.write_text(18, 3, "Bright and dimmed", Color::WHITE, DIM_BACKGROUND);
+    grid.dim_rectangle(CellRectangle::new(25, 2, 10, 3), 0.6);
+}
+
+fn draw_divider_boxes(grid: &mut GridCanvas) {
+    grid.write_text(36, 1, "Box with divider", Color::WHITE, Color::BLACK);
+    let single = CellRectangle::new(36, 2, 20, 5);
+    grid.draw_box(single, LineStyle::Single, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_horizontal_line(
+        single.x,
+        single.y + 2,
+        single.width,
+        LineStyle::Single,
+        BOX_FOREGROUND,
+        Color::BLACK,
+    );
+    grid.write_text(58, 1, "Mixed joins", Color::WHITE, Color::BLACK);
+    let double = CellRectangle::new(58, 2, 11, 5);
+    grid.draw_box(double, LineStyle::Double, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_horizontal_line(
+        double.x,
+        double.y + 2,
+        double.width,
+        LineStyle::Single,
+        BOX_FOREGROUND,
+        Color::BLACK,
+    );
+}
+
+fn draw_style_boxes(grid: &mut GridCanvas) {
+    grid.write_text(0, 6, "One box per LineStyle:", Color::WHITE, Color::BLACK);
+    let styles = [
+        ("Single", LineStyle::Single),
+        ("Double", LineStyle::Double),
+        ("Heavy", LineStyle::Heavy),
+        ("Rounded", LineStyle::Rounded),
+    ];
+    for (column, (name, style)) in (0u32..).step_by(9).zip(styles) {
+        grid.draw_box(
+            CellRectangle::new(column, 7, 8, 4),
+            style,
+            BOX_FOREGROUND,
+            Color::BLACK,
+        );
+        grid.write_text(column, 11, name, Color::WHITE, Color::BLACK);
     }
-    for y in 1..last_y {
-        put_cell(grid, 0, y, Cell::new('│', BOX_FG, BOX_BG))?;
-        put_cell(grid, last_x, y, Cell::new('│', BOX_FG, BOX_BG))?;
+}
+
+fn draw_crossings(grid: &mut GridCanvas) {
+    grid.write_text(
+        0,
+        12,
+        "Crossings: Single, Double, and Heavy lines",
+        Color::WHITE,
+        Color::BLACK,
+    );
+    grid.write_text(
+        0,
+        13,
+        "rows: horizontal line, columns: vertical line",
+        Color::WHITE,
+        Color::BLACK,
+    );
+    let styles = [LineStyle::Single, LineStyle::Double, LineStyle::Heavy];
+    for (top, horizontal) in (14u32..).step_by(3).zip(styles) {
+        for (left, vertical) in (0u32..).step_by(8).zip(styles) {
+            grid.draw_horizontal_line(left, top + 1, 5, horizontal, BOX_FOREGROUND, Color::BLACK);
+            grid.draw_vertical_line(left + 2, top, 3, vertical, BOX_FOREGROUND, Color::BLACK);
+        }
     }
-    for (x, y, corner) in [
-        (0, 0, '┌'),
-        (last_x, 0, '┐'),
-        (0, last_y, '└'),
-        (last_x, last_y, '┘'),
-    ] {
-        put_cell(grid, x, y, Cell::new(corner, BOX_FG, BOX_BG))?;
-    }
-    Ok(())
 }
 
 /// Two rows of colored cells: tinted blocks, and letters on colored backgrounds.
@@ -231,7 +358,7 @@ fn draw_box_swatches(grid: &mut GridCanvas) -> Result<(), DemoError> {
     let swatch_count = swatch_columns.len() as f32;
     for (index, x) in swatch_columns.enumerate() {
         let hue = Color::hsl(index as f32 / swatch_count * 360.0, 0.9, 0.55);
-        put_cell(grid, x, 5, Cell::new('█', hue, BOX_BG))?;
+        put_cell(grid, x, 5, Cell::new('█', hue, BOX_BACKGROUND))?;
         let letter = char::from(b'A' + (index % 26) as u8);
         put_cell(grid, x, 6, Cell::new(letter, Color::BLACK, hue))?;
     }

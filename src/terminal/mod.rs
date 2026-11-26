@@ -8,7 +8,8 @@
 //! A spawned [`TerminalGrid`] is read-only. Edit it with a `Query<GridWriter>`, which records the
 //! changed cells in the grid's [`DirtyCells`] so only those tiles are redrawn.
 
-mod char_list;
+mod character_list;
+mod draw;
 mod font;
 mod grid;
 mod layers;
@@ -19,6 +20,7 @@ use bevy::{
 };
 use bevy_save_state::SaveStateAppExt;
 
+pub use draw::{CellRectangle, DrawTarget, LineStyle};
 pub use font::{GlyphFonts, GridFont};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use layers::GridLayer;

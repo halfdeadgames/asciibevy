@@ -1,0 +1,1231 @@
+//! Drawing helpers for grids: filled and dimmed rectangles, and box-drawing lines that merge
+//! into proper junctions.
+//!
+//! Import [`DrawTarget`] and call the helpers on a [`GridCanvas`] or on a spawned grid's
+//! [`GridWriter`](super::GridWriter) item. Writer edits keep their changed-cell tracking.
+//!
+//! Every box-drawing glyph is modeled as four arms (up, down, left, right), each empty, light,
+//! double, or heavy. A line drawn over a cell merges its arms into the arms already there, and the
+//! result is encoded back to a glyph, so crossing lines turn into `┼`, `├`, `╫`, and so on.
+
+use bevy::{
+    color::{LinearRgba, Mix, Srgba},
+    prelude::*,
+};
+
+use super::grid::{Cell, GridCanvas, GridWriterItem};
+
+/// A rectangle of cells with its top-left corner at `x`, `y`.
+///
+/// Parts outside a grid are clipped when drawing, so any size is allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellRectangle {
+    /// Column of the left edge.
+    pub x: u32,
+    /// Row of the top edge.
+    pub y: u32,
+    /// Width in cells.
+    pub width: u32,
+    /// Height in cells.
+    pub height: u32,
+}
+
+impl CellRectangle {
+    /// Creates a rectangle from its top-left corner and size.
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn end_x(self) -> u32 {
+        self.x.saturating_add(self.width)
+    }
+
+    fn end_y(self) -> u32 {
+        self.y.saturating_add(self.height)
+    }
+}
+
+/// The look of a drawn line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineStyle {
+    /// Thin line: `─ │ ┌`.
+    Single,
+    /// Two parallel lines: `═ ║ ╔`.
+    Double,
+    /// Thick line: `━ ┃ ┏`.
+    Heavy,
+    /// Thin line whose corners are round: `╭ ╮ ╰ ╯`.
+    Rounded,
+}
+
+impl LineStyle {
+    fn weight(self) -> ArmWeight {
+        match self {
+            Self::Single | Self::Rounded => Light,
+            Self::Double => Double,
+            Self::Heavy => Heavy,
+        }
+    }
+}
+
+/// A grid that cells can be read from and written to, plus drawing helpers built on that.
+///
+/// Implemented for [`GridCanvas`] and for the item of [`GridWriter`](super::GridWriter) queries.
+/// The drawing methods clip at the grid edges and never panic for any rectangle size.
+pub trait DrawTarget {
+    /// Width in cells.
+    fn width(&self) -> u32;
+
+    /// Height in cells.
+    fn height(&self) -> u32;
+
+    /// The cell at `x`, `y`, or `None` outside the grid.
+    fn get(&self, x: u32, y: u32) -> Option<&Cell>;
+
+    /// Replaces the cell at `x`, `y`. Returns `false` and changes nothing outside the grid.
+    fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool;
+
+    /// Sets every cell of `rectangle` to `cell`. Parts outside the grid are skipped.
+    fn fill_rectangle(&mut self, rectangle: CellRectangle, cell: Cell) {
+        for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
+            self.set(x, y, cell);
+        }
+    }
+
+    /// Darkens the colors of every cell in `rectangle`, keeping glyphs and alpha.
+    ///
+    /// Foreground and background are mixed toward black in linear RGB (`LinearRgba`), so the
+    /// result is a physically even fade. `amount` is clamped to `0.0..=1.0`: 0.0 changes nothing,
+    /// 1.0 gives black. Parts outside the grid are skipped. `Srgba` and `LinearRgba` colors keep
+    /// their variant, other variants become `LinearRgba`, and a color that does not change is
+    /// left exactly as it was.
+    fn dim_rectangle(&mut self, rectangle: CellRectangle, amount: f32) {
+        let amount = clamp_dim_amount(amount);
+        if amount <= 0.0 {
+            return;
+        }
+        for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
+            if let Some(cell) = self.get(x, y).copied() {
+                self.set(x, y, dim_cell(cell, amount));
+            }
+        }
+    }
+
+    /// Draws a horizontal line of `length` cells starting at `x`, `y` and going right.
+    ///
+    /// Merges into box-drawing glyphs already in the cells, and replaces anything else.
+    ///
+    /// A line that runs past the right edge is cut off like a window: its last visible cell is
+    /// drawn as an interior cell with a full arm toward the edge, not as a line end.
+    fn draw_horizontal_line(
+        &mut self,
+        x: u32,
+        y: u32,
+        length: u32,
+        style: LineStyle,
+        foreground: Color,
+        background: Color,
+    ) {
+        draw_line_on(
+            self,
+            x,
+            y,
+            length,
+            Axis::Horizontal,
+            LinePaint {
+                style,
+                foreground,
+                background,
+            },
+        );
+    }
+
+    /// Draws a vertical line of `length` cells starting at `x`, `y` and going down.
+    ///
+    /// Merges into box-drawing glyphs already in the cells, and replaces anything else.
+    ///
+    /// A line that runs past the bottom edge is cut off like a window: its last visible cell is
+    /// drawn as an interior cell with a full arm toward the edge, not as a line end.
+    fn draw_vertical_line(
+        &mut self,
+        x: u32,
+        y: u32,
+        length: u32,
+        style: LineStyle,
+        foreground: Color,
+        background: Color,
+    ) {
+        draw_line_on(
+            self,
+            x,
+            y,
+            length,
+            Axis::Vertical,
+            LinePaint {
+                style,
+                foreground,
+                background,
+            },
+        );
+    }
+
+    /// Draws the outline of `rectangle`, leaving its interior untouched.
+    ///
+    /// A rectangle of height 1 draws a horizontal line, of width 1 a vertical line, and a
+    /// rectangle with width or height 0 draws nothing. Lines already in the cells merge into
+    /// junctions.
+    ///
+    /// A box that extends past the right or bottom edge is cut off like a window: corners outside
+    /// the grid are not drawn, and the last visible cell along a clipped side is drawn as a
+    /// straight interior piece with a full arm toward the edge.
+    fn draw_box(
+        &mut self,
+        rectangle: CellRectangle,
+        style: LineStyle,
+        foreground: Color,
+        background: Color,
+    ) {
+        draw_box_on(
+            self,
+            rectangle,
+            LinePaint {
+                style,
+                foreground,
+                background,
+            },
+        );
+    }
+}
+
+impl DrawTarget for GridCanvas {
+    fn width(&self) -> u32 {
+        GridCanvas::width(self)
+    }
+
+    fn height(&self) -> u32 {
+        GridCanvas::height(self)
+    }
+
+    fn get(&self, x: u32, y: u32) -> Option<&Cell> {
+        GridCanvas::get(self, x, y)
+    }
+
+    fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
+        GridCanvas::set(self, x, y, cell)
+    }
+}
+
+impl DrawTarget for GridWriterItem<'_, '_> {
+    fn width(&self) -> u32 {
+        GridWriterItem::width(self)
+    }
+
+    fn height(&self) -> u32 {
+        GridWriterItem::height(self)
+    }
+
+    fn get(&self, x: u32, y: u32) -> Option<&Cell> {
+        GridWriterItem::get(self, x, y)
+    }
+
+    fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
+        GridWriterItem::set(self, x, y, cell)
+    }
+}
+
+/// Coordinates of the cells of `rectangle` that lie inside a `width` by `height` grid.
+fn visible_cells(
+    rectangle: CellRectangle,
+    width: u32,
+    height: u32,
+) -> impl Iterator<Item = (u32, u32)> {
+    let columns = rectangle.x..rectangle.end_x().min(width);
+    (rectangle.y..rectangle.end_y().min(height))
+        .flat_map(move |y| columns.clone().map(move |x| (x, y)))
+}
+
+fn clamp_dim_amount(amount: f32) -> f32 {
+    if amount.is_nan() {
+        0.0
+    } else {
+        amount.clamp(0.0, 1.0)
+    }
+}
+
+fn dim_cell(cell: Cell, amount: f32) -> Cell {
+    Cell::new(
+        cell.glyph,
+        dim_color(cell.foreground, amount),
+        dim_color(cell.background, amount),
+    )
+}
+
+/// Mixes `color` toward black in linear RGB. When that changes nothing, the original `Color` is
+/// returned untouched. Otherwise the result stays in the original's color space for `Srgba` and
+/// `LinearRgba`, and is `LinearRgba` for every other variant.
+fn dim_color(color: Color, amount: f32) -> Color {
+    let linear = LinearRgba::from(color);
+    let black = LinearRgba::new(0.0, 0.0, 0.0, linear.alpha);
+    let dimmed = linear.mix(&black, amount);
+    if dimmed == linear {
+        return color;
+    }
+    match color {
+        Color::Srgba(_) => Color::Srgba(Srgba::from(dimmed)),
+        _ => Color::LinearRgba(dimmed),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Arm model: pure data and conversions, no grid access.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArmWeight {
+    Empty,
+    Light,
+    Double,
+    Heavy,
+}
+
+use ArmWeight::{Double, Empty, Heavy, Light};
+
+/// The four arms of a box-drawing glyph, each reaching from the cell center to the cell edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Arms {
+    up: ArmWeight,
+    down: ArmWeight,
+    left: ArmWeight,
+    right: ArmWeight,
+}
+
+impl Arms {
+    const fn new(up: ArmWeight, down: ArmWeight, left: ArmWeight, right: ArmWeight) -> Self {
+        Self {
+            up,
+            down,
+            left,
+            right,
+        }
+    }
+
+    fn along(axis: Axis, before: ArmWeight, after: ArmWeight) -> Self {
+        match axis {
+            Axis::Horizontal => Self::new(Empty, Empty, before, after),
+            Axis::Vertical => Self::new(before, after, Empty, Empty),
+        }
+    }
+
+    /// Where `drawn` has an arm it wins, otherwise `self` keeps its arm.
+    fn merged_with(self, drawn: Self) -> Self {
+        Self::new(
+            pick_arm(self.up, drawn.up),
+            pick_arm(self.down, drawn.down),
+            pick_arm(self.left, drawn.left),
+            pick_arm(self.right, drawn.right),
+        )
+    }
+
+    fn with_every_arm_weighing(self, weight: ArmWeight) -> Self {
+        let reweigh = |arm: ArmWeight| if arm == Empty { Empty } else { weight };
+        Self::new(
+            reweigh(self.up),
+            reweigh(self.down),
+            reweigh(self.left),
+            reweigh(self.right),
+        )
+    }
+
+    /// Sets both arms of each axis that holds two different non-empty weights to `weight`.
+    fn with_mixed_axes_weighing(self, weight: ArmWeight) -> Self {
+        let is_mixed = |first: ArmWeight, second: ArmWeight| {
+            first != Empty && second != Empty && first != second
+        };
+        let mut arms = self;
+        if is_mixed(self.up, self.down) {
+            arms.up = weight;
+            arms.down = weight;
+        }
+        if is_mixed(self.left, self.right) {
+            arms.left = weight;
+            arms.right = weight;
+        }
+        arms
+    }
+
+    /// The round corner glyph for a corner of two light arms.
+    fn rounded_corner_glyph(self) -> Option<char> {
+        match (self.up, self.down, self.left, self.right) {
+            (Empty, Light, Empty, Light) => Some('╭'),
+            (Empty, Light, Light, Empty) => Some('╮'),
+            (Light, Empty, Light, Empty) => Some('╯'),
+            (Light, Empty, Empty, Light) => Some('╰'),
+            _ => None,
+        }
+    }
+}
+
+fn pick_arm(old: ArmWeight, drawn: ArmWeight) -> ArmWeight {
+    if drawn == Empty { old } else { drawn }
+}
+
+/// Plain lines, corners, junctions, and half-lines, in the order up, down, left, right.
+/// Dashed and diagonal glyphs are left out on purpose.
+const PLAIN_GLYPHS: &[(char, Arms)] = &[
+    ('─', Arms::new(Empty, Empty, Light, Light)),
+    ('━', Arms::new(Empty, Empty, Heavy, Heavy)),
+    ('│', Arms::new(Light, Light, Empty, Empty)),
+    ('┃', Arms::new(Heavy, Heavy, Empty, Empty)),
+    ('┌', Arms::new(Empty, Light, Empty, Light)),
+    ('┍', Arms::new(Empty, Light, Empty, Heavy)),
+    ('┎', Arms::new(Empty, Heavy, Empty, Light)),
+    ('┏', Arms::new(Empty, Heavy, Empty, Heavy)),
+    ('┐', Arms::new(Empty, Light, Light, Empty)),
+    ('┑', Arms::new(Empty, Light, Heavy, Empty)),
+    ('┒', Arms::new(Empty, Heavy, Light, Empty)),
+    ('┓', Arms::new(Empty, Heavy, Heavy, Empty)),
+    ('└', Arms::new(Light, Empty, Empty, Light)),
+    ('┕', Arms::new(Light, Empty, Empty, Heavy)),
+    ('┖', Arms::new(Heavy, Empty, Empty, Light)),
+    ('┗', Arms::new(Heavy, Empty, Empty, Heavy)),
+    ('┘', Arms::new(Light, Empty, Light, Empty)),
+    ('┙', Arms::new(Light, Empty, Heavy, Empty)),
+    ('┚', Arms::new(Heavy, Empty, Light, Empty)),
+    ('┛', Arms::new(Heavy, Empty, Heavy, Empty)),
+    ('├', Arms::new(Light, Light, Empty, Light)),
+    ('┝', Arms::new(Light, Light, Empty, Heavy)),
+    ('┞', Arms::new(Heavy, Light, Empty, Light)),
+    ('┟', Arms::new(Light, Heavy, Empty, Light)),
+    ('┠', Arms::new(Heavy, Heavy, Empty, Light)),
+    ('┡', Arms::new(Heavy, Light, Empty, Heavy)),
+    ('┢', Arms::new(Light, Heavy, Empty, Heavy)),
+    ('┣', Arms::new(Heavy, Heavy, Empty, Heavy)),
+    ('┤', Arms::new(Light, Light, Light, Empty)),
+    ('┥', Arms::new(Light, Light, Heavy, Empty)),
+    ('┦', Arms::new(Heavy, Light, Light, Empty)),
+    ('┧', Arms::new(Light, Heavy, Light, Empty)),
+    ('┨', Arms::new(Heavy, Heavy, Light, Empty)),
+    ('┩', Arms::new(Heavy, Light, Heavy, Empty)),
+    ('┪', Arms::new(Light, Heavy, Heavy, Empty)),
+    ('┫', Arms::new(Heavy, Heavy, Heavy, Empty)),
+    ('┬', Arms::new(Empty, Light, Light, Light)),
+    ('┭', Arms::new(Empty, Light, Heavy, Light)),
+    ('┮', Arms::new(Empty, Light, Light, Heavy)),
+    ('┯', Arms::new(Empty, Light, Heavy, Heavy)),
+    ('┰', Arms::new(Empty, Heavy, Light, Light)),
+    ('┱', Arms::new(Empty, Heavy, Heavy, Light)),
+    ('┲', Arms::new(Empty, Heavy, Light, Heavy)),
+    ('┳', Arms::new(Empty, Heavy, Heavy, Heavy)),
+    ('┴', Arms::new(Light, Empty, Light, Light)),
+    ('┵', Arms::new(Light, Empty, Heavy, Light)),
+    ('┶', Arms::new(Light, Empty, Light, Heavy)),
+    ('┷', Arms::new(Light, Empty, Heavy, Heavy)),
+    ('┸', Arms::new(Heavy, Empty, Light, Light)),
+    ('┹', Arms::new(Heavy, Empty, Heavy, Light)),
+    ('┺', Arms::new(Heavy, Empty, Light, Heavy)),
+    ('┻', Arms::new(Heavy, Empty, Heavy, Heavy)),
+    ('┼', Arms::new(Light, Light, Light, Light)),
+    ('┽', Arms::new(Light, Light, Heavy, Light)),
+    ('┾', Arms::new(Light, Light, Light, Heavy)),
+    ('┿', Arms::new(Light, Light, Heavy, Heavy)),
+    ('╀', Arms::new(Heavy, Light, Light, Light)),
+    ('╁', Arms::new(Light, Heavy, Light, Light)),
+    ('╂', Arms::new(Heavy, Heavy, Light, Light)),
+    ('╃', Arms::new(Heavy, Light, Heavy, Light)),
+    ('╄', Arms::new(Heavy, Light, Light, Heavy)),
+    ('╅', Arms::new(Light, Heavy, Heavy, Light)),
+    ('╆', Arms::new(Light, Heavy, Light, Heavy)),
+    ('╇', Arms::new(Heavy, Light, Heavy, Heavy)),
+    ('╈', Arms::new(Light, Heavy, Heavy, Heavy)),
+    ('╉', Arms::new(Heavy, Heavy, Heavy, Light)),
+    ('╊', Arms::new(Heavy, Heavy, Light, Heavy)),
+    ('╋', Arms::new(Heavy, Heavy, Heavy, Heavy)),
+    ('═', Arms::new(Empty, Empty, Double, Double)),
+    ('║', Arms::new(Double, Double, Empty, Empty)),
+    ('╒', Arms::new(Empty, Light, Empty, Double)),
+    ('╓', Arms::new(Empty, Double, Empty, Light)),
+    ('╔', Arms::new(Empty, Double, Empty, Double)),
+    ('╕', Arms::new(Empty, Light, Double, Empty)),
+    ('╖', Arms::new(Empty, Double, Light, Empty)),
+    ('╗', Arms::new(Empty, Double, Double, Empty)),
+    ('╘', Arms::new(Light, Empty, Empty, Double)),
+    ('╙', Arms::new(Double, Empty, Empty, Light)),
+    ('╚', Arms::new(Double, Empty, Empty, Double)),
+    ('╛', Arms::new(Light, Empty, Double, Empty)),
+    ('╜', Arms::new(Double, Empty, Light, Empty)),
+    ('╝', Arms::new(Double, Empty, Double, Empty)),
+    ('╞', Arms::new(Light, Light, Empty, Double)),
+    ('╟', Arms::new(Double, Double, Empty, Light)),
+    ('╠', Arms::new(Double, Double, Empty, Double)),
+    ('╡', Arms::new(Light, Light, Double, Empty)),
+    ('╢', Arms::new(Double, Double, Light, Empty)),
+    ('╣', Arms::new(Double, Double, Double, Empty)),
+    ('╤', Arms::new(Empty, Light, Double, Double)),
+    ('╥', Arms::new(Empty, Double, Light, Light)),
+    ('╦', Arms::new(Empty, Double, Double, Double)),
+    ('╧', Arms::new(Light, Empty, Double, Double)),
+    ('╨', Arms::new(Double, Empty, Light, Light)),
+    ('╩', Arms::new(Double, Empty, Double, Double)),
+    ('╪', Arms::new(Light, Light, Double, Double)),
+    ('╫', Arms::new(Double, Double, Light, Light)),
+    ('╬', Arms::new(Double, Double, Double, Double)),
+    ('╴', Arms::new(Empty, Empty, Light, Empty)),
+    ('╵', Arms::new(Light, Empty, Empty, Empty)),
+    ('╶', Arms::new(Empty, Empty, Empty, Light)),
+    ('╷', Arms::new(Empty, Light, Empty, Empty)),
+    ('╸', Arms::new(Empty, Empty, Heavy, Empty)),
+    ('╹', Arms::new(Heavy, Empty, Empty, Empty)),
+    ('╺', Arms::new(Empty, Empty, Empty, Heavy)),
+    ('╻', Arms::new(Empty, Heavy, Empty, Empty)),
+    ('╼', Arms::new(Empty, Empty, Light, Heavy)),
+    ('╽', Arms::new(Light, Heavy, Empty, Empty)),
+    ('╾', Arms::new(Empty, Empty, Heavy, Light)),
+    ('╿', Arms::new(Heavy, Light, Empty, Empty)),
+];
+
+/// Round corners. They decode like the square single corners but are never produced by encoding.
+const ROUNDED_GLYPHS: [(char, Arms); 4] = [
+    ('╭', Arms::new(Empty, Light, Empty, Light)),
+    ('╮', Arms::new(Empty, Light, Light, Empty)),
+    ('╯', Arms::new(Light, Empty, Light, Empty)),
+    ('╰', Arms::new(Light, Empty, Empty, Light)),
+];
+
+/// The arms of a box-drawing glyph, or `None` for any other character.
+fn decode_glyph(glyph: char) -> Option<Arms> {
+    PLAIN_GLYPHS
+        .iter()
+        .chain(ROUNDED_GLYPHS.iter())
+        .find_map(|&(candidate, arms)| (candidate == glyph).then_some(arms))
+}
+
+/// The glyph with exactly these arms, or `None` when the font block has none.
+fn encode_arms(arms: Arms) -> Option<char> {
+    PLAIN_GLYPHS
+        .iter()
+        .find_map(|&(glyph, candidate)| (candidate == arms).then_some(glyph))
+}
+
+/// Stand-in for merged arms that have no glyph. Custom font glyphs for those junctions plug in
+/// here. The order of attempts is:
+///
+/// 1. (done by the caller) the exact glyph for the merged arms;
+/// 2. every axis (up and down, or left and right) that mixes two different weights takes the
+///    weight of the line being drawn, the other axis stays as merged;
+/// 3. every non-empty arm takes the weight of the line being drawn (Double meeting Heavy
+///    across axes);
+/// 4. a full straight line in that weight, then the glyph of the drawn arms alone, then the
+///    glyph that was there before.
+fn glyph_for_arms_without_glyph(
+    merged: Arms,
+    drawn: Arms,
+    line_weight: ArmWeight,
+    existing_glyph: char,
+) -> char {
+    encode_arms(merged.with_mixed_axes_weighing(line_weight))
+        .or_else(|| encode_arms(merged.with_every_arm_weighing(line_weight)))
+        .or_else(|| full_line_glyph(merged, line_weight))
+        .or_else(|| encode_arms(drawn))
+        .unwrap_or(existing_glyph)
+}
+
+/// A full straight line in `weight` along the one axis the arms lie on, or `None` when the arms
+/// are empty or touch both axes.
+fn full_line_glyph(arms: Arms, weight: ArmWeight) -> Option<char> {
+    let horizontal = arms.left != Empty || arms.right != Empty;
+    let vertical = arms.up != Empty || arms.down != Empty;
+    match (horizontal, vertical) {
+        (true, false) => encode_arms(Arms::along(Axis::Horizontal, weight, weight)),
+        (false, true) => encode_arms(Arms::along(Axis::Vertical, weight, weight)),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Line drawing on a DrawTarget.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy)]
+struct LinePaint {
+    style: LineStyle,
+    foreground: Color,
+    background: Color,
+}
+
+/// The arms a line puts in one cell.
+#[derive(Clone, Copy)]
+struct Contribution {
+    /// Used when the cell already holds a box-drawing glyph, so line ends join instead of
+    /// crossing.
+    when_joining: Arms,
+    /// Used over any other glyph, so a line end over empty space still looks like a full line.
+    when_alone: Arms,
+}
+
+impl Contribution {
+    fn same(arms: Arms) -> Self {
+        Self {
+            when_joining: arms,
+            when_alone: arms,
+        }
+    }
+
+    fn for_line_cell(axis: Axis, position: u32, length: u32, weight: ArmWeight) -> Self {
+        let full = Arms::along(axis, weight, weight);
+        let when_joining = if length <= 1 {
+            full
+        } else if position == 0 {
+            Arms::along(axis, Empty, weight)
+        } else if position == length - 1 {
+            Arms::along(axis, weight, Empty)
+        } else {
+            full
+        };
+        Self {
+            when_joining,
+            when_alone: full,
+        }
+    }
+}
+
+fn draw_line_on<T: DrawTarget + ?Sized>(
+    target: &mut T,
+    x: u32,
+    y: u32,
+    length: u32,
+    axis: Axis,
+    paint: LinePaint,
+) {
+    let weight = paint.style.weight();
+    let cells_to_edge = match axis {
+        Axis::Horizontal => target.width().saturating_sub(x),
+        Axis::Vertical => target.height().saturating_sub(y),
+    };
+    for offset in 0..length.min(cells_to_edge) {
+        let (cell_x, cell_y) = match axis {
+            Axis::Horizontal => (x + offset, y),
+            Axis::Vertical => (x, y + offset),
+        };
+        let contribution = Contribution::for_line_cell(axis, offset, length, weight);
+        draw_line_cell(target, cell_x, cell_y, contribution, paint);
+    }
+}
+
+fn draw_box_on<T: DrawTarget + ?Sized>(target: &mut T, rectangle: CellRectangle, paint: LinePaint) {
+    if rectangle.width == 0 || rectangle.height == 0 {
+        return;
+    }
+    if rectangle.height == 1 {
+        draw_line_on(
+            target,
+            rectangle.x,
+            rectangle.y,
+            rectangle.width,
+            Axis::Horizontal,
+            paint,
+        );
+        return;
+    }
+    if rectangle.width == 1 {
+        draw_line_on(
+            target,
+            rectangle.x,
+            rectangle.y,
+            rectangle.height,
+            Axis::Vertical,
+            paint,
+        );
+        return;
+    }
+    let weight = paint.style.weight();
+    let right = rectangle.x.saturating_add(rectangle.width - 1);
+    let bottom = rectangle.y.saturating_add(rectangle.height - 1);
+    let across = Contribution::same(Arms::along(Axis::Horizontal, weight, weight));
+    for column in rectangle.x.saturating_add(1)..right.min(target.width()) {
+        draw_line_cell(target, column, rectangle.y, across, paint);
+        draw_line_cell(target, column, bottom, across, paint);
+    }
+    let down = Contribution::same(Arms::along(Axis::Vertical, weight, weight));
+    for row in rectangle.y.saturating_add(1)..bottom.min(target.height()) {
+        draw_line_cell(target, rectangle.x, row, down, paint);
+        draw_line_cell(target, right, row, down, paint);
+    }
+    let corners = [
+        (
+            rectangle.x,
+            rectangle.y,
+            Arms::new(Empty, weight, Empty, weight),
+        ),
+        (right, rectangle.y, Arms::new(Empty, weight, weight, Empty)),
+        (rectangle.x, bottom, Arms::new(weight, Empty, Empty, weight)),
+        (right, bottom, Arms::new(weight, Empty, weight, Empty)),
+    ];
+    for (corner_x, corner_y, arms) in corners {
+        draw_line_cell(target, corner_x, corner_y, Contribution::same(arms), paint);
+    }
+}
+
+fn draw_line_cell<T: DrawTarget + ?Sized>(
+    target: &mut T,
+    x: u32,
+    y: u32,
+    contribution: Contribution,
+    paint: LinePaint,
+) {
+    let Some(existing) = target.get(x, y).copied() else {
+        return;
+    };
+    let existing_arms = decode_glyph(existing.glyph);
+    let drawn = if existing_arms.is_some() {
+        contribution.when_joining
+    } else {
+        contribution.when_alone
+    };
+    let merged = existing_arms.map_or(drawn, |old| old.merged_with(drawn));
+    let glyph = glyph_for_merged_arms(merged, existing_arms, drawn, paint.style, existing.glyph);
+    target.set(x, y, Cell::new(glyph, paint.foreground, paint.background));
+}
+
+fn glyph_for_merged_arms(
+    merged: Arms,
+    existing_arms: Option<Arms>,
+    drawn: Arms,
+    style: LineStyle,
+    existing_glyph: char,
+) -> char {
+    if style == LineStyle::Rounded
+        && let Some(rounded) = merged.rounded_corner_glyph()
+    {
+        return rounded;
+    }
+    // The line adds nothing, so keep the glyph as drawn (for example a rounded corner).
+    if existing_arms == Some(merged) {
+        return existing_glyph;
+    }
+    encode_arms(merged).unwrap_or_else(|| {
+        glyph_for_arms_without_glyph(merged, drawn, style.weight(), existing_glyph)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+    use crate::terminal::grid::{DirtyCells, GridWriter, PendingCells, TerminalGrid};
+
+    const STYLES: [LineStyle; 3] = [LineStyle::Single, LineStyle::Double, LineStyle::Heavy];
+
+    fn blank_canvas(width: u32, height: u32) -> GridCanvas {
+        GridCanvas::new(width, height, Cell::default())
+    }
+
+    fn row_text(canvas: &GridCanvas, y: u32) -> String {
+        (0..canvas.width())
+            .map(|x| canvas.get(x, y).map_or('?', |cell| cell.glyph))
+            .collect()
+    }
+
+    fn all_rows(canvas: &GridCanvas) -> Vec<String> {
+        (0..canvas.height()).map(|y| row_text(canvas, y)).collect()
+    }
+
+    fn marked_cell(glyph: char) -> Cell {
+        Cell::new(glyph, Color::WHITE, Color::BLACK)
+    }
+
+    fn draw_box_with(canvas: &mut GridCanvas, rectangle: CellRectangle, style: LineStyle) {
+        canvas.draw_box(rectangle, style, Color::WHITE, Color::BLACK);
+    }
+
+    fn horizontal_line_with(
+        canvas: &mut GridCanvas,
+        x: u32,
+        y: u32,
+        length: u32,
+        style: LineStyle,
+    ) {
+        canvas.draw_horizontal_line(x, y, length, style, Color::WHITE, Color::BLACK);
+    }
+
+    fn vertical_line_with(canvas: &mut GridCanvas, x: u32, y: u32, length: u32, style: LineStyle) {
+        canvas.draw_vertical_line(x, y, length, style, Color::WHITE, Color::BLACK);
+    }
+
+    #[test]
+    fn table_has_the_expected_size_and_unique_entries() {
+        assert_eq!(PLAIN_GLYPHS.len(), 109);
+        for (index, (glyph, arms)) in PLAIN_GLYPHS.iter().enumerate() {
+            for (other_glyph, other_arms) in &PLAIN_GLYPHS[index + 1..] {
+                assert_ne!(glyph, other_glyph);
+                assert_ne!(arms, other_arms, "{glyph} and {other_glyph} share arms");
+            }
+        }
+    }
+
+    #[test]
+    fn every_plain_glyph_round_trips() {
+        for &(glyph, arms) in PLAIN_GLYPHS {
+            assert_eq!(decode_glyph(glyph), Some(arms), "decode {glyph}");
+            assert_eq!(encode_arms(arms), Some(glyph), "encode {glyph}");
+        }
+    }
+
+    #[test]
+    fn rounded_corners_decode_like_single_corners() {
+        for (rounded, square) in [('╭', '┌'), ('╮', '┐'), ('╯', '┘'), ('╰', '└')] {
+            assert_eq!(decode_glyph(rounded), decode_glyph(square));
+            let arms = decode_glyph(rounded).expect("rounded corner decodes");
+            assert_eq!(encode_arms(arms), Some(square));
+            assert_eq!(arms.rounded_corner_glyph(), Some(rounded));
+        }
+    }
+
+    #[test]
+    fn single_axis_arms_without_a_glyph_become_a_full_line_in_the_new_weight() {
+        let cases = [
+            (Arms::new(Empty, Empty, Double, Empty), Double, '═'),
+            (Arms::new(Empty, Empty, Empty, Double), Double, '═'),
+            (Arms::new(Double, Empty, Empty, Empty), Double, '║'),
+            (Arms::new(Empty, Double, Empty, Empty), Double, '║'),
+            (Arms::new(Empty, Empty, Heavy, Double), Heavy, '━'),
+            (Arms::new(Heavy, Double, Empty, Empty), Heavy, '┃'),
+        ];
+        for (merged, weight, expected) in cases {
+            let glyph = glyph_for_arms_without_glyph(merged, merged, weight, '╴');
+            assert_eq!(glyph, expected, "{merged:?}");
+        }
+    }
+
+    #[test]
+    fn a_double_line_end_over_a_half_line_draws_a_full_double_line() {
+        let mut canvas = blank_canvas(3, 1);
+        canvas.set(0, 0, marked_cell('╴'));
+        horizontal_line_with(&mut canvas, 0, 0, 3, LineStyle::Double);
+        assert_eq!(row_text(&canvas, 0), "═══");
+    }
+
+    #[test]
+    fn other_characters_do_not_decode() {
+        for glyph in ['a', ' ', '▒', '┄', '╌', '╱', '╳'] {
+            assert_eq!(decode_glyph(glyph), None, "{glyph}");
+        }
+    }
+
+    fn expected_center(horizontal: LineStyle, vertical: LineStyle, last: LineStyle) -> char {
+        use LineStyle::{Double, Heavy, Single};
+        match (horizontal, vertical) {
+            (Single, Single) => '┼',
+            (Single, Double) => '╫',
+            (Single, Heavy) => '╂',
+            (Double, Single) => '╪',
+            (Double, Double) => '╬',
+            (Heavy, Single) => '┿',
+            (Heavy, Heavy) => '╋',
+            (Double, Heavy) | (Heavy, Double) if last == Double => '╬',
+            (Double, Heavy) | (Heavy, Double) => '╋',
+            _ => unreachable!("only plain styles are tested"),
+        }
+    }
+
+    #[test]
+    fn every_style_pair_crosses_into_the_expected_glyph_in_both_orders() {
+        for horizontal in STYLES {
+            for vertical in STYLES {
+                let mut horizontal_last = blank_canvas(3, 3);
+                vertical_line_with(&mut horizontal_last, 1, 0, 3, vertical);
+                horizontal_line_with(&mut horizontal_last, 0, 1, 3, horizontal);
+                let mut vertical_last = blank_canvas(3, 3);
+                horizontal_line_with(&mut vertical_last, 0, 1, 3, horizontal);
+                vertical_line_with(&mut vertical_last, 1, 0, 3, vertical);
+                let center = |canvas: &GridCanvas| canvas.get(1, 1).map(|cell| cell.glyph);
+                assert_eq!(
+                    center(&horizontal_last),
+                    Some(expected_center(horizontal, vertical, horizontal)),
+                    "{horizontal:?} drawn last over {vertical:?}"
+                );
+                assert_eq!(
+                    center(&vertical_last),
+                    Some(expected_center(horizontal, vertical, vertical)),
+                    "{vertical:?} drawn last over {horizontal:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_over_empty_space_is_full_width_and_replaces_text() {
+        let mut canvas = blank_canvas(5, 1);
+        canvas.write_text(0, 0, "abcde", Color::WHITE, Color::BLACK);
+        horizontal_line_with(&mut canvas, 0, 0, 5, LineStyle::Double);
+        assert_eq!(row_text(&canvas, 0), "═════");
+    }
+
+    #[test]
+    fn single_box_outline_leaves_the_interior_alone() {
+        let mut canvas = blank_canvas(6, 4);
+        canvas.set(2, 1, marked_cell('x'));
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 0, 5, 4),
+            LineStyle::Single,
+        );
+        assert_eq!(all_rows(&canvas), ["┌───┐ ", "│ x │ ", "│   │ ", "└───┘ "]);
+    }
+
+    #[test]
+    fn each_style_draws_its_own_box() {
+        let expected = [
+            (LineStyle::Double, ["╔═╗", "║ ║", "╚═╝"]),
+            (LineStyle::Heavy, ["┏━┓", "┃ ┃", "┗━┛"]),
+            (LineStyle::Rounded, ["╭─╮", "│ │", "╰─╯"]),
+        ];
+        for (style, rows) in expected {
+            let mut canvas = blank_canvas(3, 3);
+            draw_box_with(&mut canvas, CellRectangle::new(0, 0, 3, 3), style);
+            assert_eq!(all_rows(&canvas), rows, "{style:?}");
+        }
+    }
+
+    #[test]
+    fn thin_boxes_degrade_to_lines_and_empty_boxes_draw_nothing() {
+        let mut canvas = blank_canvas(4, 3);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 0, 4, 1),
+            LineStyle::Single,
+        );
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 1, 1, 2),
+            LineStyle::Single,
+        );
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(2, 1, 0, 2),
+            LineStyle::Single,
+        );
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(2, 1, 2, 0),
+            LineStyle::Single,
+        );
+        assert_eq!(all_rows(&canvas), ["────", "│   ", "│   "]);
+    }
+
+    #[test]
+    fn a_divider_joins_the_box_with_t_glyphs() {
+        let mut canvas = blank_canvas(7, 4);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 0, 7, 4),
+            LineStyle::Single,
+        );
+        horizontal_line_with(&mut canvas, 0, 2, 7, LineStyle::Single);
+        assert_eq!(row_text(&canvas, 2), "├─────┤");
+    }
+
+    #[test]
+    fn mixed_dividers_pick_the_mixed_t_glyphs() {
+        let mut double_box = blank_canvas(7, 4);
+        draw_box_with(
+            &mut double_box,
+            CellRectangle::new(0, 0, 7, 4),
+            LineStyle::Double,
+        );
+        horizontal_line_with(&mut double_box, 0, 2, 7, LineStyle::Single);
+        assert_eq!(row_text(&double_box, 2), "╟─────╢");
+
+        let mut single_box = blank_canvas(7, 4);
+        draw_box_with(
+            &mut single_box,
+            CellRectangle::new(0, 0, 7, 4),
+            LineStyle::Single,
+        );
+        horizontal_line_with(&mut single_box, 0, 2, 7, LineStyle::Double);
+        assert_eq!(row_text(&single_box, 2), "╞═════╡");
+
+        let mut vertical = blank_canvas(5, 3);
+        draw_box_with(
+            &mut vertical,
+            CellRectangle::new(0, 0, 5, 3),
+            LineStyle::Single,
+        );
+        vertical_line_with(&mut vertical, 2, 0, 3, LineStyle::Heavy);
+        assert_eq!(row_text(&vertical, 0), "┌─┰─┐");
+        assert_eq!(row_text(&vertical, 2), "└─┸─┘");
+    }
+
+    #[test]
+    fn rounded_corners_survive_merging_and_other_cells_use_normal_glyphs() {
+        let mut canvas = blank_canvas(5, 3);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 0, 5, 3),
+            LineStyle::Single,
+        );
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 0, 5, 3),
+            LineStyle::Rounded,
+        );
+        assert_eq!(all_rows(&canvas), ["╭───╮", "│   │", "╰───╯"]);
+    }
+
+    #[test]
+    fn a_rounded_line_across_a_single_box_makes_plain_t_and_cross_glyphs() {
+        let mut canvas = blank_canvas(5, 3);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 0, 5, 3),
+            LineStyle::Single,
+        );
+        horizontal_line_with(&mut canvas, 0, 1, 5, LineStyle::Rounded);
+        vertical_line_with(&mut canvas, 2, 0, 3, LineStyle::Rounded);
+        assert_eq!(all_rows(&canvas), ["┌─┬─┐", "├─┼─┤", "└─┴─┘"]);
+    }
+
+    #[test]
+    fn fill_rectangle_clips_at_the_grid_edges() {
+        let mut canvas = blank_canvas(4, 3);
+        canvas.fill_rectangle(CellRectangle::new(2, 1, 10, 10), marked_cell('x'));
+        assert_eq!(all_rows(&canvas), ["    ", "  xx", "  xx"]);
+    }
+
+    #[test]
+    fn fill_rectangle_outside_or_huge_never_panics() {
+        let mut canvas = blank_canvas(4, 3);
+        canvas.fill_rectangle(CellRectangle::new(10, 10, 3, 3), marked_cell('x'));
+        canvas.fill_rectangle(CellRectangle::new(u32::MAX - 1, 0, 5, 5), marked_cell('x'));
+        canvas.fill_rectangle(
+            CellRectangle::new(0, u32::MAX, u32::MAX, u32::MAX),
+            marked_cell('x'),
+        );
+        canvas.fill_rectangle(CellRectangle::new(0, 0, 0, 5), marked_cell('x'));
+        assert_eq!(all_rows(&canvas), ["    ", "    ", "    "]);
+        canvas.fill_rectangle(
+            CellRectangle::new(1, 1, u32::MAX, u32::MAX),
+            marked_cell('x'),
+        );
+        assert_eq!(all_rows(&canvas), ["    ", " xxx", " xxx"]);
+    }
+
+    #[test]
+    fn lines_and_boxes_clip_without_panicking() {
+        let mut canvas = blank_canvas(4, 3);
+        horizontal_line_with(&mut canvas, u32::MAX - 1, 0, 10, LineStyle::Single);
+        vertical_line_with(&mut canvas, 0, u32::MAX, u32::MAX, LineStyle::Single);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(u32::MAX, u32::MAX, u32::MAX, 9),
+            LineStyle::Heavy,
+        );
+        assert_eq!(all_rows(&canvas), ["    ", "    ", "    "]);
+        horizontal_line_with(&mut canvas, 0, 0, u32::MAX, LineStyle::Single);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(2, 1, u32::MAX, u32::MAX),
+            LineStyle::Single,
+        );
+        assert_eq!(all_rows(&canvas), ["────", "  ┌─", "  │ "]);
+    }
+
+    fn colored_canvas() -> GridCanvas {
+        let cell = Cell::new('a', Color::WHITE, Color::srgb(1.0, 0.0, 0.0));
+        GridCanvas::new(3, 2, cell)
+    }
+
+    #[test]
+    fn dim_rectangle_zero_changes_nothing_and_one_gives_black() {
+        let mut canvas = colored_canvas();
+        let original = *canvas.get(0, 0).expect("cell exists");
+        canvas.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 0.0);
+        assert_eq!(canvas.get(1, 1), Some(&original));
+        canvas.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 1.0);
+        let black = LinearRgba::new(0.0, 0.0, 0.0, 1.0);
+        let dimmed = canvas.get(1, 1).expect("cell exists");
+        assert_eq!(dimmed.glyph, 'a');
+        assert_eq!(LinearRgba::from(dimmed.foreground), black);
+        assert_eq!(LinearRgba::from(dimmed.background), black);
+    }
+
+    #[test]
+    fn dim_rectangle_clamps_the_amount_and_halves_linear_light() {
+        let mut half = colored_canvas();
+        half.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 0.5);
+        let foreground = LinearRgba::from(half.get(0, 0).expect("cell exists").foreground);
+        assert!((foreground.red - 0.5).abs() < 1e-6 && (foreground.alpha - 1.0).abs() < 1e-6);
+        let mut over = colored_canvas();
+        over.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 7.0);
+        let mut full = colored_canvas();
+        full.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 1.0);
+        assert_eq!(over.get(0, 0), full.get(0, 0));
+        let mut under = colored_canvas();
+        under.dim_rectangle(CellRectangle::new(0, 0, 3, 2), -3.0);
+        assert_eq!(under.get(0, 0), colored_canvas().get(0, 0));
+    }
+
+    #[test]
+    fn dim_rectangle_clips_at_the_edges_and_survives_huge_rectangles() {
+        let mut canvas = colored_canvas();
+        canvas.dim_rectangle(CellRectangle::new(2, 1, u32::MAX, u32::MAX), 1.0);
+        canvas.dim_rectangle(CellRectangle::new(50, 50, 4, 4), 1.0);
+        canvas.dim_rectangle(
+            CellRectangle::new(u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+            1.0,
+        );
+        let untouched = colored_canvas();
+        assert_eq!(canvas.get(1, 1), untouched.get(1, 1));
+        assert_ne!(canvas.get(2, 1), untouched.get(2, 1));
+    }
+
+    #[test]
+    fn writer_records_only_the_cells_that_changed() {
+        let mut world = World::new();
+        let grid = TerminalGrid::from(blank_canvas(8, 3));
+        let entity = world.spawn(grid).id();
+        world
+            .get_mut::<DirtyCells>(entity)
+            .expect("the require adds DirtyCells")
+            .mark_clean();
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.fill_rectangle(CellRectangle::new(1, 1, 2, 1), marked_cell('x'));
+                    writer.fill_rectangle(CellRectangle::new(1, 1, 2, 1), marked_cell('x'));
+                    writer.fill_rectangle(CellRectangle::new(6, 2, 9, 9), Cell::default());
+                    writer.dim_rectangle(CellRectangle::new(0, 0, 0, 0), 1.0);
+                }
+            })
+            .expect("system runs");
+        let dirty = world
+            .get::<DirtyCells>(entity)
+            .expect("grid has DirtyCells");
+        assert_eq!(dirty.pending(), &PendingCells::Indices(vec![9, 10]));
+    }
+
+    #[test]
+    fn dimming_black_cells_records_no_changes_even_twice() {
+        let black_cell = Cell::new('a', Color::BLACK, Color::BLACK);
+        let mut world = World::new();
+        let grid = TerminalGrid::from(GridCanvas::new(3, 2, black_cell));
+        let entity = world.spawn(grid).id();
+        world
+            .get_mut::<DirtyCells>(entity)
+            .expect("the require adds DirtyCells")
+            .mark_clean();
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 0.5);
+                    writer.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 0.5);
+                }
+            })
+            .expect("system runs");
+        let dirty = world
+            .get::<DirtyCells>(entity)
+            .expect("grid has DirtyCells");
+        assert_eq!(dirty.pending(), &PendingCells::Indices(Vec::new()));
+        let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
+        assert_eq!(grid.get(0, 0), Some(&black_cell));
+    }
+
+    #[test]
+    fn dimming_keeps_the_srgba_color_variant() {
+        let mut canvas = GridCanvas::new(
+            1,
+            1,
+            Cell::new('a', Color::srgb(0.5, 0.5, 0.5), Color::srgb(1.0, 0.0, 0.0)),
+        );
+        canvas.dim_rectangle(CellRectangle::new(0, 0, 1, 1), 0.5);
+        let cell = canvas.get(0, 0).expect("cell exists");
+        assert!(matches!(cell.foreground, Color::Srgba(_)));
+        assert!(matches!(cell.background, Color::Srgba(_)));
+        assert_ne!(cell.foreground, Color::srgb(0.5, 0.5, 0.5));
+    }
+
+    #[test]
+    fn a_double_box_corner_meeting_a_single_line_turns_into_a_mixed_t_glyph() {
+        let mut canvas = blank_canvas(3, 3);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 1, 3, 2),
+            LineStyle::Double,
+        );
+        vertical_line_with(&mut canvas, 0, 0, 2, LineStyle::Single);
+        assert_eq!(row_text(&canvas, 1), "╞═╗");
+    }
+
+    #[test]
+    fn mixed_weights_on_one_axis_take_the_new_weight_on_that_axis_only() {
+        let mut canvas = blank_canvas(3, 1);
+        canvas.set(1, 0, marked_cell('╠'));
+        horizontal_line_with(&mut canvas, 0, 0, 2, LineStyle::Single);
+        assert_eq!(canvas.get(1, 0).map(|cell| cell.glyph), Some('╫'));
+    }
+
+    #[test]
+    fn a_line_that_adds_no_arm_keeps_a_rounded_corner() {
+        let mut canvas = blank_canvas(3, 3);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 0, 3, 3),
+            LineStyle::Rounded,
+        );
+        vertical_line_with(&mut canvas, 0, 1, 2, LineStyle::Single);
+        assert_eq!(canvas.get(0, 2).map(|cell| cell.glyph), Some('╰'));
+        assert_eq!(all_rows(&canvas), ["╭─╮", "│ │", "╰─╯"]);
+    }
+
+    #[test]
+    fn a_box_wider_than_the_grid_shows_straight_pieces_at_the_right_edge() {
+        let mut canvas = blank_canvas(4, 3);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(0, 0, 6, 3),
+            LineStyle::Single,
+        );
+        assert_eq!(all_rows(&canvas), ["┌───", "│   ", "└───"]);
+    }
+
+    #[test]
+    fn writer_lines_record_the_cells_they_change() {
+        let mut world = World::new();
+        let entity = world.spawn(TerminalGrid::from(blank_canvas(8, 3))).id();
+        world
+            .get_mut::<DirtyCells>(entity)
+            .expect("the require adds DirtyCells")
+            .mark_clean();
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.draw_horizontal_line(
+                        2,
+                        0,
+                        3,
+                        LineStyle::Single,
+                        Color::WHITE,
+                        Color::BLACK,
+                    );
+                }
+            })
+            .expect("system runs");
+        let dirty = world
+            .get::<DirtyCells>(entity)
+            .expect("grid has DirtyCells");
+        assert_eq!(dirty.pending(), &PendingCells::Indices(vec![2, 3, 4]));
+        let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
+        assert_eq!(grid.get(3, 0).map(|cell| cell.glyph), Some('─'));
+    }
+}

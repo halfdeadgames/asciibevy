@@ -18,7 +18,7 @@ const BACKGROUND_LOCAL_Z: f32 = 0.0;
 const FOREGROUND_LOCAL_Z: f32 = 0.1;
 
 /// Largest width or height, in cells, that a grid may have and still be drawn.
-pub const MAX_DRAWN_GRID_SIDE: u32 = 1024;
+pub const MAXIMUM_DRAWN_GRID_SIDE: u32 = 1024;
 
 /// Which of the two drawn layers a child entity of a grid is.
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +61,7 @@ impl fmt::Display for LayerError {
 
 impl std::error::Error for LayerError {}
 
-struct LayerSpec {
+struct LayerSpecification {
     layer: GridLayer,
     chunk: TilemapChunk,
     tiles: TilemapChunkTileData,
@@ -232,8 +232,8 @@ fn tiles_look_the_same(wanted: Option<&TileData>, current: Option<&TileData>) ->
 
 fn tile_for_cell(layer: GridLayer, cell: &Cell, loaded: &LoadedFont) -> TileData {
     let (tileset_index, color) = match layer {
-        GridLayer::Background => (loaded.background_slot(), cell.bg),
-        GridLayer::Foreground => (loaded.slot_for(cell.glyph), cell.fg),
+        GridLayer::Background => (loaded.background_slot(), cell.background),
+        GridLayer::Foreground => (loaded.slot_for(cell.glyph), cell.foreground),
     };
     TileData {
         tileset_index,
@@ -282,16 +282,16 @@ fn rebuild_grid_layers(world: &mut World, grid_entity: Entity) -> Result {
             dirty_cells.bypass_change_detection().mark_all_dirty();
         }
         LayerRebuild::ClearLayers => despawn_layer_children(world, grid_entity),
-        LayerRebuild::Replace(specs) => {
+        LayerRebuild::Replace(specifications) => {
             despawn_layer_children(world, grid_entity);
-            for spec in specs {
+            for specification in specifications {
                 world.spawn((
                     ChildOf(grid_entity),
                     RebuiltChild,
-                    spec.layer,
-                    spec.chunk,
-                    spec.tiles,
-                    Transform::from_translation(spec.translation),
+                    specification.layer,
+                    specification.chunk,
+                    specification.tiles,
+                    Transform::from_translation(specification.translation),
                     Visibility::Inherited,
                 ));
             }
@@ -323,7 +323,7 @@ fn despawn_layer_children(world: &mut World, grid_entity: Entity) {
 }
 
 enum LayerRebuild {
-    Replace([LayerSpec; 2]),
+    Replace([LayerSpecification; 2]),
     /// The grid cannot be drawn at all, so stale layers must not stay on screen.
     ClearLayers,
     /// Only the requested font is unavailable; the grid keeps showing its previous font.
@@ -355,8 +355,9 @@ fn plan_layer_rebuild(world: &World, grid_entity: Entity) -> Result<LayerRebuild
         );
         return Ok(LayerRebuild::KeepCurrentLayers);
     };
-    let specs = GridLayer::ALL.map(|layer| layer_spec(layer, grid, *font, loaded));
-    let [Some(background), Some(foreground)] = specs else {
+    let specifications =
+        GridLayer::ALL.map(|layer| layer_specification(layer, grid, *font, loaded));
+    let [Some(background), Some(foreground)] = specifications else {
         warn!("grid {grid_entity} is not drawn: its pixel size overflows");
         return Ok(LayerRebuild::ClearLayers);
     };
@@ -372,9 +373,9 @@ fn undrawable_grid_problem(grid: &TerminalGrid) -> Option<String> {
     if width == 0 || height == 0 {
         return Some(format!("its size {width}x{height} has a zero side"));
     }
-    if width > MAX_DRAWN_GRID_SIDE || height > MAX_DRAWN_GRID_SIDE {
+    if width > MAXIMUM_DRAWN_GRID_SIDE || height > MAXIMUM_DRAWN_GRID_SIDE {
         return Some(format!(
-            "its size {width}x{height} exceeds the {MAX_DRAWN_GRID_SIDE} cell side limit"
+            "its size {width}x{height} exceeds the {MAXIMUM_DRAWN_GRID_SIDE} cell side limit"
         ));
     }
     if !grid.is_consistent() {
@@ -386,13 +387,13 @@ fn undrawable_grid_problem(grid: &TerminalGrid) -> Option<String> {
     None
 }
 
-fn layer_spec(
+fn layer_specification(
     layer: GridLayer,
     grid: &TerminalGrid,
     font: GridFont,
     loaded: &LoadedFont,
-) -> Option<LayerSpec> {
-    Some(LayerSpec {
+) -> Option<LayerSpecification> {
+    Some(LayerSpecification {
         layer,
         chunk: TilemapChunk {
             chunk_size: UVec2::new(grid.width(), grid.height()),
@@ -477,12 +478,12 @@ mod tests {
 
     #[test]
     fn background_uses_full_block_and_cell_background() {
-        let bg = Color::srgb(1.0, 0.0, 0.0);
-        let grid = TerminalGrid::new(1, 1, Cell::new('a', Color::WHITE, bg));
+        let background = Color::srgb(1.0, 0.0, 0.0);
+        let grid = TerminalGrid::new(1, 1, Cell::new('a', Color::WHITE, background));
         let tiles = layer_tiles(&grid, GridLayer::Background, &test_font()).unwrap();
         let tile = tiles.0[0].unwrap();
         assert_eq!(tile.tileset_index, 5);
-        assert_eq!(tile.color, bg);
+        assert_eq!(tile.color, background);
     }
 
     #[test]
@@ -500,9 +501,9 @@ mod tests {
 
     #[test]
     fn grids_over_the_side_limit_are_not_drawn() {
-        let too_wide = TerminalGrid::new(MAX_DRAWN_GRID_SIDE + 1, 1, Cell::default());
+        let too_wide = TerminalGrid::new(MAXIMUM_DRAWN_GRID_SIDE + 1, 1, Cell::default());
         assert!(undrawable_grid_problem(&too_wide).is_some());
-        let at_limit = TerminalGrid::new(MAX_DRAWN_GRID_SIDE, 1, Cell::default());
+        let at_limit = TerminalGrid::new(MAXIMUM_DRAWN_GRID_SIDE, 1, Cell::default());
         assert!(undrawable_grid_problem(&at_limit).is_none());
     }
 

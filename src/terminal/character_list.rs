@@ -11,7 +11,7 @@ pub const EMPTY_SLOT_CODE_POINT: char = '\u{10FFFD}';
 
 /// Why a character list could not be parsed. Every variant carries the 1-based line number.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CharListError {
+pub enum CharacterListError {
     /// A backslash was followed by something other than `\` or `u`.
     UnknownEscape {
         /// Line of the bad escape.
@@ -30,7 +30,7 @@ pub enum CharListError {
         line: usize,
     },
     /// The text between the braces of a `\u{...}` escape is not a hexadecimal number.
-    BadHexValue {
+    BadHexadecimalValue {
         /// Line of the bad escape.
         line: usize,
         /// The text found between the braces.
@@ -45,7 +45,7 @@ pub enum CharListError {
     },
 }
 
-impl fmt::Display for CharListError {
+impl fmt::Display for CharacterListError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownEscape { line, escape } => {
@@ -57,7 +57,7 @@ impl fmt::Display for CharListError {
             Self::MalformedUnicodeEscape { line } => {
                 write!(formatter, "line {line}: expected `\\u{{HEX}}`")
             }
-            Self::BadHexValue { line, digits } => {
+            Self::BadHexadecimalValue { line, digits } => {
                 write!(
                     formatter,
                     "line {line}: `{digits}` is not a hexadecimal number"
@@ -73,16 +73,16 @@ impl fmt::Display for CharListError {
     }
 }
 
-impl std::error::Error for CharListError {}
+impl std::error::Error for CharacterListError {}
 
 /// Parses a character list into one entry per sheet slot.
 ///
 /// `None` marks an empty slot. The slot index is the position in the returned list.
 ///
 /// # Errors
-/// Returns [`CharListError`] for an unknown escape, a malformed `\u{HEX}`, or a value that is not
-/// a Unicode scalar value.
-pub fn parse_char_list(text: &str) -> Result<Vec<Option<char>>, CharListError> {
+/// Returns [`CharacterListError`] for an unknown escape, a malformed `\u{HEX}`, or a value that
+/// is not a Unicode scalar value.
+pub fn parse_character_list(text: &str) -> Result<Vec<Option<char>>, CharacterListError> {
     // An editor-added byte order mark would otherwise become slot 0 and shift every glyph.
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut slots = Vec::new();
@@ -94,7 +94,7 @@ pub fn parse_char_list(text: &str) -> Result<Vec<Option<char>>, CharListError> {
 
 /// The first row (1-based line number and its slot count) whose slot count is not
 /// `row_length`, or `None` if every row fits. Lines that fail to parse are skipped, since
-/// [`parse_char_list`] reports those.
+/// [`parse_character_list`] reports those.
 ///
 /// Used to point at the line to fix when a list does not match its sheet, for example after a
 /// stray invisible character was typed into it.
@@ -109,25 +109,25 @@ pub fn first_row_with_wrong_length(text: &str, row_length: usize) -> Option<(usi
 }
 
 /// Maps each character to its first slot. Later duplicates are ignored.
-pub fn first_slot_per_char(slots: &[Option<char>]) -> HashMap<char, u16> {
-    let mut slot_by_char = HashMap::new();
+pub fn first_slot_per_character(slots: &[Option<char>]) -> HashMap<char, u16> {
+    let mut slot_by_character = HashMap::new();
     for (index, slot) in slots.iter().enumerate() {
         let Ok(slot_index) = u16::try_from(index) else {
             // Slot indices beyond u16 cannot be stored in a tile, so later slots stay unmapped.
             break;
         };
         if let Some(character) = slot {
-            slot_by_char.entry(*character).or_insert(slot_index);
+            slot_by_character.entry(*character).or_insert(slot_index);
         }
     }
-    slot_by_char
+    slot_by_character
 }
 
 fn parse_line(
     line: &str,
     line_number: usize,
     slots: &mut Vec<Option<char>>,
-) -> Result<(), CharListError> {
+) -> Result<(), CharacterListError> {
     let mut characters = line.chars();
     while let Some(character) = characters.next() {
         let resolved = if character == '\\' {
@@ -140,30 +140,33 @@ fn parse_line(
     Ok(())
 }
 
-fn parse_escape(characters: &mut Chars<'_>, line: usize) -> Result<char, CharListError> {
+fn parse_escape(characters: &mut Chars<'_>, line: usize) -> Result<char, CharacterListError> {
     match characters.next() {
         Some('\\') => Ok('\\'),
         Some('u') => parse_unicode_escape(characters, line),
-        Some(escape) => Err(CharListError::UnknownEscape { line, escape }),
-        None => Err(CharListError::DanglingBackslash { line }),
+        Some(escape) => Err(CharacterListError::UnknownEscape { line, escape }),
+        None => Err(CharacterListError::DanglingBackslash { line }),
     }
 }
 
-fn parse_unicode_escape(characters: &mut Chars<'_>, line: usize) -> Result<char, CharListError> {
+fn parse_unicode_escape(
+    characters: &mut Chars<'_>,
+    line: usize,
+) -> Result<char, CharacterListError> {
     if characters.next() != Some('{') {
-        return Err(CharListError::MalformedUnicodeEscape { line });
+        return Err(CharacterListError::MalformedUnicodeEscape { line });
     }
     let mut digits = String::new();
     loop {
         match characters.next() {
             Some('}') => break,
             Some(digit) => digits.push(digit),
-            None => return Err(CharListError::MalformedUnicodeEscape { line }),
+            None => return Err(CharacterListError::MalformedUnicodeEscape { line }),
         }
     }
     let value = u32::from_str_radix(&digits, 16)
-        .map_err(|_| CharListError::BadHexValue { line, digits })?;
-    char::from_u32(value).ok_or(CharListError::InvalidCodePoint { line, value })
+        .map_err(|_| CharacterListError::BadHexadecimalValue { line, digits })?;
+    char::from_u32(value).ok_or(CharacterListError::InvalidCodePoint { line, value })
 }
 
 #[cfg(test)]
@@ -186,7 +189,7 @@ mod tests {
 
     #[test]
     fn real_8x16_list_has_expected_slots() {
-        let slots = parse_char_list(LIST_8X16).unwrap();
+        let slots = parse_character_list(LIST_8X16).unwrap();
         assert_eq!(slots.len(), 736);
         assert_eq!(slots[65], Some('A'));
         assert_eq!(slots[32], Some(' '));
@@ -206,7 +209,7 @@ mod tests {
             (LIST_16X32, PNG_16X32, 32),
         ];
         for (list, png, cell_height) in cases {
-            let slots = parse_char_list(list).unwrap();
+            let slots = parse_character_list(list).unwrap();
             let rows = png_height(png) / cell_height;
             assert_eq!(slots.len(), rows as usize * 16);
         }
@@ -214,7 +217,7 @@ mod tests {
 
     #[test]
     fn escapes_and_empty_slots() {
-        let slots = parse_char_list("a\\\\\\u{41}\\u{10FFFD}\r\nb").unwrap();
+        let slots = parse_character_list("a\\\\\\u{41}\\u{10FFFD}\r\nb").unwrap();
         assert_eq!(
             slots,
             vec![Some('a'), Some('\\'), Some('A'), None, Some('b')]
@@ -223,13 +226,13 @@ mod tests {
 
     #[test]
     fn newlines_are_not_slots() {
-        assert_eq!(parse_char_list("ab\ncd\n").unwrap().len(), 4);
+        assert_eq!(parse_character_list("ab\ncd\n").unwrap().len(), 4);
     }
 
     #[test]
     fn byte_order_mark_is_not_a_slot() {
         assert_eq!(
-            parse_char_list("\u{FEFF}ab").unwrap(),
+            parse_character_list("\u{FEFF}ab").unwrap(),
             vec![Some('a'), Some('b')]
         );
     }
@@ -255,10 +258,10 @@ mod tests {
 
     #[test]
     fn unknown_escape_reports_line() {
-        let error = parse_char_list("ab\n\\n").unwrap_err();
+        let error = parse_character_list("ab\n\\n").unwrap_err();
         assert_eq!(
             error,
-            CharListError::UnknownEscape {
+            CharacterListError::UnknownEscape {
                 line: 2,
                 escape: 'n'
             }
@@ -266,26 +269,26 @@ mod tests {
     }
 
     #[test]
-    fn bad_hex_and_bad_shape_are_errors() {
+    fn bad_hexadecimal_and_bad_shape_are_errors() {
         assert!(matches!(
-            parse_char_list("\\u{zz}"),
-            Err(CharListError::BadHexValue { line: 1, .. })
+            parse_character_list("\\u{zz}"),
+            Err(CharacterListError::BadHexadecimalValue { line: 1, .. })
         ));
         assert_eq!(
-            parse_char_list("\\u41"),
-            Err(CharListError::MalformedUnicodeEscape { line: 1 })
+            parse_character_list("\\u41"),
+            Err(CharacterListError::MalformedUnicodeEscape { line: 1 })
         );
         assert_eq!(
-            parse_char_list("\\u{41"),
-            Err(CharListError::MalformedUnicodeEscape { line: 1 })
+            parse_character_list("\\u{41"),
+            Err(CharacterListError::MalformedUnicodeEscape { line: 1 })
         );
         assert_eq!(
-            parse_char_list("x\\"),
-            Err(CharListError::DanglingBackslash { line: 1 })
+            parse_character_list("x\\"),
+            Err(CharacterListError::DanglingBackslash { line: 1 })
         );
         assert_eq!(
-            parse_char_list("\\u{D800}"),
-            Err(CharListError::InvalidCodePoint {
+            parse_character_list("\\u{D800}"),
+            Err(CharacterListError::InvalidCodePoint {
                 line: 1,
                 value: 0xD800
             })
@@ -295,7 +298,7 @@ mod tests {
     #[test]
     fn duplicate_characters_keep_first_slot() {
         let slots = vec![Some('a'), None, Some('b'), Some('a')];
-        let map = first_slot_per_char(&slots);
+        let map = first_slot_per_character(&slots);
         assert_eq!(map.get(&'a'), Some(&0));
         assert_eq!(map.get(&'b'), Some(&2));
         assert_eq!(map.len(), 2);

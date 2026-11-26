@@ -14,15 +14,19 @@ pub struct Cell {
     /// Character to draw. Characters missing from the font draw as `?`.
     pub glyph: char,
     /// Color the glyph is tinted with.
-    pub fg: Color,
+    pub foreground: Color,
     /// Color of the full-cell background behind the glyph.
-    pub bg: Color,
+    pub background: Color,
 }
 
 impl Cell {
     /// Creates a cell from its three parts.
-    pub const fn new(glyph: char, fg: Color, bg: Color) -> Self {
-        Self { glyph, fg, bg }
+    pub const fn new(glyph: char, foreground: Color, background: Color) -> Self {
+        Self {
+            glyph,
+            foreground,
+            background,
+        }
     }
 }
 
@@ -123,8 +127,15 @@ impl TerminalGrid {
     /// Writes `text` starting at `x`, `y`, clipping at the right edge.
     ///
     /// Returns how many cells were written.
-    pub(super) fn write_text(&mut self, x: u32, y: u32, text: &str, fg: Color, bg: Color) -> usize {
-        write_text_with(x, y, text, fg, bg, |column, row, cell| {
+    pub(super) fn write_text(
+        &mut self,
+        x: u32,
+        y: u32,
+        text: &str,
+        foreground: Color,
+        background: Color,
+    ) -> usize {
+        write_text_with(x, y, text, foreground, background, |column, row, cell| {
             self.set(column, row, cell)
         })
     }
@@ -148,8 +159,8 @@ fn write_text_with(
     x: u32,
     y: u32,
     text: &str,
-    fg: Color,
-    bg: Color,
+    foreground: Color,
+    background: Color,
     mut set_cell: impl FnMut(u32, u32, Cell) -> bool,
 ) -> usize {
     let mut written = 0;
@@ -157,7 +168,7 @@ fn write_text_with(
         let Some(column) = x.checked_add(offset) else {
             break;
         };
-        if !set_cell(column, y, Cell::new(glyph, fg, bg)) {
+        if !set_cell(column, y, Cell::new(glyph, foreground, background)) {
             break;
         }
         written += 1;
@@ -175,10 +186,6 @@ pub struct GridCanvas {
     grid: TerminalGrid,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public read API that no game code uses yet")
-)]
 impl GridCanvas {
     /// Creates a canvas of `width` by `height` cells, all set to `fill`.
     pub fn new(width: u32, height: u32, fill: Cell) -> Self {
@@ -210,8 +217,15 @@ impl GridCanvas {
     /// Writes `text` starting at `x`, `y`, clipping at the right edge.
     ///
     /// Returns how many cells were written.
-    pub fn write_text(&mut self, x: u32, y: u32, text: &str, fg: Color, bg: Color) -> usize {
-        self.grid.write_text(x, y, text, fg, bg)
+    pub fn write_text(
+        &mut self,
+        x: u32,
+        y: u32,
+        text: &str,
+        foreground: Color,
+        background: Color,
+    ) -> usize {
+        self.grid.write_text(x, y, text, foreground, background)
     }
 }
 
@@ -339,8 +353,15 @@ impl GridWriterItem<'_, '_> {
     /// Writes `text` starting at `x`, `y`, clipping at the right edge.
     ///
     /// Returns how many cells were written.
-    pub fn write_text(&mut self, x: u32, y: u32, text: &str, fg: Color, bg: Color) -> usize {
-        write_text_with(x, y, text, fg, bg, |column, row, cell| {
+    pub fn write_text(
+        &mut self,
+        x: u32,
+        y: u32,
+        text: &str,
+        foreground: Color,
+        background: Color,
+    ) -> usize {
+        write_text_with(x, y, text, foreground, background, |column, row, cell| {
             self.set(column, row, cell)
         })
     }

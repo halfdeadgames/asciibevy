@@ -42,8 +42,8 @@ fn move_fps_overlay_to_top_right(
     }
 }
 
-fn toggle_fps_overlay(mut fps_overlay_config: ResMut<FpsOverlayConfig>) {
-    fps_overlay_config.enabled = !fps_overlay_config.enabled;
+fn toggle_fps_overlay(mut fps_overlay_configuration: ResMut<FpsOverlayConfig>) {
+    fps_overlay_configuration.enabled = !fps_overlay_configuration.enabled;
 }
 
 fn toggle_ui_debug_outlines(mut ui_debug_options: ResMut<GlobalUiDebugOptions>) {

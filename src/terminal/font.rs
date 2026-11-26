@@ -19,17 +19,17 @@ use bevy::{
     },
 };
 
-use super::char_list::{
-    CharListError, first_row_with_wrong_length, first_slot_per_char, parse_char_list,
+use super::character_list::{
+    CharacterListError, first_row_with_wrong_length, first_slot_per_character, parse_character_list,
 };
 
 /// Glyphs per row of a sheet PNG.
 const SHEET_COLUMNS: u32 = 16;
 /// Largest slot count a tile index (`u16`) can address.
-const MAX_SLOT_COUNT: usize = u16::MAX as usize + 1;
+const MAXIMUM_SLOT_COUNT: usize = u16::MAX as usize + 1;
 const FONT_FOLDER: &str = "assets/fonts/saiksistt";
 const FULL_BLOCK: char = '█';
-const FALLBACK_CHAR: char = '?';
+const FALLBACK_CHARACTER: char = '?';
 
 /// Which bitmap font a grid is drawn with. Replace the component to switch fonts.
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -90,17 +90,17 @@ impl GridFont {
 pub struct LoadedFont {
     tileset: Handle<Image>,
     slots: Vec<Option<char>>,
-    slot_by_char: HashMap<char, u16>,
+    slot_by_character: HashMap<char, u16>,
 }
 
 impl LoadedFont {
     /// Builds a font from its array texture and slot list.
     pub fn new(tileset: Handle<Image>, slots: Vec<Option<char>>) -> Self {
-        let slot_by_char = first_slot_per_char(&slots);
+        let slot_by_character = first_slot_per_character(&slots);
         Self {
             tileset,
             slots,
-            slot_by_char,
+            slot_by_character,
         }
     }
 
@@ -117,9 +117,9 @@ impl LoadedFont {
     /// Slot of `character`. A character missing from the font gives the slot of `?`, and slot 0
     /// if the font has no `?` either.
     pub fn slot_for(&self, character: char) -> u16 {
-        self.slot_by_char
+        self.slot_by_character
             .get(&character)
-            .or_else(|| self.slot_by_char.get(&FALLBACK_CHAR))
+            .or_else(|| self.slot_by_character.get(&FALLBACK_CHARACTER))
             .copied()
             .unwrap_or(0)
     }
@@ -161,16 +161,16 @@ pub enum FontLoadError {
         source: TextureError,
     },
     /// The character list is malformed.
-    CharList {
+    CharacterList {
         /// The file.
         path: PathBuf,
         /// The parse error.
-        source: CharListError,
+        source: CharacterListError,
     },
     /// The decoded sheet has no CPU pixel data.
     MissingPixelData,
     /// A character list row does not hold one slot per sheet column.
-    CharListRowLength {
+    CharacterListRowLength {
         /// The character list file.
         path: PathBuf,
         /// The 1-based line number of the first bad row.
@@ -207,11 +207,11 @@ impl fmt::Display for FontLoadError {
             Self::Decode { path, source } => {
                 write!(formatter, "cannot decode {}: {source}", path.display())
             }
-            Self::CharList { path, source } => {
+            Self::CharacterList { path, source } => {
                 write!(formatter, "bad character list {}: {source}", path.display())
             }
             Self::MissingPixelData => write!(formatter, "decoded sheet has no pixel data"),
-            Self::CharListRowLength {
+            Self::CharacterListRowLength {
                 path,
                 line,
                 slot_count,
@@ -233,7 +233,7 @@ impl fmt::Display for FontLoadError {
             ),
             Self::TooManySlots { slot_count } => write!(
                 formatter,
-                "{slot_count} slots exceed the {MAX_SLOT_COUNT} a tile can address"
+                "{slot_count} slots exceed the {MAXIMUM_SLOT_COUNT} a tile can address"
             ),
             Self::Reinterpret(source) => write!(formatter, "cannot build array texture: {source}"),
         }
@@ -245,10 +245,10 @@ impl std::error::Error for FontLoadError {
         match self {
             Self::Read { source, .. } => Some(source),
             Self::Decode { source, .. } => Some(source),
-            Self::CharList { source, .. } => Some(source),
+            Self::CharacterList { source, .. } => Some(source),
             Self::Reinterpret(source) => Some(source),
             Self::MissingPixelData
-            | Self::CharListRowLength { .. }
+            | Self::CharacterListRowLength { .. }
             | Self::SheetShape { .. }
             | Self::TooManySlots { .. } => None,
         }
@@ -301,14 +301,15 @@ fn load_font(
         path: list_path.clone(),
         source,
     })?;
-    let slots = parse_char_list(&list_text).map_err(|source| FontLoadError::CharList {
-        path: list_path.clone(),
-        source,
-    })?;
+    let slots =
+        parse_character_list(&list_text).map_err(|source| FontLoadError::CharacterList {
+            path: list_path.clone(),
+            source,
+        })?;
     if let Some((line, slot_count)) =
         first_row_with_wrong_length(&list_text, SHEET_COLUMNS as usize)
     {
-        return Err(FontLoadError::CharListRowLength {
+        return Err(FontLoadError::CharacterListRowLength {
             path: list_path,
             line,
             slot_count,
@@ -340,7 +341,7 @@ fn stack_glyph_layers(
     cell_size: UVec2,
     slot_count: usize,
 ) -> Result<Image, FontLoadError> {
-    if slot_count > MAX_SLOT_COUNT {
+    if slot_count > MAXIMUM_SLOT_COUNT {
         return Err(FontLoadError::TooManySlots { slot_count });
     }
     let data = sheet

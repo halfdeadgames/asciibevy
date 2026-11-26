@@ -27,7 +27,7 @@ impl Plugin for DriveChecksPlugin {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GridTextArgs {
+struct GridTextArguments {
     grid: String,
     row: u32,
     #[serde(default)]
@@ -36,36 +36,40 @@ struct GridTextArgs {
 }
 
 fn grid_text_check(
-    In(args): In<Value>,
+    In(arguments): In<Value>,
     grids: Query<(&TerminalGrid, &Name)>,
 ) -> Result<Value, String> {
-    let args: GridTextArgs = serde_json::from_value(args).map_err(|problem| {
-        format!("bad args ({problem}); expected {{\"grid\", \"row\", \"column\"?, \"length\"?}}")
+    let arguments: GridTextArguments = serde_json::from_value(arguments).map_err(|problem| {
+        format!(
+            "bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"?, \"length\"?}}"
+        )
     })?;
-    let grid = find_grid_by_name(&grids, &args.grid)?;
-    let row = row_text(grid, args.row).ok_or_else(|| {
+    let grid = find_grid_by_name(&grids, &arguments.grid)?;
+    let row = row_text(grid, arguments.row).ok_or_else(|| {
         format!(
             "row {} is outside grid \"{}\" (height {}) or the grid is inconsistent",
-            args.row,
-            args.grid,
+            arguments.row,
+            arguments.grid,
             grid.height()
         )
     })?;
     let row_width = grid.width();
-    let length = args
+    let length = arguments
         .length
-        .unwrap_or_else(|| row_width.saturating_sub(args.column));
-    let end = args
+        .unwrap_or_else(|| row_width.saturating_sub(arguments.column));
+    let end = arguments
         .column
         .checked_add(length)
         .filter(|end| *end <= row_width);
     let Some(end) = end else {
         return Err(format!(
             "column {} with length {length} goes past the row (width {row_width})",
-            args.column
+            arguments.column
         ));
     };
-    let text: String = row[args.column as usize..end as usize].iter().collect();
+    let text: String = row[arguments.column as usize..end as usize]
+        .iter()
+        .collect();
     Ok(Value::String(text))
 }
 
@@ -101,7 +105,7 @@ fn row_text(grid: &TerminalGrid, row: u32) -> Option<Vec<char>> {
 
 /// Every grid as `{name, width, height, rows}`, with each row as one string.
 fn grid_text_method(
-    In(_params): In<Option<Value>>,
+    In(_parameters): In<Option<Value>>,
     grids: Query<(&TerminalGrid, Option<&Name>)>,
 ) -> BrpResult {
     grids
