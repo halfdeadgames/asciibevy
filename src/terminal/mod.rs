@@ -32,6 +32,8 @@ mod line;
 mod shape;
 
 use bevy::{
+    app::MainScheduleOrder,
+    ecs::schedule::ScheduleLabel,
     prelude::*,
     sprite_render::{TilemapChunk, TilemapChunkTileData},
 };
@@ -45,10 +47,16 @@ pub use layers::GridLayer;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use shape::{CenteredShape, ShapeFill};
 
-/// Ordering labels for the terminal's startup work.
+/// A startup schedule that runs once, before every other startup schedule and before the first
+/// state transition. The fonts load here, so grids spawned in `OnEnter` of the initial state, or
+/// in any startup schedule, find their font.
+#[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TerminalStartup;
+
+/// Ordering labels for the terminal's startup work in [`TerminalStartup`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TerminalSystems {
-    /// Loads the built-in and registered fonts into [`GlyphFonts`]. Spawn grids after this set.
+    /// Loads the built-in and registered fonts into [`GlyphFonts`].
     LoadFonts,
 }
 
@@ -57,6 +65,13 @@ pub struct TerminalPlugin;
 
 impl Plugin for TerminalPlugin {
     fn build(&self, app: &mut App) {
+        // Bevy runs the initial state transition before PreStartup, so only the front of the
+        // startup order is early enough, whichever plugin was added first.
+        app.init_schedule(TerminalStartup);
+        app.world_mut()
+            .resource_mut::<MainScheduleOrder>()
+            .startup_labels
+            .insert(0, TerminalStartup.intern());
         app.init_resource::<GlyphFonts>()
             .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
             .register_saved_component::<TerminalGrid>()
@@ -71,7 +86,7 @@ impl Plugin for TerminalPlugin {
             .register_rebuilt_component::<TilemapChunkTileData>()
             .add_observer(layers::queue_layer_rebuild)
             .add_systems(
-                Startup,
+                TerminalStartup,
                 font::load_glyph_fonts.in_set(TerminalSystems::LoadFonts),
             )
             .add_systems(Update, layers::sync_changed_grids);

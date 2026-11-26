@@ -247,7 +247,7 @@ impl GlyphSheetRegistrations {
 
 /// Adds glyph sheet registration to [`App`].
 pub trait GlyphSheetAppExt {
-    /// Registers a custom font under `font`. It is loaded in `TerminalSystems::LoadFonts`, so
+    /// Registers a custom font under `font`. It is loaded in `TerminalStartup`, so
     /// register before the app runs. Characters the sheet lacks come from the closest Saiksistt
     /// font. A name that is a Saiksistt name or is registered twice is reported at load, and the
     /// later registration is skipped.
