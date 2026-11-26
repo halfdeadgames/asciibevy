@@ -1,5 +1,9 @@
-//! Grid text for automated tests: the `grid_text` driver check and the `game/grid_text` BRP
-//! method. Built only with the `input_driver` feature.
+//! Game state for automated tests: the `grid_text` and `loaded_fonts` driver checks and their
+//! `game/grid_text` and `game/loaded_fonts` BRP methods. Built only with the `input_driver`
+//! feature.
+//!
+//! `{"cmd":"expect","check":"loaded_fonts","args":{"font":"test-12x12"},"equals":705}` checks a
+//! font's slot count and fails, listing the loaded fonts, when that font did not load.
 //!
 //! A drive script checks text with
 //! `{"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":0,"column":0,"length":9},"equals":"Saiksistt"}`.
@@ -13,7 +17,7 @@ use bevy_input_driver::InputDriverAppExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::terminal::TerminalGrid;
+use crate::terminal::{GlyphFonts, TerminalGrid};
 
 /// Registers the grid text check and BRP method with the input driver.
 pub struct DriveChecksPlugin;
@@ -21,8 +25,65 @@ pub struct DriveChecksPlugin;
 impl Plugin for DriveChecksPlugin {
     fn build(&self, app: &mut App) {
         app.add_driver_check("grid_text", grid_text_check)
-            .add_driver_remote_method("game/grid_text", grid_text_method);
+            .add_driver_remote_method("game/grid_text", grid_text_method)
+            .add_driver_check("loaded_fonts", loaded_fonts_check)
+            .add_driver_remote_method("game/loaded_fonts", loaded_fonts_method);
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoadedFontsArguments {
+    font: Option<String>,
+}
+
+/// With `font`, that font's slot count; without it, the sorted names of every loaded font.
+fn loaded_fonts_check(In(arguments): In<Value>, fonts: Res<GlyphFonts>) -> Result<Value, String> {
+    let arguments: LoadedFontsArguments = if arguments.is_null() {
+        LoadedFontsArguments { font: None }
+    } else {
+        serde_json::from_value(arguments)
+            .map_err(|problem| format!("bad arguments ({problem}); expected {{\"font\"?}}"))?
+    };
+    let Some(wanted) = arguments.font else {
+        return Ok(json!(sorted_font_names(&fonts)));
+    };
+    fonts
+        .iter()
+        .find(|(font, _)| font.name() == wanted)
+        .map(|(_, loaded)| json!(loaded.slots().len()))
+        .ok_or_else(|| {
+            format!(
+                "font \"{wanted}\" is not loaded; loaded fonts are: {}",
+                sorted_font_names(&fonts).join(", ")
+            )
+        })
+}
+
+fn sorted_font_names(fonts: &GlyphFonts) -> Vec<&str> {
+    let mut names: Vec<&str> = fonts.iter().map(|(font, _)| font.name()).collect();
+    names.sort_unstable();
+    names
+}
+
+/// Every loaded font as `{name, slots, cell_width, cell_height}`, sorted by name.
+fn loaded_fonts_method(In(_parameters): In<Option<Value>>, fonts: Res<GlyphFonts>) -> BrpResult {
+    let mut entries: Vec<(&str, Value)> = fonts
+        .iter()
+        .map(|(font, loaded)| {
+            let entry = json!({
+                "name": font.name(),
+                "slots": loaded.slots().len(),
+                "cell_width": loaded.cell_size().x,
+                "cell_height": loaded.cell_size().y,
+            });
+            (font.name(), entry)
+        })
+        .collect();
+    entries.sort_unstable_by(|first, second| first.0.cmp(second.0));
+    Ok(Value::Array(
+        entries.into_iter().map(|(_, entry)| entry).collect(),
+    ))
 }
 
 #[derive(Deserialize)]

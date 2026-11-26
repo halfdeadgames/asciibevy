@@ -225,6 +225,11 @@ impl GlyphFonts {
     pub fn get(&self, font: &GridFont) -> Option<&LoadedFont> {
         self.fonts.get(font)
     }
+
+    /// Every loaded font with its name, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&GridFont, &LoadedFont)> {
+        self.fonts.iter()
+    }
 }
 
 /// Why a font could not be loaded.
