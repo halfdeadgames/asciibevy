@@ -607,6 +607,8 @@ pub fn load_glyph_fonts(
             limits.maximum_dimension, limits.maximum_layers
         );
     }
+    #[cfg(feature = "dev_tools")]
+    let limits = with_dimension_override(limits);
     let assets_folder = FileAssetReader::get_base_path().join(ASSETS_FOLDER);
     let builtins = build_builtin_sets();
     let mut customs = Vec::new();
@@ -885,6 +887,38 @@ fn atlas_limits(render_device: Option<&RenderDevice>) -> AtlasLimits {
     }
 }
 
+/// Dev builds only. Setting this to a pixel count makes font loading treat the GPU's largest
+/// texture as that size, so tests can force every font to span several atlas layers.
+#[cfg(feature = "dev_tools")]
+const ATLAS_DIMENSION_OVERRIDE_VARIABLE: &str = "ASCIIBEVY_ATLAS_MAXIMUM_DIMENSION";
+
+#[cfg(feature = "dev_tools")]
+fn with_dimension_override(limits: AtlasLimits) -> AtlasLimits {
+    let Ok(text) = std::env::var(ATLAS_DIMENSION_OVERRIDE_VARIABLE) else {
+        return limits;
+    };
+    let Some(dimension) = parse_dimension_override(&text) else {
+        warn!("{ATLAS_DIMENSION_OVERRIDE_VARIABLE}={text} is not a positive whole number; ignored");
+        return limits;
+    };
+    let maximum_dimension = dimension.min(limits.maximum_dimension);
+    info!(
+        "{ATLAS_DIMENSION_OVERRIDE_VARIABLE}: atlas layers limited to {maximum_dimension} pixels"
+    );
+    AtlasLimits {
+        maximum_dimension,
+        ..limits
+    }
+}
+
+#[cfg(any(feature = "dev_tools", test))]
+fn parse_dimension_override(text: &str) -> Option<u32> {
+    text.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|dimension| *dimension > 0)
+}
+
 /// Index of the candidate that best matches `target`: the closest cell aspect ratio (width over
 /// height) first, then the closest cell height, and at equal distance the taller one. So 8x8
 /// picks 8x8, 12x12 picks 16x16, and 10x20 picks 8x16 (aspect 0.5 beats 16x32 on height).
@@ -1154,5 +1188,21 @@ mod tests {
             source.slots(2, 6),
             Err(FontLoadError::SlotCountMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn dimension_override_accepts_only_positive_whole_numbers() {
+        assert_eq!(parse_dimension_override("256"), Some(256));
+        assert_eq!(
+            parse_dimension_override(
+                " 512
+"
+            ),
+            Some(512)
+        );
+        assert_eq!(parse_dimension_override("0"), None);
+        assert_eq!(parse_dimension_override("-1"), None);
+        assert_eq!(parse_dimension_override("big"), None);
+        assert_eq!(parse_dimension_override(""), None);
     }
 }
