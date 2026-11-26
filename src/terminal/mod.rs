@@ -1,8 +1,12 @@
 //! Terminal-style grids of glyphs, drawn with Bevy's built-in `TilemapChunk`.
 //!
-//! Spawn an entity with [`TerminalGrid`], a [`GridFont`], a `Transform` (the grid's top-left
-//! corner), a `Visibility`, and the `Saved` marker. The plugin gives it background and foreground
-//! layer children and keeps them in sync with the cells.
+//! Build a grid with [`GridCanvas`], then spawn an entity with `TerminalGrid::from(canvas)`, a
+//! [`GridFont`], a `Transform` (the grid's top-left corner), a `Visibility`, and the `Saved`
+//! marker. The plugin gives it background and foreground layer children and keeps them in sync
+//! with the cells.
+//!
+//! A spawned [`TerminalGrid`] is read-only. Edit it with a `Query<GridWriter>`, which records the
+//! changed cells in the grid's [`DirtyCells`] so only those tiles are redrawn.
 
 mod char_list;
 mod font;
@@ -16,7 +20,7 @@ use bevy::{
 use bevy_save_state::SaveStateAppExt;
 
 pub use font::{GlyphFonts, GridFont};
-pub use grid::{Cell, TerminalGrid};
+pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use layers::GridLayer;
 
 /// Ordering labels for the terminal's startup work.
@@ -33,6 +37,7 @@ impl Plugin for TerminalPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GlyphFonts>()
             .register_saved_component::<TerminalGrid>()
+            .register_rebuilt_component::<DirtyCells>()
             .register_saved_component::<GridFont>()
             .register_saved_component::<Transform>()
             .register_saved_component::<Visibility>()

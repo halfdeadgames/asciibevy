@@ -11,7 +11,7 @@ use bevy_save_state::RebuiltChild;
 
 use super::{
     font::{GlyphFonts, GridFont, LoadedFont},
-    grid::{Cell, DirtyCells, TerminalGrid},
+    grid::{Cell, DirtyCells, PendingCells, TerminalGrid},
 };
 
 const BACKGROUND_LOCAL_Z: f32 = 0.0;
@@ -45,14 +45,16 @@ impl GridLayer {
 #[derive(Debug)]
 enum LayerError {
     MissingGlyphFonts,
-    MissingGrid,
+    MissingDirtyCells,
 }
 
 impl fmt::Display for LayerError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingGlyphFonts => write!(formatter, "the GlyphFonts resource is missing"),
-            Self::MissingGrid => write!(formatter, "the grid vanished during its layer rebuild"),
+            Self::MissingDirtyCells => {
+                write!(formatter, "the grid has no DirtyCells component")
+            }
         }
     }
 }
@@ -75,6 +77,16 @@ pub fn queue_layer_rebuild(on: On<Insert<(GridFont, TerminalGrid)>>, mut command
     commands.queue(move |world: &mut World| rebuild_grid_layers(world, grid_entity));
 }
 
+type ChangedGridData = (
+    Entity,
+    Ref<'static, TerminalGrid>,
+    Mut<'static, DirtyCells>,
+    &'static GridFont,
+    Option<&'static Children>,
+);
+
+type GridOrDirtyCellsChanged = Or<(Changed<TerminalGrid>, Changed<DirtyCells>)>;
+
 /// Rewrites the changed tiles of every grid whose cells changed, without respawning.
 ///
 /// Only a layer that holds a tile that really differs is flagged changed, because Bevy re-uploads
@@ -83,15 +95,12 @@ pub fn queue_layer_rebuild(on: On<Insert<(GridFont, TerminalGrid)>>, mut command
 /// A grid whose layers are missing or sized for other dimensions (it was resized, or could not
 /// be drawn before) gets its font re-inserted instead, which triggers a full rebuild.
 pub fn sync_changed_grids(
-    mut grids: Query<
-        (Entity, &mut TerminalGrid, &GridFont, Option<&Children>),
-        Changed<TerminalGrid>,
-    >,
+    mut grids: Query<ChangedGridData, GridOrDirtyCellsChanged>,
     mut layers: Query<(&GridLayer, &TilemapChunk, &mut TilemapChunkTileData)>,
     glyph_fonts: Res<GlyphFonts>,
     mut commands: Commands,
 ) {
-    for (grid_entity, mut grid, font, children) in &mut grids {
+    for (grid_entity, grid, mut dirty_cells, font, children) in &mut grids {
         let children = children.map(|children| &children[..]).unwrap_or_default();
         if !layers_match_grid(children, &grid, &layers) {
             commands.entity(grid_entity).insert(*font);
@@ -110,8 +119,10 @@ pub fn sync_changed_grids(
             );
             continue;
         }
-        // Draining the list must not flag the grid changed, or this would run every frame.
-        let dirty_cells = grid.bypass_change_detection().take_dirty_cells();
+        // Draining the list must not flag it changed, or this would run every frame.
+        let taken_cells = dirty_cells.bypass_change_detection().take();
+        let dirty_cells =
+            effective_dirty_cells(grid.is_changed(), dirty_cells.is_changed(), taken_cells);
         for &child in children {
             // Grids may have children that are not layers.
             let Ok((layer, _, mut tiles)) = layers.get_mut(child) else {
@@ -126,17 +137,31 @@ pub fn sync_changed_grids(
     }
 }
 
+/// Decides which cells to redraw. A grid that changed without its dirty list changing was
+/// edited behind the writer's back (replaced, or mutated directly), so the list cannot be trusted.
+fn effective_dirty_cells(
+    grid_changed: bool,
+    dirty_cells_changed: bool,
+    taken_cells: PendingCells,
+) -> PendingCells {
+    if grid_changed && !dirty_cells_changed {
+        PendingCells::All
+    } else {
+        taken_cells
+    }
+}
+
 /// Brings one layer's tiles up to date and reports whether any tile differed.
 fn sync_layer_tiles(
     grid: &TerminalGrid,
     layer: GridLayer,
     loaded: &LoadedFont,
-    dirty_cells: &DirtyCells,
+    dirty_cells: &PendingCells,
     current_tiles: &mut Vec<Option<TileData>>,
 ) -> bool {
     match dirty_cells {
-        DirtyCells::All => rewrite_all_tiles(grid, layer, loaded, current_tiles),
-        DirtyCells::Indices(indices) => {
+        PendingCells::All => rewrite_all_tiles(grid, layer, loaded, current_tiles),
+        PendingCells::Indices(indices) => {
             rewrite_dirty_tiles(grid, layer, loaded, indices, current_tiles)
         }
     }
@@ -251,10 +276,10 @@ fn rebuild_grid_layers(world: &mut World, grid_entity: Entity) -> Result {
         LayerRebuild::KeepCurrentLayers => {
             // The kept layers no longer match the requested font, so a later sync must
             // rewrite every tile rather than only the cells edited since.
-            let mut grid = world
-                .get_mut::<TerminalGrid>(grid_entity)
-                .ok_or(LayerError::MissingGrid)?;
-            grid.bypass_change_detection().mark_all_cells_dirty();
+            let mut dirty_cells = world
+                .get_mut::<DirtyCells>(grid_entity)
+                .ok_or(LayerError::MissingDirtyCells)?;
+            dirty_cells.bypass_change_detection().mark_all_dirty();
         }
         LayerRebuild::ClearLayers => despawn_layer_children(world, grid_entity),
         LayerRebuild::Replace(specs) => {
@@ -271,11 +296,12 @@ fn rebuild_grid_layers(world: &mut World, grid_entity: Entity) -> Result {
                 ));
             }
             // The new layers already show every cell. Bypassing change detection keeps the
-            // grid from looking edited, which would trigger a pointless sync.
-            let mut grid = world
-                .get_mut::<TerminalGrid>(grid_entity)
-                .ok_or(LayerError::MissingGrid)?;
-            grid.bypass_change_detection().mark_all_cells_clean();
+            // list from looking edited. The grid's own insert still makes the next sync treat
+            // it as All; that only compares identical tiles and uploads nothing.
+            let mut dirty_cells = world
+                .get_mut::<DirtyCells>(grid_entity)
+                .ok_or(LayerError::MissingDirtyCells)?;
+            dirty_cells.bypass_change_detection().mark_clean();
         }
     }
     Ok(())
@@ -502,9 +528,8 @@ mod tests {
         let mut background = layer_tiles(&grid, GridLayer::Background, &font).unwrap().0;
         let mut foreground = layer_tiles(&grid, GridLayer::Foreground, &font).unwrap().0;
         let background_before = background.clone();
-        grid.take_dirty_cells();
         grid.set(1, 0, plain_cell('d'));
-        let dirty = grid.take_dirty_cells();
+        let dirty = PendingCells::Indices(vec![1]);
 
         let background_changed =
             sync_layer_tiles(&grid, GridLayer::Background, &font, &dirty, &mut background);
@@ -533,7 +558,7 @@ mod tests {
         let font = test_font();
         let grid = TerminalGrid::new(3, 2, plain_cell('a'));
         let mut foreground = layer_tiles(&grid, GridLayer::Foreground, &font).unwrap().0;
-        let some_indices = DirtyCells::Indices(vec![0, 4]);
+        let some_indices = PendingCells::Indices(vec![0, 4]);
         let layer = GridLayer::Foreground;
         assert!(!sync_layer_tiles(
             &grid,
@@ -546,7 +571,7 @@ mod tests {
             &grid,
             layer,
             &font,
-            &DirtyCells::All,
+            &PendingCells::All,
             &mut foreground
         ));
     }
@@ -556,7 +581,7 @@ mod tests {
         let font = test_font();
         let grid = TerminalGrid::new(3, 2, plain_cell('a'));
         let mut foreground = layer_tiles(&grid, GridLayer::Foreground, &font).unwrap().0;
-        let stray = DirtyCells::Indices(vec![6, 99]);
+        let stray = PendingCells::Indices(vec![6, 99]);
         let layer = GridLayer::Foreground;
         assert!(!sync_layer_tiles(
             &grid,
@@ -578,10 +603,25 @@ mod tests {
             &grid,
             layer,
             &font,
-            &DirtyCells::All,
+            &PendingCells::All,
             &mut foreground
         ));
         assert_eq!(foreground[3].map(|tile| tile.tileset_index), Some(1));
+    }
+
+    #[test]
+    fn a_changed_grid_with_an_unchanged_list_redraws_everything() {
+        let taken = PendingCells::Indices(vec![3]);
+        assert_eq!(
+            effective_dirty_cells(true, false, taken.clone()),
+            PendingCells::All
+        );
+        assert_eq!(effective_dirty_cells(true, true, taken.clone()), taken);
+        assert_eq!(effective_dirty_cells(false, true, taken.clone()), taken);
+        assert_eq!(
+            effective_dirty_cells(false, false, PendingCells::All),
+            PendingCells::All
+        );
     }
 
     #[test]

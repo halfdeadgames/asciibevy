@@ -10,7 +10,9 @@ use bevy::{
 };
 use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::terminal::{Cell, GlyphFonts, GridFont, TerminalGrid, TerminalSystems};
+use crate::terminal::{
+    Cell, GlyphFonts, GridCanvas, GridFont, GridWriter, TerminalGrid, TerminalSystems,
+};
 
 const CARD_FONT: GridFont = GridFont::Saiksistt8x16;
 const CARD_COLUMNS: u32 = 80;
@@ -84,7 +86,7 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
         .ok_or(DemoError::FontNotLoaded(CARD_FONT))?;
     commands.spawn((
         TestCardGrid,
-        build_test_card(card_font.slots())?,
+        TerminalGrid::from(build_test_card(card_font.slots())?),
         CARD_FONT,
         Transform::from_translation(CARD_TOP_LEFT),
         Visibility::default(),
@@ -92,7 +94,7 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
     ));
     commands.spawn((
         FontCycleGrid,
-        build_box_grid()?,
+        TerminalGrid::from(build_box_grid()?),
         GridFont::Saiksistt16x16,
         Transform::from_translation(BOX_TOP_LEFT),
         Visibility::default(),
@@ -101,12 +103,14 @@ fn spawn_demo_grids(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Res
     Ok(())
 }
 
-fn swap_test_card_panel_colors(mut grids: Query<&mut TerminalGrid, With<TestCardGrid>>) -> Result {
+fn swap_test_card_panel_colors(mut grids: Query<GridWriter, With<TestCardGrid>>) -> Result {
     let mut grid = grids.single_mut()?;
     for y in SWAP_PANEL_ROWS {
         for x in SWAP_PANEL_COLUMNS {
             let cell = *grid.get(x, y).ok_or(DemoError::CellOutsideGrid { x, y })?;
-            put_cell(&mut grid, x, y, Cell::new(cell.glyph, cell.bg, cell.fg))?;
+            if !grid.set(x, y, Cell::new(cell.glyph, cell.bg, cell.fg)) {
+                return Err(DemoError::CellOutsideGrid { x, y }.into());
+            }
         }
     }
     Ok(())
@@ -122,7 +126,7 @@ fn cycle_box_font(
     Ok(())
 }
 
-fn put_cell(grid: &mut TerminalGrid, x: u32, y: u32, cell: Cell) -> Result<(), DemoError> {
+fn put_cell(grid: &mut GridCanvas, x: u32, y: u32, cell: Cell) -> Result<(), DemoError> {
     if grid.set(x, y, cell) {
         Ok(())
     } else {
@@ -130,8 +134,8 @@ fn put_cell(grid: &mut TerminalGrid, x: u32, y: u32, cell: Cell) -> Result<(), D
     }
 }
 
-fn build_test_card(slots: &[Option<char>]) -> Result<TerminalGrid, DemoError> {
-    let mut grid = TerminalGrid::new(CARD_COLUMNS, CARD_ROWS, Cell::default());
+fn build_test_card(slots: &[Option<char>]) -> Result<GridCanvas, DemoError> {
+    let mut grid = GridCanvas::new(CARD_COLUMNS, CARD_ROWS, Cell::default());
     grid.write_text(
         0,
         0,
@@ -146,7 +150,7 @@ fn build_test_card(slots: &[Option<char>]) -> Result<TerminalGrid, DemoError> {
 }
 
 /// Draws every slot of the font in slot order, wrapping at the grid width.
-fn draw_glyph_dump(grid: &mut TerminalGrid, slots: &[Option<char>]) -> Result<(), DemoError> {
+fn draw_glyph_dump(grid: &mut GridCanvas, slots: &[Option<char>]) -> Result<(), DemoError> {
     for (index, slot) in (0u32..).zip(slots) {
         let x = index % CARD_COLUMNS;
         let y = GLYPH_DUMP_FIRST_ROW + index / CARD_COLUMNS;
@@ -156,7 +160,7 @@ fn draw_glyph_dump(grid: &mut TerminalGrid, slots: &[Option<char>]) -> Result<()
     Ok(())
 }
 
-fn draw_color_bands(grid: &mut TerminalGrid) -> Result<(), DemoError> {
+fn draw_color_bands(grid: &mut GridCanvas) -> Result<(), DemoError> {
     for x in 0..CARD_COLUMNS {
         let progress = x as f32 / (CARD_COLUMNS - 1) as f32;
         for y in HUE_BAND_ROWS {
@@ -170,7 +174,7 @@ fn draw_color_bands(grid: &mut TerminalGrid) -> Result<(), DemoError> {
     Ok(())
 }
 
-fn draw_swap_panel(grid: &mut TerminalGrid) -> Result<(), DemoError> {
+fn draw_swap_panel(grid: &mut GridCanvas) -> Result<(), DemoError> {
     for y in SWAP_PANEL_ROWS {
         for x in SWAP_PANEL_COLUMNS {
             put_cell(grid, x, y, Cell::new(' ', PANEL_FG, PANEL_BG))?;
@@ -188,8 +192,8 @@ fn draw_swap_panel(grid: &mut TerminalGrid) -> Result<(), DemoError> {
     Ok(())
 }
 
-fn build_box_grid() -> Result<TerminalGrid, DemoError> {
-    let mut grid = TerminalGrid::new(BOX_COLUMNS, BOX_ROWS, Cell::new(' ', BOX_FG, BOX_BG));
+fn build_box_grid() -> Result<GridCanvas, DemoError> {
+    let mut grid = GridCanvas::new(BOX_COLUMNS, BOX_ROWS, Cell::new(' ', BOX_FG, BOX_BG));
     draw_box_border(&mut grid)?;
     grid.write_text(2, 0, " Font cycle ", Color::WHITE, BOX_BG);
     grid.write_text(2, 2, "Press Tab to", BOX_FG, BOX_BG);
@@ -198,7 +202,7 @@ fn build_box_grid() -> Result<TerminalGrid, DemoError> {
     Ok(grid)
 }
 
-fn draw_box_border(grid: &mut TerminalGrid) -> Result<(), DemoError> {
+fn draw_box_border(grid: &mut GridCanvas) -> Result<(), DemoError> {
     let (last_x, last_y) = (BOX_COLUMNS - 1, BOX_ROWS - 1);
     for x in 1..last_x {
         put_cell(grid, x, 0, Cell::new('─', BOX_FG, BOX_BG))?;
@@ -220,7 +224,7 @@ fn draw_box_border(grid: &mut TerminalGrid) -> Result<(), DemoError> {
 }
 
 /// Two rows of colored cells: tinted blocks, and letters on colored backgrounds.
-fn draw_box_swatches(grid: &mut TerminalGrid) -> Result<(), DemoError> {
+fn draw_box_swatches(grid: &mut GridCanvas) -> Result<(), DemoError> {
     let swatch_columns = 2..BOX_COLUMNS - 2;
     let swatch_count = swatch_columns.len() as f32;
     for (index, x) in swatch_columns.enumerate() {
