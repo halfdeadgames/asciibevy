@@ -72,10 +72,7 @@ impl Plugin for TerminalPlugin {
             .add_observer(layers::queue_layer_rebuild)
             .add_systems(
                 Startup,
-                (
-                    font::load_glyph_fonts.in_set(TerminalSystems::LoadFonts),
-                    font::report_font_capacity.after(TerminalSystems::LoadFonts),
-                ),
+                font::load_glyph_fonts.in_set(TerminalSystems::LoadFonts),
             )
             .add_systems(Update, layers::sync_changed_grids);
     }

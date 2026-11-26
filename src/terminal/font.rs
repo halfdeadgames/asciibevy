@@ -225,11 +225,6 @@ impl GlyphFonts {
     pub fn get(&self, font: &GridFont) -> Option<&LoadedFont> {
         self.fonts.get(font)
     }
-
-    /// Every loaded font, in no particular order.
-    pub fn iter(&self) -> impl Iterator<Item = (&GridFont, &LoadedFont)> {
-        self.fonts.iter()
-    }
 }
 
 /// Why a font could not be loaded.
@@ -318,6 +313,13 @@ pub enum FontLoadError {
         /// Slots in the font.
         slot_count: usize,
     },
+    /// More slots than this graphics card allows layers in one array texture.
+    ExceedsGpuLayerLimit {
+        /// Slots in the font.
+        slot_count: usize,
+        /// The card's `max_texture_array_layers`.
+        layer_limit: u32,
+    },
     /// The stacked texture is taller than a texture can be.
     TilesetTooLarge {
         /// Size of one cell in pixels.
@@ -400,6 +402,14 @@ impl fmt::Display for FontLoadError {
                 formatter,
                 "{slot_count} slots exceed the {MAXIMUM_SLOT_COUNT} a tile can address"
             ),
+            Self::ExceedsGpuLayerLimit {
+                slot_count,
+                layer_limit,
+            } => write!(
+                formatter,
+                "{slot_count} slots exceed this graphics card's limit of {layer_limit} texture \
+                 array layers"
+            ),
             Self::TilesetTooLarge {
                 cell_size,
                 slot_count,
@@ -433,6 +443,7 @@ impl std::error::Error for FontLoadError {
             | Self::SlotCountMismatch { .. }
             | Self::TooFewSlots { .. }
             | Self::TooManySlots { .. }
+            | Self::ExceedsGpuLayerLimit { .. }
             | Self::TilesetTooLarge { .. }
             | Self::DuplicateName => None,
         }
@@ -533,12 +544,18 @@ impl CharacterSource<'_> {
 }
 
 /// Loads the built-in fonts, then every registered sheet, synchronously. A failure is logged and
-/// that font stays absent.
+/// that font stays absent. Without a render device (headless runs) the GPU layer limit is not
+/// checked, since nothing is drawn.
 pub fn load_glyph_fonts(
     mut glyph_fonts: ResMut<GlyphFonts>,
     registrations: Res<GlyphSheetRegistrations>,
     mut images: ResMut<Assets<Image>>,
+    render_device: Option<Res<RenderDevice>>,
 ) {
+    let layer_limit = render_device.map(|device| device.limits().max_texture_array_layers);
+    if let Some(layer_limit) = layer_limit {
+        info!("GPU max_texture_array_layers: {layer_limit}");
+    }
     let assets_folder = FileAssetReader::get_base_path().join(ASSETS_FOLDER);
     let builtins = build_builtin_sets();
     let mut customs = Vec::new();
@@ -561,8 +578,9 @@ pub fn load_glyph_fonts(
         }
     }
     for (font, set) in builtins.into_iter().chain(customs) {
-        match finish_font(set, &mut images) {
+        match finish_font(set, layer_limit, &mut images) {
             Ok(loaded) => {
+                info!("font {}: {} slots", font.name(), loaded.slots().len());
                 if !loaded.has_fallback_glyph() {
                     warn!(
                         "font {} has no slot for its fallback glyph {:?}; missing characters \
@@ -574,24 +592,6 @@ pub fn load_glyph_fonts(
                 glyph_fonts.fonts.insert(font, loaded);
             }
             Err(error) => error!("failed to load font {}: {error}", font.name()),
-        }
-    }
-}
-
-/// Logs each font's slot count and the GPU array layer limit, and errors for a font over it.
-pub fn report_font_capacity(glyph_fonts: Res<GlyphFonts>, render_device: Res<RenderDevice>) {
-    let layer_limit = render_device.limits().max_texture_array_layers;
-    info!("GPU max_texture_array_layers: {layer_limit}");
-    let mut fonts: Vec<_> = glyph_fonts.iter().collect();
-    fonts.sort_by(|(left, _), (right, _)| left.name().cmp(right.name()));
-    for (font, loaded) in fonts {
-        let slot_count = loaded.slots().len();
-        info!("font {}: {slot_count} slots", font.name());
-        if !u32::try_from(slot_count).is_ok_and(|count| count <= layer_limit) {
-            error!(
-                "font {} has {slot_count} slots, over the GPU limit of {layer_limit} array layers",
-                font.name()
-            );
         }
     }
 }
@@ -785,7 +785,13 @@ fn build_glyph_set(
 }
 
 /// Adds the solid tile, checks the slot ceiling, and uploads the array texture.
-fn finish_font(mut set: GlyphSet, images: &mut Assets<Image>) -> Result<LoadedFont, FontLoadError> {
+/// Builds the font's array texture. `layer_limit` is the GPU's array layer limit, or `None` to
+/// skip that check.
+fn finish_font(
+    mut set: GlyphSet,
+    layer_limit: Option<u32>,
+    images: &mut Assets<Image>,
+) -> Result<LoadedFont, FontLoadError> {
     let solid_slot = set.append_solid_tile();
     let slot_count = set.slots.len();
     if slot_count > MAXIMUM_SLOT_COUNT {
@@ -795,6 +801,14 @@ fn finish_font(mut set: GlyphSet, images: &mut Assets<Image>) -> Result<LoadedFo
     let too_many = || FontLoadError::TooManySlots { slot_count };
     let background_slot = u16::try_from(solid_slot).map_err(|_| too_many())?;
     let layer_count = u32::try_from(slot_count).map_err(|_| too_many())?;
+    if let Some(layer_limit) = layer_limit
+        && layer_count > layer_limit
+    {
+        return Err(FontLoadError::ExceedsGpuLayerLimit {
+            slot_count,
+            layer_limit,
+        });
+    }
     let height =
         set.cell_size
             .y
@@ -998,6 +1012,22 @@ mod tests {
         assert_eq!(own.layer(3), &[11u8; 16][..]);
         assert_eq!(own.layer(4), &[14u8; 16][..]);
         assert_eq!(own.pixels.len(), 5 * 16);
+    }
+
+    #[test]
+    fn font_over_the_gpu_layer_limit_is_rejected() {
+        let mut images = Assets::<Image>::default();
+        let two_glyphs = || glyph_set(UVec2::new(2, 2), &[Some('a'), Some('b')], 1);
+        let rejected = finish_font(two_glyphs(), Some(2), &mut images);
+        assert!(matches!(
+            rejected,
+            Err(FontLoadError::ExceedsGpuLayerLimit {
+                slot_count: 3,
+                layer_limit: 2
+            })
+        ));
+        assert!(finish_font(two_glyphs(), Some(3), &mut images).is_ok());
+        assert!(finish_font(two_glyphs(), None, &mut images).is_ok());
     }
 
     #[test]
