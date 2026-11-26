@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn real_8x16_list_has_expected_slots() {
         let slots = parse_character_list(LIST_8X16).unwrap();
-        assert_eq!(slots.len(), 736);
+        assert_eq!(slots.len(), 880);
         assert_eq!(slots[65], Some('A'));
         assert_eq!(slots[32], Some(' '));
         assert_eq!(slots[92], Some('\\'));

@@ -12,16 +12,24 @@
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 11, "length": 34}, "equals": "Single   Double   Heavy    Rounded"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 14, "length": 21}, "equals": "  │       ║       ┃  "}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 15, "length": 21}, "equals": "──┼──   ──╫──   ──╂──"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 18, "length": 21}, "equals": "══╪══   ══╬══   ══╋══"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 21, "length": 21}, "equals": "━━┿━━   ━━╬━━   ━━╋━━"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 18, "length": 21}, "equals": "══╪══   ══╬══   ══󰃺══"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 21, "length": 21}, "equals": "━━┿━━   ━━󰂯━━   ━━╋━━"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 15, "column": 23, "length": 12}, "equals": "╔═══╤═══󰀺══╗"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 16, "column": 23, "length": 12}, "equals": "║   │   ┃  ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 17, "column": 23, "length": 12}, "equals": "║   │   ┃  ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 18, "column": 23, "length": 12}, "equals": "󰂣━━━┿━━━╋━━󰂬"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 19, "column": 23, "length": 12}, "equals": "║   │   ┃  ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 20, "column": 23, "length": 12}, "equals": "║   │   ┃  ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 21, "column": 23, "length": 12}, "equals": "╚═══╧═══󰃊══╝"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 14, "column": 23, "length": 12}, "equals": "Custom joins"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 7, "length": 69}, "equals": "┌──────┐ ╔══════╗ ┏━━━━━━┓ ╭──────╮ Eighth-block bars                "}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 8, "length": 69}, "equals": "│      │ ║      ║ ┃      ┃ │      │ ███▋         Left to right 0.3   "}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 9, "length": 69}, "equals": "│      │ ║      ║ ┃      ┃ │      │     ▌███████ Right to left 0.62  "}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 15, "length": 69}, "equals": "──┼──   ──╫──   ──╂──                 Bottom up 0.45 █ Top down 0.8  "}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 16, "length": 69}, "equals": "  │       ║       ┃                                  █               "}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 18, "length": 69}, "equals": "══╪══   ══╬══   ══╋══               ▆                █               "}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 19, "length": 69}, "equals": "  │       ║       ┃                 █                ▂               "}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 20, "length": 69}, "equals": "  │       ║       ┃                 █                                "}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 15, "length": 69}, "equals": "──┼──   ──╫──   ──╂──  ╔═══╤═══󰀺══╗   Bottom up 0.45 █ Top down 0.8  "}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 16, "length": 69}, "equals": "  │       ║       ┃    ║   │   ┃  ║                  █               "}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 18, "length": 69}, "equals": "══╪══   ══╬══   ══󰃺══  󰂣━━━┿━━━╋━━󰂬 ▆                █               "}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 19, "length": 69}, "equals": "  │       ║       ┃    ║   │   ┃  ║ █                ▂               "}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Drawing demo", "row": 20, "length": 69}, "equals": "  │       ║       ┃    ║   │   ┃  ║ █                                "}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Font box", "row": 0, "length": 20}, "equals": "┌─ Font cycle ─────┐"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 0, "length": 48}, "equals": "Lines demo: line_cells, draw_line, and distances"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 1, "length": 64}, "equals": "With diagonals              Sides only                 Distances"}

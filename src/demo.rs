@@ -349,6 +349,7 @@ fn build_drawing_demo() -> GridCanvas {
     draw_divider_boxes(&mut grid);
     draw_style_boxes(&mut grid);
     draw_crossings(&mut grid);
+    draw_custom_joins(&mut grid);
     draw_bars(&mut grid);
     grid
 }
@@ -643,6 +644,26 @@ fn draw_crossings(grid: &mut GridCanvas) {
             grid.draw_horizontal_line(left, top + 1, 5, horizontal, BOX_FOREGROUND, Color::BLACK);
             grid.draw_vertical_line(left + 2, top, 3, vertical, BOX_FOREGROUND, Color::BLACK);
         }
+    }
+}
+
+/// A double box split by heavy lines, so heavy meets double at four tees that only the fonts'
+/// custom junction glyphs can draw.
+fn draw_custom_joins(grid: &mut GridCanvas) {
+    grid.write_text(23, 14, "Custom joins", Color::WHITE, Color::BLACK);
+    let frame = CellRectangle::new(23, 15, 12, 7);
+    grid.draw_box(frame, LineStyle::Double, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_horizontal_line(
+        frame.x,
+        frame.y + 3,
+        frame.width,
+        LineStyle::Heavy,
+        BOX_FOREGROUND,
+        Color::BLACK,
+    );
+    let vertical_lines = [(frame.x + 4, LineStyle::Single), (frame.x + 8, LineStyle::Heavy)];
+    for (x, style) in vertical_lines {
+        grid.draw_vertical_line(x, frame.y, frame.height, style, BOX_FOREGROUND, Color::BLACK);
     }
 }
 

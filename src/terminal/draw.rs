@@ -7,6 +7,8 @@
 //! Every box-drawing glyph is modeled as four arms (up, down, left, right), each empty, light,
 //! double, or heavy. A line drawn over a cell merges its arms into the arms already there, and the
 //! result is encoded back to a glyph, so crossing lines turn into `┼`, `├`, `╫`, and so on.
+//! Junctions that Unicode lacks (double mixed with heavy, and single mixed with double on one
+//! axis) use the Saiksistt fonts' custom glyphs in the Private Use Area.
 
 use bevy::{
     color::{LinearRgba, Mix, Srgba},
@@ -447,6 +449,28 @@ enum ArmWeight {
 
 use ArmWeight::{Double, Empty, Heavy, Light};
 
+impl ArmWeight {
+    /// The weight's digit in a custom junction code point.
+    const fn code_digit(self) -> u32 {
+        match self {
+            Empty => 0,
+            Light => 1,
+            Double => 2,
+            Heavy => 3,
+        }
+    }
+
+    /// The weight held by the lowest base-4 digit of `code_offset`.
+    const fn from_code_digit(code_offset: u32) -> Self {
+        match code_offset % 4 {
+            0 => Empty,
+            1 => Light,
+            2 => Double,
+            _ => Heavy,
+        }
+    }
+}
+
 /// The four arms of a box-drawing glyph, each reaching from the cell center to the cell edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Arms {
@@ -648,23 +672,72 @@ const ROUNDED_GLYPHS: [(char, Arms); 4] = [
     ('╰', Arms::new(Light, Empty, Empty, Light)),
 ];
 
+/// First code point of the custom junctions in Supplementary Private Use Area-A. The Saiksistt
+/// fonts put each one at this code point plus `up * 64 + down * 16 + left * 4 + right`, with
+/// the weight digits of [`ArmWeight::code_digit`].
+const CUSTOM_JUNCTION_FIRST: u32 = 0xF_0000;
+
+/// Every four-arm combination has a code point in the custom range, used or not.
+const CUSTOM_JUNCTION_RANGE_LENGTH: u32 = 256;
+
 /// The arms of a box-drawing glyph, or `None` for any other character.
 fn decode_glyph(glyph: char) -> Option<Arms> {
     PLAIN_GLYPHS
         .iter()
         .chain(ROUNDED_GLYPHS.iter())
         .find_map(|&(candidate, arms)| (candidate == glyph).then_some(arms))
+        .or_else(|| decode_custom_junction(glyph))
 }
 
-/// The glyph with exactly these arms, or `None` when the font block has none.
+/// The glyph with exactly these arms, or `None` when neither Unicode nor the custom junctions
+/// have one.
 fn encode_arms(arms: Arms) -> Option<char> {
+    plain_glyph_for(arms).or_else(|| custom_junction_glyph(arms))
+}
+
+fn plain_glyph_for(arms: Arms) -> Option<char> {
     PLAIN_GLYPHS
         .iter()
         .find_map(|&(glyph, candidate)| (candidate == arms).then_some(glyph))
 }
 
-/// Stand-in for merged arms that have no glyph. Custom font glyphs for those junctions plug in
-/// here. The order of attempts is:
+/// Whether the arms mix a double arm with a light or heavy one and Unicode has no glyph for them.
+fn is_custom_junction(arms: Arms) -> bool {
+    let weights = [arms.up, arms.down, arms.left, arms.right];
+    let has_double = weights.contains(&Double);
+    let has_other_weight = weights
+        .iter()
+        .any(|&weight| weight == Light || weight == Heavy);
+    has_double && has_other_weight && plain_glyph_for(arms).is_none()
+}
+
+fn custom_junction_glyph(arms: Arms) -> Option<char> {
+    if !is_custom_junction(arms) {
+        return None;
+    }
+    let code_offset = arms.up.code_digit() * 64
+        + arms.down.code_digit() * 16
+        + arms.left.code_digit() * 4
+        + arms.right.code_digit();
+    char::from_u32(CUSTOM_JUNCTION_FIRST + code_offset)
+}
+
+fn decode_custom_junction(glyph: char) -> Option<Arms> {
+    let code_offset = u32::from(glyph)
+        .checked_sub(CUSTOM_JUNCTION_FIRST)
+        .filter(|&offset| offset < CUSTOM_JUNCTION_RANGE_LENGTH)?;
+    let arms = Arms::new(
+        ArmWeight::from_code_digit(code_offset / 64),
+        ArmWeight::from_code_digit(code_offset / 16),
+        ArmWeight::from_code_digit(code_offset / 4),
+        ArmWeight::from_code_digit(code_offset),
+    );
+    is_custom_junction(arms).then_some(arms)
+}
+
+/// Stand-in for merged arms that have no glyph. With the custom junctions this only happens for
+/// a lone double half-line. The mixed-weight steps stay because fonts without the custom
+/// junctions will need them once other glyph sheets can be loaded. The order of attempts is:
 ///
 /// 1. (done by the caller) the exact glyph for the merged arms;
 /// 2. every axis (up and down, or left and right) that mixes two different weights takes the
@@ -961,11 +1034,12 @@ mod tests {
     }
 
     #[test]
-    fn a_double_line_end_over_a_half_line_draws_a_full_double_line() {
+    fn a_double_line_end_over_a_half_line_joins_it_with_a_custom_junction() {
         let mut canvas = blank_canvas(3, 1);
         canvas.set(0, 0, marked_cell('╴'));
         horizontal_line_with(&mut canvas, 0, 0, 3, LineStyle::Double);
-        assert_eq!(row_text(&canvas, 0), "═══");
+        // Single left, double right.
+        assert_eq!(row_text(&canvas, 0), "\u{F0006}══");
     }
 
     #[test]
@@ -975,7 +1049,7 @@ mod tests {
         }
     }
 
-    fn expected_center(horizontal: LineStyle, vertical: LineStyle, last: LineStyle) -> char {
+    fn expected_center(horizontal: LineStyle, vertical: LineStyle) -> char {
         use LineStyle::{Double, Heavy, Single};
         match (horizontal, vertical) {
             (Single, Single) => '┼',
@@ -985,10 +1059,73 @@ mod tests {
             (Double, Double) => '╬',
             (Heavy, Single) => '┿',
             (Heavy, Heavy) => '╋',
-            (Double, Heavy) | (Heavy, Double) if last == Double => '╬',
-            (Double, Heavy) | (Heavy, Double) => '╋',
+            // Custom junctions: heavy up and down with double left and right, and the reverse.
+            (Double, Heavy) => '\u{F00FA}',
+            (Heavy, Double) => '\u{F00AF}',
             _ => unreachable!("only plain styles are tested"),
         }
+    }
+
+    fn every_arm_set() -> impl Iterator<Item = Arms> {
+        let weights = [Empty, Light, Double, Heavy];
+        weights.into_iter().flat_map(move |up| {
+            weights.into_iter().flat_map(move |down| {
+                weights.into_iter().flat_map(move |left| {
+                    weights
+                        .into_iter()
+                        .map(move |right| Arms::new(up, down, left, right))
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn custom_junctions_cover_every_missing_double_mix_and_round_trip() {
+        let custom: Vec<Arms> = every_arm_set()
+            .filter(|&arms| is_custom_junction(arms))
+            .collect();
+        assert_eq!(custom.len(), 142);
+        for arms in custom {
+            assert_eq!(plain_glyph_for(arms), None, "{arms:?} has a Unicode glyph");
+            let glyph = encode_arms(arms).expect("custom junction encodes");
+            let code_point = u32::from(glyph);
+            assert!(
+                (CUSTOM_JUNCTION_FIRST..CUSTOM_JUNCTION_FIRST + CUSTOM_JUNCTION_RANGE_LENGTH)
+                    .contains(&code_point),
+                "{arms:?} encodes outside the custom range"
+            );
+            assert_eq!(decode_glyph(glyph), Some(arms), "{arms:?} round trip");
+        }
+    }
+
+    #[test]
+    fn custom_junction_code_points_follow_the_arm_formula() {
+        let cases = [
+            (Arms::new(Light, Double, Empty, Double), '\u{F0062}'),
+            (Arms::new(Heavy, Double, Empty, Empty), '\u{F00E0}'),
+            (Arms::new(Empty, Empty, Double, Heavy), '\u{F000B}'),
+        ];
+        for (arms, expected) in cases {
+            assert_eq!(encode_arms(arms), Some(expected), "{arms:?}");
+        }
+    }
+
+    #[test]
+    fn unused_custom_code_points_do_not_decode() {
+        // All empty, all light (Unicode ┼), and a lone double half-line.
+        for glyph in ['\u{F0000}', '\u{F0055}', '\u{F0002}', '\u{F0100}'] {
+            assert_eq!(decode_glyph(glyph), None, "{glyph:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_drawn_over_a_custom_junction_merges_with_it() {
+        let mut canvas = blank_canvas(3, 3);
+        vertical_line_with(&mut canvas, 1, 0, 3, LineStyle::Heavy);
+        horizontal_line_with(&mut canvas, 0, 1, 2, LineStyle::Double);
+        assert_eq!(canvas.get(1, 1).map(|cell| cell.glyph), Some('\u{F00F8}'));
+        horizontal_line_with(&mut canvas, 1, 1, 2, LineStyle::Double);
+        assert_eq!(canvas.get(1, 1).map(|cell| cell.glyph), Some('\u{F00FA}'));
     }
 
     #[test]
@@ -1004,12 +1141,12 @@ mod tests {
                 let center = |canvas: &GridCanvas| canvas.get(1, 1).map(|cell| cell.glyph);
                 assert_eq!(
                     center(&horizontal_last),
-                    Some(expected_center(horizontal, vertical, horizontal)),
+                    Some(expected_center(horizontal, vertical)),
                     "{horizontal:?} drawn last over {vertical:?}"
                 );
                 assert_eq!(
                     center(&vertical_last),
-                    Some(expected_center(horizontal, vertical, vertical)),
+                    Some(expected_center(horizontal, vertical)),
                     "{vertical:?} drawn last over {horizontal:?}"
                 );
             }
@@ -1308,7 +1445,7 @@ mod tests {
     }
 
     #[test]
-    fn a_double_box_corner_meeting_a_single_line_turns_into_a_mixed_t_glyph() {
+    fn a_single_line_ending_on_a_double_corner_uses_the_custom_junction() {
         let mut canvas = blank_canvas(3, 3);
         draw_box_with(
             &mut canvas,
@@ -1316,15 +1453,17 @@ mod tests {
             LineStyle::Double,
         );
         vertical_line_with(&mut canvas, 0, 0, 2, LineStyle::Single);
-        assert_eq!(row_text(&canvas, 1), "╞═╗");
+        // Single up, double down, empty left, double right.
+        assert_eq!(row_text(&canvas, 1), "\u{F0062}═╗");
     }
 
     #[test]
-    fn mixed_weights_on_one_axis_take_the_new_weight_on_that_axis_only() {
+    fn a_single_line_ending_on_a_double_tee_uses_the_custom_junction() {
         let mut canvas = blank_canvas(3, 1);
         canvas.set(1, 0, marked_cell('╠'));
         horizontal_line_with(&mut canvas, 0, 0, 2, LineStyle::Single);
-        assert_eq!(canvas.get(1, 0).map(|cell| cell.glyph), Some('╫'));
+        // Double up and down, single left, double right.
+        assert_eq!(canvas.get(1, 0).map(|cell| cell.glyph), Some('\u{F00A6}'));
     }
 
     #[test]
