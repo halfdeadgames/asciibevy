@@ -5,7 +5,7 @@ use std::fmt;
 
 use bevy::{
     asset::AssetMut,
-    ecs::{lifecycle::Insert, reflect::ReflectComponent},
+    ecs::{lifecycle::Insert, reflect::ReflectComponent, system::SystemParam},
     prelude::*,
 };
 use bevy_save_state::RebuiltChild;
@@ -14,6 +14,7 @@ use super::{
     atlas::AtlasLayout,
     cell_data::{cell_data_image, pack_cells, rewrite_cell},
     font::{GlyphFonts, GridFont, LoadedFont},
+    font_atlas::{FontAtlas, FontAtlases},
     grid::{DirtyCells, PendingCells, TerminalGrid},
     grid_material::GridMaterial,
 };
@@ -34,6 +35,7 @@ pub(super) struct CellDataImage(Handle<Image>);
 #[derive(Debug)]
 enum MissingDrawingPart {
     GlyphFonts,
+    FontAtlases,
     DirtyCells,
     Assets { asset_type: &'static str },
     CellDataImage,
@@ -45,6 +47,7 @@ impl fmt::Display for MissingDrawingPart {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::GlyphFonts => write!(formatter, "the GlyphFonts resource is missing"),
+            Self::FontAtlases => write!(formatter, "the FontAtlases resource is missing"),
             Self::DirtyCells => {
                 write!(formatter, "the grid has no DirtyCells component")
             }
@@ -100,6 +103,13 @@ type ChangedGridData = (
 
 type GridOrDirtyCellsChanged = Or<(Changed<TerminalGrid>, Changed<DirtyCells>)>;
 
+/// The fonts a drawing reads glyph slots from and the atlases it adds first-drawn glyphs to.
+#[derive(SystemParam)]
+pub(super) struct DrawingFonts<'w> {
+    glyph_fonts: Res<'w, GlyphFonts>,
+    font_atlases: ResMut<'w, FontAtlases>,
+}
+
 type DrawingHandles = (
     &'static CellDataImage,
     &'static MeshMaterial2d<GridMaterial>,
@@ -113,6 +123,8 @@ type DrawingHandles = (
 /// A grid whose drawing is missing or sized for other dimensions (it was resized, or could not
 /// be drawn before) gets its font re-inserted instead, which triggers a full rebuild.
 ///
+/// A glyph drawn for the first time is added to the font's atlas here.
+///
 /// # Errors
 ///
 /// Returns an error when a drawing's image or material is gone from its asset collection.
@@ -120,7 +132,7 @@ pub(super) fn sync_changed_grids(
     mut grids: Query<ChangedGridData, GridOrDirtyCellsChanged>,
     drawings: Query<DrawingHandles, With<GridDrawing>>,
     drawing_markers: Query<(), With<GridDrawing>>,
-    glyph_fonts: Res<GlyphFonts>,
+    mut fonts: DrawingFonts,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<GridMaterial>>,
     mut commands: Commands,
@@ -130,7 +142,10 @@ pub(super) fn sync_changed_grids(
         // A missing font was reported once when the font was inserted; re-inserting it on every
         // edit would only repeat that warning. The drawing of the previous font is removed so
         // the grid shows blank instead of stale glyphs; a later valid font insert rebuilds it.
-        let Some(loaded) = glyph_fonts.get(font) else {
+        let (Some(loaded), Some(font_atlas)) = (
+            fonts.glyph_fonts.get(font),
+            fonts.font_atlases.get_mut(font),
+        ) else {
             despawn_drawings(children, &drawing_markers, commands.reborrow());
             continue;
         };
@@ -152,7 +167,15 @@ pub(super) fn sync_changed_grids(
         let taken_cells = dirty_cells.bypass_change_detection().take();
         let dirty_cells =
             effective_dirty_cells(grid.is_changed(), dirty_cells.is_changed(), taken_cells);
-        if write_cell_data(&grid, loaded, &dirty_cells, &cell_data.0, &mut images)? {
+        let written = write_cell_data(
+            &grid,
+            loaded,
+            font_atlas,
+            &dirty_cells,
+            &cell_data.0,
+            &mut images,
+        )?;
+        if written {
             flag_modified(&mut images, &cell_data.0, MissingDrawingPart::CellDataImage)?;
             flag_modified(&mut materials, &material.0, MissingDrawingPart::Material)?;
         }
@@ -199,6 +222,7 @@ fn matching_drawing<'a>(
 fn write_cell_data(
     grid: &TerminalGrid,
     loaded: &LoadedFont,
+    font_atlas: &mut FontAtlas,
     dirty_cells: &PendingCells,
     cell_data: &Handle<Image>,
     images: &mut Assets<Image>,
@@ -207,7 +231,7 @@ fn write_cell_data(
         .get_mut_untracked(cell_data)
         .ok_or(MissingDrawingPart::CellDataImage)?;
     let data = image.data.as_mut().ok_or(MissingDrawingPart::CellData)?;
-    Ok(sync_cell_data(grid, loaded, dirty_cells, data))
+    Ok(sync_cell_data(grid, loaded, font_atlas, dirty_cells, data))
 }
 
 /// Flags the asset changed so the renderer picks it up (see Bevy's `TilemapChunk`, which does
@@ -242,17 +266,25 @@ fn effective_dirty_cells(
 fn sync_cell_data(
     grid: &TerminalGrid,
     loaded: &LoadedFont,
+    font_atlas: &mut FontAtlas,
     dirty_cells: &PendingCells,
     data: &mut Vec<u8>,
 ) -> bool {
     match dirty_cells {
-        PendingCells::All => replace_all_cell_data(grid, loaded, data),
-        PendingCells::Indices(indices) => rewrite_dirty_cell_data(grid, loaded, indices, data),
+        PendingCells::All => replace_all_cell_data(grid, loaded, font_atlas, data),
+        PendingCells::Indices(indices) => {
+            rewrite_dirty_cell_data(grid, loaded, font_atlas, indices, data)
+        }
     }
 }
 
-fn replace_all_cell_data(grid: &TerminalGrid, loaded: &LoadedFont, data: &mut Vec<u8>) -> bool {
-    let wanted = pack_cells(grid.cells(), loaded);
+fn replace_all_cell_data(
+    grid: &TerminalGrid,
+    loaded: &LoadedFont,
+    font_atlas: &mut FontAtlas,
+    data: &mut Vec<u8>,
+) -> bool {
+    let wanted = pack_cells(grid.cells(), loaded, font_atlas);
     if wanted == *data {
         return false;
     }
@@ -263,6 +295,7 @@ fn replace_all_cell_data(grid: &TerminalGrid, loaded: &LoadedFont, data: &mut Ve
 fn rewrite_dirty_cell_data(
     grid: &TerminalGrid,
     loaded: &LoadedFont,
+    font_atlas: &mut FontAtlas,
     indices: &[usize],
     data: &mut [u8],
 ) -> bool {
@@ -272,7 +305,7 @@ fn rewrite_dirty_cell_data(
         let Some(cell) = grid.cells().get(cell_index) else {
             continue;
         };
-        any_byte_changed |= rewrite_cell(data, cell_index, cell, loaded);
+        any_byte_changed |= rewrite_cell(data, cell_index, cell, loaded, font_atlas);
     }
     any_byte_changed
 }
@@ -365,11 +398,24 @@ enum DrawingRebuild {
 
 /// Decides what a rebuild does with the grid's drawing.
 ///
+/// Packing the grid's cells adds any glyph the font's atlas does not hold yet.
+fn plan_drawing_rebuild(
+    world: &mut World,
+    grid_entity: Entity,
+) -> Result<DrawingRebuild, MissingDrawingPart> {
+    world
+        .try_resource_scope::<FontAtlases, _>(|world, mut font_atlases| {
+            plan_with_atlases(world, grid_entity, &mut font_atlases)
+        })
+        .ok_or(MissingDrawingPart::FontAtlases)?
+}
+
 /// A grid missing its font or cells component is normal while components arrive one at a time
 /// (savestate load), because the later insert triggers another rebuild.
-fn plan_drawing_rebuild(
+fn plan_with_atlases(
     world: &World,
     grid_entity: Entity,
+    font_atlases: &mut FontAtlases,
 ) -> Result<DrawingRebuild, MissingDrawingPart> {
     let glyph_fonts = world
         .get_resource::<GlyphFonts>()
@@ -384,14 +430,15 @@ fn plan_drawing_rebuild(
         warn!("grid {grid_entity} is not drawn: {problem}");
         return Ok(DrawingRebuild::ClearDrawing);
     }
-    let Some(loaded) = glyph_fonts.get(font) else {
+    let (Some(loaded), Some(font_atlas)) = (glyph_fonts.get(font), font_atlases.get_mut(font))
+    else {
         warn!(
             "font {} is not loaded; grid {grid_entity} keeps its previous drawing",
             font.name()
         );
         return Ok(DrawingRebuild::KeepCurrentDrawing);
     };
-    let Some(specification) = drawing_specification(grid, loaded) else {
+    let Some(specification) = drawing_specification(grid, loaded, font_atlas) else {
         warn!("grid {grid_entity} is not drawn: its pixel size overflows");
         return Ok(DrawingRebuild::ClearDrawing);
     };
@@ -423,15 +470,20 @@ fn undrawable_grid_problem(grid: &TerminalGrid) -> Option<String> {
 
 /// `None` when the pixel size overflows, which only a corrupt savestate can produce, or when
 /// the grid's cell count does not match its size.
-fn drawing_specification(grid: &TerminalGrid, loaded: &LoadedFont) -> Option<DrawingSpecification> {
+fn drawing_specification(
+    grid: &TerminalGrid,
+    loaded: &LoadedFont,
+    font_atlas: &mut FontAtlas,
+) -> Option<DrawingSpecification> {
     let pixel_size = grid_pixel_size(grid, loaded.cell_size())?;
-    let packed_data = packed_cell_data(grid, loaded)?;
+    let packed_data = packed_cell_data(grid, loaded, font_atlas)?;
+    // Read after packing: packing may have grown the atlas.
     Some(DrawingSpecification {
         pixel_size,
         cell_data: cell_data_image(grid.width(), grid.height(), packed_data),
-        atlas: loaded.atlas().clone(),
-        atlas_layout: *loaded.atlas_layout(),
-        glyph_count: loaded.glyph_count(),
+        atlas: font_atlas.image().clone(),
+        atlas_layout: *font_atlas.layout(),
+        glyph_count: font_atlas.glyph_capacity(),
     })
 }
 
@@ -451,18 +503,24 @@ fn drawing_translation(pixel_size: UVec2) -> Vec3 {
 
 /// The cell data bytes of the whole grid, rows top-down, or `None` if the grid's cell count does
 /// not match its size.
-fn packed_cell_data(grid: &TerminalGrid, loaded: &LoadedFont) -> Option<Vec<u8>> {
+fn packed_cell_data(
+    grid: &TerminalGrid,
+    loaded: &LoadedFont,
+    font_atlas: &mut FontAtlas,
+) -> Option<Vec<u8>> {
     grid.is_consistent()
-        .then(|| pack_cells(grid.cells(), loaded))
+        .then(|| pack_cells(grid.cells(), loaded, font_atlas))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::{cell_data::CELL_BYTES, grid::Cell};
+    use crate::terminal::{cell_data::CELL_BYTES, font::roomy_test_font_with_atlas, grid::Cell};
 
-    fn test_font() -> LoadedFont {
-        let slots = vec![
+    /// The fallback glyph '?' is sheet slot 4 and atlas spot 0; other glyphs get spots in the
+    /// order a test first draws them.
+    fn test_font() -> (LoadedFont, FontAtlas) {
+        let slots = [
             Some('a'),
             Some('b'),
             Some('c'),
@@ -470,14 +528,14 @@ mod tests {
             Some('?'),
             Some('█'),
         ];
-        LoadedFont::for_test(UVec2::new(8, 16), slots, '?')
+        roomy_test_font_with_atlas(&slots, '?')
     }
 
     fn plain_cell(glyph: char) -> Cell {
         Cell::new(glyph, Color::WHITE, Color::BLACK)
     }
 
-    fn glyph_slots(data: &[u8]) -> Vec<u8> {
+    fn glyph_spots(data: &[u8]) -> Vec<u8> {
         data.chunks(CELL_BYTES).map(|texel| texel[0]).collect()
     }
 
@@ -492,8 +550,9 @@ mod tests {
         grid.set(1, 0, plain_cell('b'));
         grid.set(0, 1, plain_cell('c'));
         grid.set(1, 1, plain_cell('d'));
-        let data = packed_cell_data(&grid, &test_font()).unwrap();
-        assert_eq!(glyph_slots(&data), vec![0, 1, 2, 3]);
+        let (font, mut atlas) = test_font();
+        let data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
+        assert_eq!(glyph_spots(&data), vec![1, 2, 3, 4]);
     }
 
     #[test]
@@ -504,7 +563,8 @@ mod tests {
             Color::srgba_u8(5, 6, 7, 8),
         );
         let grid = TerminalGrid::new(1, 1, cell);
-        let data = packed_cell_data(&grid, &test_font()).unwrap();
+        let (font, mut atlas) = test_font();
+        let data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
         assert_eq!(&data[4..8], &[1, 2, 3, 4]);
         assert_eq!(&data[8..12], &[5, 6, 7, 8]);
     }
@@ -513,8 +573,9 @@ mod tests {
     fn inconsistent_grid_draws_nothing() {
         let mut grid = TerminalGrid::new(2, 2, Cell::default());
         grid.truncate_cells_for_test();
-        assert!(packed_cell_data(&grid, &test_font()).is_none());
-        assert!(drawing_specification(&grid, &test_font()).is_none());
+        let (font, mut atlas) = test_font();
+        assert!(packed_cell_data(&grid, &font, &mut atlas).is_none());
+        assert!(drawing_specification(&grid, &font, &mut atlas).is_none());
         assert!(undrawable_grid_problem(&grid).is_some());
     }
 
@@ -538,6 +599,7 @@ mod tests {
 
         let mut world = World::new();
         world.init_resource::<GlyphFonts>();
+        world.init_resource::<FontAtlases>();
         world.init_resource::<Assets<Image>>();
         world.init_resource::<Assets<GridMaterial>>();
         let grid = world
@@ -555,13 +617,19 @@ mod tests {
 
     #[test]
     fn foreground_edit_changes_exactly_one_cell() {
-        let font = test_font();
+        let (font, mut atlas) = test_font();
         let mut grid = TerminalGrid::new(3, 2, plain_cell('a'));
-        let mut data = packed_cell_data(&grid, &font).unwrap();
+        let mut data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
         let before = data.clone();
         grid.set(1, 0, plain_cell('d'));
 
-        let changed = sync_cell_data(&grid, &font, &PendingCells::Indices(vec![1]), &mut data);
+        let changed = sync_cell_data(
+            &grid,
+            &font,
+            &mut atlas,
+            &PendingCells::Indices(vec![1]),
+            &mut data,
+        );
 
         assert!(changed);
         let differing_cells: Vec<usize> = data
@@ -573,38 +641,56 @@ mod tests {
             .collect();
         assert_eq!(differing_cells, vec![1]);
         assert_eq!(background_bytes(&data), background_bytes(&before));
-        assert_eq!(glyph_slots(&data)[1], 3);
+        assert_eq!(glyph_spots(&data)[1], 2);
     }
 
     #[test]
     fn rewriting_identical_cells_changes_nothing() {
-        let font = test_font();
+        let (font, mut atlas) = test_font();
         let grid = TerminalGrid::new(3, 2, plain_cell('a'));
-        let mut data = packed_cell_data(&grid, &font).unwrap();
+        let mut data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
         let some_indices = PendingCells::Indices(vec![0, 4]);
-        assert!(!sync_cell_data(&grid, &font, &some_indices, &mut data));
-        assert!(!sync_cell_data(&grid, &font, &PendingCells::All, &mut data));
+        assert!(!sync_cell_data(
+            &grid,
+            &font,
+            &mut atlas,
+            &some_indices,
+            &mut data
+        ));
+        assert!(!sync_cell_data(
+            &grid,
+            &font,
+            &mut atlas,
+            &PendingCells::All,
+            &mut data
+        ));
     }
 
     #[test]
     fn out_of_range_dirty_indices_are_ignored() {
-        let font = test_font();
+        let (font, mut atlas) = test_font();
         let grid = TerminalGrid::new(3, 2, plain_cell('a'));
-        let mut data = packed_cell_data(&grid, &font).unwrap();
+        let mut data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
         let before = data.clone();
         let stray = PendingCells::Indices(vec![6, 99]);
-        assert!(!sync_cell_data(&grid, &font, &stray, &mut data));
+        assert!(!sync_cell_data(&grid, &font, &mut atlas, &stray, &mut data));
         assert_eq!(data, before);
     }
 
     #[test]
     fn full_redraw_replaces_differing_cells() {
-        let font = test_font();
+        let (font, mut atlas) = test_font();
         let mut grid = TerminalGrid::new(3, 2, plain_cell('a'));
-        let mut data = packed_cell_data(&grid, &font).unwrap();
+        let mut data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
         grid.set(0, 0, plain_cell('b'));
-        assert!(sync_cell_data(&grid, &font, &PendingCells::All, &mut data));
-        assert_eq!(glyph_slots(&data), vec![1, 0, 0, 0, 0, 0]);
+        assert!(sync_cell_data(
+            &grid,
+            &font,
+            &mut atlas,
+            &PendingCells::All,
+            &mut data
+        ));
+        assert_eq!(glyph_spots(&data), vec![2, 1, 1, 1, 1, 1]);
     }
 
     #[test]

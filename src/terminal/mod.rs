@@ -3,9 +3,12 @@
 //! Build a grid with [`GridCanvas`], then spawn an entity with `TerminalGrid::from(canvas)`, a
 //! [`GridFont`], a `Transform` (the grid's top-left corner), a `Visibility`, and the `Saved`
 //! marker. The plugin gives it one drawing child and keeps it in sync with the cells. The child
-//! is a `Mesh2d` painted by a custom material: a cell data texture holds each cell's glyph and
-//! colors, and a font atlas holds the glyphs, many to each array layer, so fonts fit GPUs with
-//! only 256 texture layers and 2048-pixel textures (WebGL2, phones).
+//! is a `Mesh2d` painted by a custom material: a cell data texture holds each cell's glyph spot
+//! and colors, and a font atlas holds the glyphs, many to each array layer, so fonts fit GPUs with
+//! only 256 texture layers and 2048-pixel textures (WebGL2, phones). An atlas starts with only
+//! its font's fallback glyph and takes in each glyph the first time a grid draws it; new glyphs
+//! reach the GPU as small partial writes, and the whole texture is rebuilt only when the atlas
+//! grows.
 //!
 //! A spawned [`TerminalGrid`] is read-only. Edit it with a `Query<GridWriter>`, which records the
 //! changed cells in the grid's [`DirtyCells`] so only those cells are rewritten.
@@ -23,32 +26,30 @@
 //! character that no font has draws the layout's fallback glyph.
 //!
 //! Each font's atlas may use at most [`font::GlyphAtlasSettings::memory_budget_bytes_per_font`]
-//! bytes of texture memory; insert that resource before the app runs to change it.
+//! bytes of texture memory; insert that resource before the app runs to change it. When an atlas
+//! is full (that budget or the GPU's texture limits), characters it has no room for draw the
+//! fallback glyph, and the font logs one warning.
 
 mod atlas;
+mod atlas_upload;
 mod cell_data;
 mod character_list;
 mod draw;
 // Public so the types the game does not import (`LoadedFont`, `GlyphSheetLayout`,
 // `CharacterOrder`) stay reachable by path without unused re-exports.
 pub mod font;
+mod font_atlas;
 pub mod glyph_sheet;
 mod grid;
 mod grid_material;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the font loader adds every glyph at startup; on-demand loading, the next step, \
-                  uses the rest"
-    )
-)]
 mod growing_atlas;
 mod layers;
 mod line;
 mod shape;
 
-use bevy::{app::MainScheduleOrder, ecs::schedule::ScheduleLabel, prelude::*};
+use bevy::{
+    app::MainScheduleOrder, asset::AssetEventSystems, ecs::schedule::ScheduleLabel, prelude::*,
+};
 use bevy_save_state::SaveStateAppExt;
 
 pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
@@ -84,6 +85,7 @@ impl Plugin for TerminalPlugin {
             .startup_labels
             .insert(0, TerminalStartup.intern());
         app.init_resource::<GlyphFonts>()
+            .init_resource::<font_atlas::FontAtlases>()
             .init_resource::<font::GlyphAtlasSettings>()
             .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
             .register_saved_component::<TerminalGrid>()
@@ -97,12 +99,23 @@ impl Plugin for TerminalPlugin {
             .register_rebuilt_component::<layers::CellDataImage>()
             .register_rebuilt_component::<Mesh2d>()
             .register_rebuilt_component::<MeshMaterial2d<grid_material::GridMaterial>>()
-            .add_plugins(grid_material::GridMaterialPlugin)
+            .add_plugins((
+                grid_material::GridMaterialPlugin,
+                atlas_upload::GlyphUploadPlugin,
+            ))
             .add_observer(layers::queue_drawing_rebuild)
             .add_systems(
                 TerminalStartup,
                 font::load_glyph_fonts.in_set(TerminalSystems::LoadFonts),
             )
-            .add_systems(Update, layers::sync_changed_grids);
+            .add_systems(Update, layers::sync_changed_grids)
+            // After every drawing system of the frame (commands from Update are applied by now),
+            // and before the asset events the renderer extracts are sent.
+            .add_systems(
+                PostUpdate,
+                font_atlas::rebuild_grown_atlases
+                    .run_if(font_atlas::any_atlas_grew)
+                    .before(AssetEventSystems),
+            );
     }
 }

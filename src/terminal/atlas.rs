@@ -227,7 +227,8 @@ pub(crate) fn atlas_image(layout: &AtlasLayout, packed_pixels: Vec<u8>) -> Image
             dimension: Some(TextureViewDimension::D2Array),
             ..TextureViewDescriptor::default()
         }),
-        asset_usage: RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+        // The growing atlas keeps the CPU copy, so the main world does not hold a second one.
+        asset_usage: RenderAssetUsages::RENDER_WORLD,
         ..Image::default()
     }
 }

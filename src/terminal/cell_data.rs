@@ -1,8 +1,11 @@
 //! Packs grid cells into the texels of the cell data texture that the grid shader reads.
 //!
 //! Each cell is one `Rgba32Uint` texel, rows top-down in the grid's own order:
-//! red is the glyph slot, green the foreground color, blue the background color, alpha spare.
-//! A color is packed like Bevy's `TilemapChunk` does it: sRGB bytes, red in the lowest byte.
+//! red is the glyph's atlas spot, green the foreground color, blue the background color, alpha
+//! spare. A color is packed like Bevy's `TilemapChunk` does it: sRGB bytes, red in the lowest
+//! byte.
+//!
+//! Packing a cell may add its glyph to the font's atlas, so it needs the atlas mutably.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -14,7 +17,7 @@ use bevy::{
     },
 };
 
-use super::{font::LoadedFont, grid::Cell};
+use super::{font::LoadedFont, font_atlas::FontAtlas, grid::Cell};
 
 /// The bytes one cell takes in the cell data texture.
 pub(crate) const CELL_BYTES: usize = 16;
@@ -23,10 +26,10 @@ fn pack_color(color: Color) -> u32 {
     u32::from_le_bytes(color.to_srgba().to_u8_array())
 }
 
-/// The four texel channels of one cell: glyph slot, foreground, background, and a spare zero.
-pub(crate) fn pack_cell(cell: &Cell, font: &LoadedFont) -> [u32; 4] {
+/// The four texel channels of one cell: glyph spot, foreground, background, and a spare zero.
+pub(crate) fn pack_cell(cell: &Cell, font: &LoadedFont, atlas: &mut FontAtlas) -> [u32; 4] {
     [
-        font.slot_for(cell.glyph),
+        atlas.spot_for_character(font, cell.glyph),
         pack_color(cell.foreground),
         pack_color(cell.background),
         0,
@@ -42,10 +45,10 @@ fn texel_bytes(texel: [u32; 4]) -> [u8; CELL_BYTES] {
 }
 
 /// The texture bytes of every cell, in the order of `cells`.
-pub(crate) fn pack_cells(cells: &[Cell], font: &LoadedFont) -> Vec<u8> {
+pub(crate) fn pack_cells(cells: &[Cell], font: &LoadedFont, atlas: &mut FontAtlas) -> Vec<u8> {
     cells
         .iter()
-        .flat_map(|cell| texel_bytes(pack_cell(cell, font)))
+        .flat_map(|cell| texel_bytes(pack_cell(cell, font, atlas)))
         .collect()
 }
 
@@ -58,6 +61,7 @@ pub(crate) fn rewrite_cell(
     cell_index: usize,
     cell: &Cell,
     font: &LoadedFont,
+    atlas: &mut FontAtlas,
 ) -> bool {
     let Some(start) = cell_index.checked_mul(CELL_BYTES) else {
         return false;
@@ -68,7 +72,7 @@ pub(crate) fn rewrite_cell(
     let Some(current) = data.get_mut(start..end) else {
         return false;
     };
-    let wanted = texel_bytes(pack_cell(cell, font));
+    let wanted = texel_bytes(pack_cell(cell, font, atlas));
     if current == wanted {
         return false;
     }
@@ -103,10 +107,11 @@ pub(crate) fn cell_data_image(width: u32, height: u32, data: Vec<u8>) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::font::roomy_test_font_with_atlas;
 
-    fn test_font() -> LoadedFont {
-        let slots = vec![Some('a'), Some('b'), Some('?')];
-        LoadedFont::for_test(UVec2::new(8, 16), slots, '?')
+    /// 'a', 'b', and the fallback glyph '?' (sheet slot 2, atlas spot 0).
+    fn test_font() -> (LoadedFont, FontAtlas) {
+        roomy_test_font_with_atlas(&[Some('a'), Some('b'), Some('?')], '?')
     }
 
     fn cell(glyph: char, foreground: Color, background: Color) -> Cell {
@@ -120,7 +125,8 @@ mod tests {
             Color::srgba_u8(1, 2, 3, 4),
             Color::srgba_u8(5, 6, 7, 8),
         );
-        let texel = pack_cell(&packed, &test_font());
+        let (font, mut atlas) = test_font();
+        let texel = pack_cell(&packed, &font, &mut atlas);
         assert_eq!(texel, [1, 0x0403_0201, 0x0807_0605, 0]);
         assert_eq!(
             texel_bytes(texel),
@@ -129,24 +135,26 @@ mod tests {
     }
 
     #[test]
-    fn missing_characters_use_the_fallback_slot() {
-        let texel = pack_cell(&cell('z', Color::WHITE, Color::BLACK), &test_font());
-        assert_eq!(texel[0], 2);
+    fn missing_characters_use_the_fallback_spot() {
+        let (font, mut atlas) = test_font();
+        let texel = pack_cell(&cell('z', Color::WHITE, Color::BLACK), &font, &mut atlas);
+        assert_eq!(texel[0], 0);
     }
 
     #[test]
     fn whole_grids_keep_cell_order() {
-        let font = test_font();
+        let (font, mut atlas) = test_font();
         let cells = [
             cell('a', Color::WHITE, Color::BLACK),
             cell('b', Color::WHITE, Color::BLACK),
             cell('a', Color::WHITE, Color::BLACK),
         ];
-        let data = pack_cells(&cells, &font);
+        let data = pack_cells(&cells, &font, &mut atlas);
         assert_eq!(data.len(), 3 * CELL_BYTES);
-        assert_eq!(data[0], 0);
-        assert_eq!(data[CELL_BYTES], 1);
-        assert_eq!(data[2 * CELL_BYTES], 0);
+        // Spots go out in first-use order after the fallback glyph's spot 0.
+        assert_eq!(data[0], 1);
+        assert_eq!(data[CELL_BYTES], 2);
+        assert_eq!(data[2 * CELL_BYTES], 1);
     }
 
     #[test]
@@ -162,25 +170,32 @@ mod tests {
 
     #[test]
     fn rewriting_reports_whether_bytes_differed() {
-        let font = test_font();
+        let (font, mut atlas) = test_font();
         let before = cell('a', Color::WHITE, Color::BLACK);
         let after = cell('b', Color::WHITE, Color::BLACK);
-        let mut data = pack_cells(&[before, before], &font);
+        let mut data = pack_cells(&[before, before], &font, &mut atlas);
 
-        assert!(!rewrite_cell(&mut data, 1, &before, &font));
-        assert!(rewrite_cell(&mut data, 1, &after, &font));
-        assert_eq!(data[CELL_BYTES], 1);
-        assert_eq!(data[0], 0);
-        assert!(!rewrite_cell(&mut data, 1, &after, &font));
+        assert!(!rewrite_cell(&mut data, 1, &before, &font, &mut atlas));
+        assert!(rewrite_cell(&mut data, 1, &after, &font, &mut atlas));
+        assert_eq!(data[CELL_BYTES], 2);
+        assert_eq!(data[0], 1);
+        assert!(!rewrite_cell(&mut data, 1, &after, &font, &mut atlas));
     }
 
     #[test]
     fn rewriting_out_of_range_changes_nothing() {
-        let font = test_font();
+        let (font, mut atlas) = test_font();
         let some_cell = cell('b', Color::WHITE, Color::BLACK);
         let mut data = vec![0; 2 * CELL_BYTES];
-        assert!(!rewrite_cell(&mut data, 2, &some_cell, &font));
-        assert!(!rewrite_cell(&mut data, usize::MAX, &some_cell, &font));
+        assert!(!rewrite_cell(&mut data, 2, &some_cell, &font, &mut atlas));
+        assert!(!rewrite_cell(
+            &mut data,
+            usize::MAX,
+            &some_cell,
+            &font,
+            &mut atlas
+        ));
         assert!(data.iter().all(|byte| *byte == 0));
+        assert_eq!(atlas.glyph_count(), 1, "no glyph is added for a bad index");
     }
 }

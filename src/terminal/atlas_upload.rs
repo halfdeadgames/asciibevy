@@ -1,0 +1,261 @@
+//! Sends glyphs that were added to a font's atlas after it was created to the GPU texture, one
+//! small rectangle at a time, so a new glyph costs about one glyph of bytes and not a whole atlas.
+//!
+//! The main world records a [`GlyphUpload`] for each added glyph. Every frame the extract step moves
+//! them to the render world, and a render system writes each one with `RenderQueue::write_texture`
+//! after Bevy has prepared the atlas image.
+//!
+//! A write must never be lost and never land on a texture it was not made for. Each upload records
+//! the size of the texture it targets. An atlas only ever grows, so a bigger texture is always a
+//! newer one, and [`decide_upload`] needs nothing else to choose between writing, waiting, and
+//! dropping a write whose glyph a later full rebuild already holds.
+
+use bevy::{
+    prelude::*,
+    render::{
+        ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
+        render_asset::{RenderAssets, prepare_assets},
+        render_resource::{Extent3d, Origin3d, TexelCopyBufferLayout},
+        renderer::RenderQueue,
+        texture::GpuImage,
+    },
+};
+
+use super::{atlas::AtlasLayout, font_atlas::FontAtlases};
+
+const BYTES_PER_PIXEL: u32 = 4;
+
+/// The size of an array texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextureSize {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) layers: u32,
+}
+
+impl TextureSize {
+    /// The size of the texture that holds `layout`.
+    pub(crate) fn of_layout(layout: &AtlasLayout) -> Self {
+        let layer_size = layout.layer_size();
+        Self {
+            width: layer_size.x,
+            height: layer_size.y,
+            layers: layout.layer_count(),
+        }
+    }
+
+    fn of_extent(extent: Extent3d) -> Self {
+        Self {
+            width: extent.width,
+            height: extent.height,
+            layers: extent.depth_or_array_layers,
+        }
+    }
+
+    /// The texel count. Atlas growth only adds rows or layers, so a larger volume is a newer
+    /// texture.
+    fn volume(self) -> u64 {
+        u64::from(self.width) * u64::from(self.height) * u64::from(self.layers)
+    }
+}
+
+/// One glyph to copy into the atlas texture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GlyphUpload {
+    /// The atlas image to write into.
+    pub(crate) image: AssetId<Image>,
+    /// The size of the texture this write was made for.
+    pub(crate) target: TextureSize,
+    /// The array layer to write into.
+    pub(crate) layer: u32,
+    /// The top-left pixel of the glyph within its layer.
+    pub(crate) origin: UVec2,
+    /// The glyph's size in pixels.
+    pub(crate) size: UVec2,
+    /// The glyph's RGBA8 rows, top to bottom.
+    pub(crate) pixels: Vec<u8>,
+}
+
+/// What to do with a queued write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UploadDecision {
+    /// The texture is the one the write was made for: write it now.
+    Apply,
+    /// The texture it was made for is not on the GPU yet: try again next frame.
+    Keep,
+    /// The GPU texture is newer, and its rebuild already holds the glyph.
+    Drop,
+}
+
+/// Chooses what to do with a write that targets `target`, given the size of the atlas texture on
+/// the GPU (`None` when it is not prepared yet).
+pub(crate) fn decide_upload(target: TextureSize, prepared: Option<TextureSize>) -> UploadDecision {
+    let Some(prepared) = prepared else {
+        return UploadDecision::Keep;
+    };
+    if prepared == target {
+        UploadDecision::Apply
+    } else if prepared.volume() >= target.volume() {
+        UploadDecision::Drop
+    } else {
+        UploadDecision::Keep
+    }
+}
+
+/// Writes waiting in the render world.
+#[derive(Resource, Default)]
+struct QueuedGlyphUploads(Vec<GlyphUpload>);
+
+/// Why the extract step could not collect uploads.
+#[derive(Debug)]
+struct FontAtlasesMissing;
+
+impl std::fmt::Display for FontAtlasesMissing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the FontAtlases resource is missing from the main world"
+        )
+    }
+}
+
+impl std::error::Error for FontAtlasesMissing {}
+
+/// Adds the extract and write steps to the render app. Without a render app (headless runs) there
+/// is no GPU to write to, so nothing is added.
+pub(crate) struct GlyphUploadPlugin;
+
+impl Plugin for GlyphUploadPlugin {
+    fn build(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .init_resource::<QueuedGlyphUploads>()
+            .add_systems(ExtractSchedule, extract_glyph_uploads)
+            .add_systems(
+                Render,
+                apply_glyph_uploads
+                    .in_set(RenderSystems::PrepareAssets)
+                    .after(prepare_assets::<GpuImage>),
+            );
+    }
+}
+
+/// Moves the uploads recorded this frame out of the main world.
+///
+/// Runs in the same extract step that sends a rebuilt atlas image, so the recorded target sizes
+/// and the image Bevy prepares this frame come from the same moment.
+fn extract_glyph_uploads(
+    mut main_world: ResMut<MainWorld>,
+    mut queued: ResMut<QueuedGlyphUploads>,
+) -> Result {
+    let mut font_atlases = main_world
+        .get_resource_mut::<FontAtlases>()
+        .ok_or(FontAtlasesMissing)?;
+    queued.0.append(&mut font_atlases.take_uploads());
+    Ok(())
+}
+
+fn gpu_texture_size(gpu_image: &GpuImage) -> TextureSize {
+    TextureSize::of_extent(gpu_image.texture_descriptor.size)
+}
+
+/// Writes every queued glyph whose texture is on the GPU, and keeps the rest or drops stale ones
+/// as [`decide_upload`] says.
+fn apply_glyph_uploads(
+    mut queued: ResMut<QueuedGlyphUploads>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+    render_queue: Res<RenderQueue>,
+) {
+    queued.0.retain(|upload| {
+        let gpu_image = gpu_images.get(upload.image);
+        let decision = decide_upload(upload.target, gpu_image.map(gpu_texture_size));
+        match (decision, gpu_image) {
+            (UploadDecision::Apply, Some(gpu_image)) => {
+                write_glyph(&render_queue, gpu_image, upload);
+                false
+            }
+            (UploadDecision::Drop, _) => false,
+            // Apply without an image cannot happen, and keeping is the safe answer.
+            (UploadDecision::Apply | UploadDecision::Keep, _) => true,
+        }
+    });
+}
+
+fn write_glyph(render_queue: &RenderQueue, gpu_image: &GpuImage, upload: &GlyphUpload) {
+    let mut destination = gpu_image.texture.as_image_copy();
+    destination.origin = Origin3d {
+        x: upload.origin.x,
+        y: upload.origin.y,
+        z: upload.layer,
+    };
+    render_queue.write_texture(
+        destination,
+        &upload.pixels,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(upload.size.x * BYTES_PER_PIXEL),
+            rows_per_image: Some(upload.size.y),
+        },
+        Extent3d {
+            width: upload.size.x,
+            height: upload.size.y,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn size(width: u32, height: u32, layers: u32) -> TextureSize {
+        TextureSize {
+            width,
+            height,
+            layers,
+        }
+    }
+
+    #[test]
+    fn a_write_for_the_prepared_texture_is_applied() {
+        let target = size(32, 16, 1);
+        assert_eq!(decide_upload(target, Some(target)), UploadDecision::Apply);
+    }
+
+    #[test]
+    fn a_write_waits_while_its_texture_is_not_on_the_gpu() {
+        assert_eq!(decide_upload(size(32, 16, 1), None), UploadDecision::Keep);
+    }
+
+    #[test]
+    fn a_write_waits_while_the_gpu_still_holds_a_smaller_texture() {
+        assert_eq!(
+            decide_upload(size(32, 32, 1), Some(size(32, 16, 1))),
+            UploadDecision::Keep
+        );
+        assert_eq!(
+            decide_upload(size(32, 32, 2), Some(size(32, 32, 1))),
+            UploadDecision::Keep
+        );
+    }
+
+    #[test]
+    fn a_write_is_dropped_once_a_newer_texture_replaced_its_target() {
+        assert_eq!(
+            decide_upload(size(32, 16, 1), Some(size(32, 32, 1))),
+            UploadDecision::Drop
+        );
+        assert_eq!(
+            decide_upload(size(32, 32, 1), Some(size(32, 32, 2))),
+            UploadDecision::Drop
+        );
+    }
+
+    #[test]
+    fn texture_size_follows_the_layout() {
+        let layout = AtlasLayout::with_dimensions(UVec2::new(8, 16), 4, 2, 3);
+        assert_eq!(TextureSize::of_layout(&layout), size(32, 32, 3));
+    }
+}

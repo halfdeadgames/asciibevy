@@ -154,11 +154,6 @@ impl GrowingAtlas {
         &self.pixels
     }
 
-    /// Gives up the atlas and returns its pixels, laid out as [`Self::pixels`] describes.
-    pub(crate) fn into_pixels(self) -> Vec<u8> {
-        self.pixels
-    }
-
     /// The glyphs added so far.
     pub(crate) const fn glyph_count(&self) -> u32 {
         self.glyph_count

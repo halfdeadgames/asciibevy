@@ -31,7 +31,7 @@ pub(crate) struct GridMaterialSettings {
     pub(crate) columns: u32,
     /// The glyphs in each atlas layer. At least one.
     pub(crate) glyphs_per_layer: u32,
-    /// The number of glyph slots in the font. Larger glyph indices draw no glyph.
+    /// The glyph spots the atlas texture holds, used or not. Larger spots draw no glyph.
     pub(crate) glyph_count: u32,
 }
 
@@ -63,7 +63,7 @@ pub(crate) struct GridMaterial {
 }
 
 impl GridMaterial {
-    /// Creates the material for an atlas planned as `layout` that holds `glyph_count` glyphs.
+    /// Creates the material for an atlas texture laid out as `layout` with `glyph_count` spots.
     pub(crate) fn new(
         atlas: Handle<Image>,
         cell_data: Handle<Image>,
