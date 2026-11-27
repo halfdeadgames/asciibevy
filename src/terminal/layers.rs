@@ -372,6 +372,8 @@ fn spawn_drawing(
         ChildOf(grid_entity),
         RebuiltChild,
         GridDrawing,
+        // The grid entity is what picking reports; the mesh must not be hit by mesh picking.
+        Pickable::IGNORE,
         DrawnDepth::default(),
         CellDataImage(cell_data),
         Mesh2d(mesh),
@@ -651,6 +653,22 @@ mod tests {
         assert!(sync_result.is_ok());
         assert!(world.get_entity(drawing).is_err());
         assert!(world.get_entity(grid).is_ok());
+    }
+
+    #[test]
+    fn the_drawing_child_is_ignored_by_picking() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<GridMaterial>>();
+        world.init_resource::<Assets<Mesh>>();
+        let grid = TerminalGrid::new(2, 2, Cell::default());
+        let (font, mut atlas) = test_font();
+        let specification = drawing_specification(&grid, &font, &mut atlas).unwrap();
+        let grid_entity = world.spawn(grid).id();
+        spawn_drawing(&mut world, grid_entity, specification).unwrap();
+        let mut drawings = world.query_filtered::<&Pickable, With<GridDrawing>>();
+        let pickable = drawings.single(&world).unwrap();
+        assert_eq!(*pickable, Pickable::IGNORE);
     }
 
     #[test]

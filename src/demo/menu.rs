@@ -11,8 +11,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{DemoError, label, spawn_grid};
 use crate::terminal::{
-    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, GridWriter, LineStyle,
-    TerminalGrid,
+    Cell, CellRectangle, DrawTarget, GridCanvas, GridFont, GridPointer, GridWriter, LineStyle,
 };
 
 const MENU_FONT: GridFont = GridFont::SAIKSISTT_8X16;
@@ -56,15 +55,18 @@ pub enum DemoMenu {
     Drawing,
     /// The standard and custom junction galleries.
     JunctionGallery,
+    /// Pointer and input demos.
+    Input,
 }
 
 impl DemoMenu {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Top,
         Self::Fonts,
         Self::BoxesAndBorders,
         Self::Drawing,
         Self::JunctionGallery,
+        Self::Input,
     ];
 }
 
@@ -105,10 +107,12 @@ pub enum DemoScene {
     ResizeAndScroll,
     /// Perceptual color mixing, hue colors, gradients, and palette snapping.
     ColorGradients,
+    /// Layer and cell under the pointer, from `GridPointer` and from picking events.
+    PointerPicking,
 }
 
 impl DemoScene {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -126,6 +130,7 @@ impl DemoScene {
         Self::LayerStack,
         Self::ResizeAndScroll,
         Self::ColorGradients,
+        Self::PointerPicking,
     ];
 }
 
@@ -287,6 +292,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 submenu("Fonts", DemoMenu::Fonts),
                 submenu("Boxes and borders", DemoMenu::BoxesAndBorders),
                 submenu("Drawing", DemoMenu::Drawing),
+                submenu("Input", DemoMenu::Input),
             ],
         },
         MenuNode {
@@ -331,6 +337,11 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Color mixing and gradients", DemoScene::ColorGradients),
             ],
         },
+        MenuNode {
+            id: DemoMenu::Input,
+            title: "Input",
+            entries: &[scene("Pointer picking", DemoScene::PointerPicking)],
+        },
     ],
 };
 
@@ -348,23 +359,6 @@ fn step_selection(current: usize, step: SelectionStep, entry_count: usize) -> us
         SelectionStep::Up => current.saturating_sub(1).min(last),
         SelectionStep::Down => (current + 1).min(last),
     }
-}
-
-/// The cell under a world position, for a grid whose top-left corner is at `top_left` and whose
-/// rows run downward, or `None` outside the grid.
-fn cell_under_point(
-    point: Vec2,
-    top_left: Vec2,
-    cell_size: UVec2,
-    columns: u32,
-    rows: u32,
-) -> Option<UVec2> {
-    let offset = Vec2::new(point.x - top_left.x, top_left.y - point.y) / cell_size.as_vec2();
-    if offset.x < 0.0 || offset.y < 0.0 {
-        return None;
-    }
-    let cell = offset.floor().as_uvec2();
-    (cell.x < columns && cell.y < rows).then_some(cell)
 }
 
 /// The entry shown on grid row `row`, if one is.
@@ -433,6 +427,7 @@ pub struct MenuSelections {
     boxes_and_borders: usize,
     drawing: usize,
     junction_gallery: usize,
+    input: usize,
 }
 
 impl MenuSelections {
@@ -445,6 +440,7 @@ impl MenuSelections {
             DemoMenu::BoxesAndBorders => self.boxes_and_borders,
             DemoMenu::Drawing => self.drawing,
             DemoMenu::JunctionGallery => self.junction_gallery,
+            DemoMenu::Input => self.input,
         };
         let entry_count = DEMO_TREE.menu(menu).map_or(0, |node| node.entries.len());
         stored.min(entry_count.saturating_sub(1))
@@ -457,6 +453,7 @@ impl MenuSelections {
             DemoMenu::BoxesAndBorders => &mut self.boxes_and_borders,
             DemoMenu::Drawing => &mut self.drawing,
             DemoMenu::JunctionGallery => &mut self.junction_gallery,
+            DemoMenu::Input => &mut self.input,
         };
         *slot = index;
     }
@@ -672,9 +669,8 @@ fn select_next_entry(
 /// Finds the menu entry under a cursor position.
 #[derive(SystemParam)]
 struct EntryPointer<'w, 's> {
-    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera2d>>,
-    grids: Query<'w, 's, (&'static GlobalTransform, &'static TerminalGrid), With<MenuGrid>>,
-    fonts: Res<'w, GlyphFonts>,
+    pointer: GridPointer<'w, 's>,
+    menu_grids: Query<'w, 's, Entity, With<MenuGrid>>,
 }
 
 impl EntryPointer<'_, '_> {
@@ -682,23 +678,10 @@ impl EntryPointer<'_, '_> {
     /// over the frame, the title, or outside the grid. Also `None` in the first frames, before
     /// the camera, the menu grid, or its font is ready, so an early mouse event is ignored.
     fn entry_at(&self, menu: DemoMenu, viewport_position: Vec2) -> Result<Option<usize>> {
-        let (Ok((camera, camera_transform)), Ok((grid_transform, grid)), Some(font)) = (
-            self.cameras.single(),
-            self.grids.single(),
-            self.fonts.get(&MENU_FONT),
-        ) else {
+        let Ok(menu_grid) = self.menu_grids.single() else {
             return Ok(None);
         };
-        let Ok(world) = camera.viewport_to_world_2d(camera_transform, viewport_position) else {
-            return Ok(None);
-        };
-        let cell = cell_under_point(
-            world,
-            grid_transform.translation().truncate(),
-            font.cell_size(),
-            grid.width(),
-            grid.height(),
-        );
+        let cell = self.pointer.cell_at(menu_grid, viewport_position);
         let entry_count = current_node(menu)?.entries.len();
         Ok(cell.and_then(|cell| entry_on_row(cell.y, entry_count)))
     }
@@ -901,26 +884,6 @@ mod tests {
         assert!(selected_scene.starts_with("> Test card"));
         assert!(submenu_row.starts_with("  Fonts"));
         assert!(submenu_row.ends_with(SUBMENU_SUFFIX));
-    }
-
-    #[test]
-    fn cursor_maps_to_cells_below_and_right_of_the_corner() {
-        let top_left = Vec2::new(-264.0, 340.0);
-        let cell_size = UVec2::new(8, 16);
-        let cell = cell_under_point(Vec2::new(-255.0, 323.0), top_left, cell_size, 66, 10);
-        assert_eq!(cell, Some(UVec2::new(1, 1)));
-        assert_eq!(
-            cell_under_point(Vec2::new(-265.0, 330.0), top_left, cell_size, 66, 10),
-            None
-        );
-        assert_eq!(
-            cell_under_point(Vec2::new(-250.0, 341.0), top_left, cell_size, 66, 10),
-            None
-        );
-        assert_eq!(
-            cell_under_point(Vec2::new(-250.0, 100.0), top_left, cell_size, 66, 10),
-            None
-        );
     }
 
     #[test]

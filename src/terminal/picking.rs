@@ -1,0 +1,1027 @@
+//! Finding the layer cell under a screen point, and the picking backend that lets grid layers take
+//! part in Bevy's pointer events.
+//!
+//! A viewport point is a position in logical window pixels, not physical ones, the way
+//! `CursorMoved` and touch events give it: origin at the top-left, y down. [`GridPointer`] turns it
+//! into a world point with the single `Camera2d`, then into a point on a layer (pixels from the
+//! layer's top-left corner, y down) and a cell. [`layer_point_from_world`] and
+//! [`cell_at_layer_point`] are the same math as plain functions.
+//!
+//! # Hit rule
+//!
+//! A layer is hit at a point only where its cell draws something: the glyph is not a space, or the
+//! background is not fully transparent. A layer that is not visible, or whose [`Pickable`] has both
+//! `should_block_lower` and `is_hoverable` false (`Pickable::IGNORE`), is skipped as if it were not
+//! there. A visible layer that draws at the point and has `should_block_lower` true blocks the
+//! layers below it, even when `is_hoverable` is false; it is then not hit itself, which matches
+//! Bevy's sprite backend. A layer without `Pickable` blocks and is hoverable. Render layers are not
+//! considered.
+//!
+//! # Picking backend
+//!
+//! `TerminalPlugin` adds a backend to `PickingSystems::Backend` that sends `PointerHits` for every
+//! layer the pointer is over, for every active `Camera2d`: the `TerminalGrid` entity of each layer,
+//! never its drawing child. The hit's depth is measured from the camera's near plane the way Bevy's
+//! sprite backend does, so a layer higher in its stack is nearer. Equal depths are ordered by layer
+//! index within one stack, higher is nearer. Equal-depth grids that are in different stacks or
+//! outside any stack have no defined order; they are ordered by entity, which is stable within a
+//! run only. Give a layer `Pickable { should_block_lower: false, is_hoverable: true }` to let the
+//! layers below it be hovered too. Observe `PointerClick` and friends on a layer, then get the cell
+//! with [`GridPointer::cell_at_hit`].
+//!
+//! The drawing child is a `Mesh2d` with `Pickable::IGNORE`, so Bevy's own mesh picking skips it
+//! even when a game adds `MeshPickingPlugin`.
+
+use std::cmp::{Ordering, Reverse};
+
+use bevy::{
+    camera::RenderTarget,
+    ecs::{message::Messages, query::QueryData, system::SystemParam},
+    picking::{
+        PickingSystems,
+        backend::{HitData, PointerHits},
+        pointer::{PointerId, PointerLocation},
+    },
+    prelude::*,
+    window::PrimaryWindow,
+};
+use bevy_save_state::SaveStateAppExt;
+
+use super::{Cell, GlyphFonts, GridFont, GridStack, TerminalGrid};
+
+/// The position of `world_point` on a layer, in pixels from the layer's top-left corner, with y
+/// growing downward.
+///
+/// The layer's `GlobalTransform` is the corner, and its scale and rotation are honored: a layer
+/// scaled by 2 reports half the pixels. A transform that cannot be inverted gives NaN, which
+/// [`cell_at_layer_point`] treats as outside.
+pub fn layer_point_from_world(grid_transform: &GlobalTransform, world_point: Vec2) -> Vec2 {
+    let world = world_point.extend(grid_transform.translation().z);
+    let local = grid_transform.affine().inverse().transform_point3(world);
+    Vec2::new(local.x, -local.y)
+}
+
+/// The cell that holds `point_on_layer` in a layer of `width` by `height` cells of `cell_size`
+/// pixels, or `None` outside the layer, for a negative or NaN point, or for an empty cell size.
+///
+/// `point_on_layer` is in pixels with its origin at the layer's top-left corner and y down, as
+/// [`layer_point_from_world`] gives it.
+pub fn cell_at_layer_point(
+    point_on_layer: Vec2,
+    cell_size: UVec2,
+    width: u32,
+    height: u32,
+) -> Option<UVec2> {
+    if point_on_layer.is_nan() || cell_size.x == 0 || cell_size.y == 0 {
+        return None;
+    }
+    let cells = point_on_layer / cell_size.as_vec2();
+    if cells.x < 0.0 || cells.y < 0.0 {
+        return None;
+    }
+    let cell = cells.floor().as_uvec2();
+    (cell.x < width && cell.y < height).then_some(cell)
+}
+
+/// Whether `cell` draws anything: a glyph other than a space, or a background that is not fully
+/// transparent.
+fn cell_draws_something(cell: &Cell) -> bool {
+    cell.glyph != ' ' || cell.background.alpha() > 0.0
+}
+
+/// The cell of `grid` under `world_point` when that cell draws something.
+fn drawn_cell_at(
+    grid: &TerminalGrid,
+    grid_transform: &GlobalTransform,
+    cell_size: UVec2,
+    world_point: Vec2,
+) -> Option<UVec2> {
+    let cell = cell_at_layer_point(
+        layer_point_from_world(grid_transform, world_point),
+        cell_size,
+        grid.width(),
+        grid.height(),
+    )?;
+    grid.get(cell.x, cell.y)
+        .is_some_and(cell_draws_something)
+        .then_some(cell)
+}
+
+/// What a layer does at a point where it draws something and is not ignored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayerContact {
+    cell: UVec2,
+    /// Whether the layer is hit. A layer that only blocks is not.
+    is_hoverable: bool,
+    blocks_lower: bool,
+}
+
+/// What the hit rule reads from one layer.
+#[derive(QueryData)]
+struct HitLayer {
+    entity: Entity,
+    parent: Option<&'static ChildOf>,
+    transform: &'static GlobalTransform,
+    grid: &'static TerminalGrid,
+    font: &'static GridFont,
+    visibility: &'static InheritedVisibility,
+    pickable: Option<&'static Pickable>,
+}
+
+impl HitLayerItem<'_, '_> {
+    /// How the layer takes part at `world_point`, or `None` when it is hidden, ignored, draws
+    /// nothing there, or its font is not loaded.
+    fn contact_at(&self, fonts: &GlyphFonts, world_point: Vec2) -> Option<LayerContact> {
+        if !self.visibility.get() {
+            return None;
+        }
+        let pickable = self.pickable.copied().unwrap_or_default();
+        if !pickable.is_hoverable && !pickable.should_block_lower {
+            return None;
+        }
+        let cell_size = fonts.get(self.font)?.cell_size();
+        let cell = drawn_cell_at(self.grid, self.transform, cell_size, world_point)?;
+        Some(LayerContact {
+            cell,
+            is_hoverable: pickable.is_hoverable,
+            blocks_lower: pickable.should_block_lower,
+        })
+    }
+}
+
+/// What placing a point on a layer reads from it, whether or not the layer is pickable.
+type LayerGeometry = (
+    &'static GlobalTransform,
+    &'static TerminalGrid,
+    &'static GridFont,
+);
+
+/// The grid layers of stacks.
+#[derive(SystemParam)]
+struct StackLayers<'w, 's> {
+    stacks: Query<'w, 's, &'static Children, With<GridStack>>,
+    terminal_grids: Query<'w, 's, (), With<TerminalGrid>>,
+}
+
+impl StackLayers<'_, '_> {
+    /// The grid layers of `stack`, bottom first. Children without a grid are skipped.
+    fn layers(&self, stack: Entity) -> Option<impl Iterator<Item = Entity>> {
+        let children = self.stacks.get(stack).ok()?;
+        Some(
+            children
+                .iter()
+                .filter(move |&child| self.terminal_grids.contains(child)),
+        )
+    }
+
+    /// The stack that holds `layer` and its index there, or `None` for a grid outside any stack.
+    fn position_of(&self, layer: Entity, parent: Option<&ChildOf>) -> Option<(Entity, usize)> {
+        let stack = parent?.parent();
+        let index = self
+            .layers(stack)?
+            .position(|candidate| candidate == layer)?;
+        Some((stack, index))
+    }
+}
+
+/// The layer a point hit and the cell on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LayerHit {
+    /// The layer's `TerminalGrid` entity.
+    pub layer: Entity,
+    /// The layer's position among the stack's grid layers, 0 for the bottom.
+    pub layer_index: usize,
+    /// The cell under the point, in the layer's own cells.
+    pub cell: UVec2,
+}
+
+/// Turns viewport points into points and cells on grid layers. A viewport point is in logical
+/// window pixels with its origin at the top-left and y down.
+///
+/// It needs exactly one `Camera2d`: every method returns `None` or `false` with zero or several
+/// (the picking backend, in contrast, serves every active `Camera2d` with its own order, viewport,
+/// and render target). It also returns `None` or `false` when the camera cannot convert the point
+/// yet, when the layer or its font is missing, or when the point is outside the layer. The grid's
+/// width and height are read on every call, so resized grids are always current.
+#[derive(SystemParam)]
+pub struct GridPointer<'w, 's> {
+    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera2d>>,
+    geometry: Query<'w, 's, LayerGeometry>,
+    layers: Query<'w, 's, HitLayer>,
+    stack_layers: StackLayers<'w, 's>,
+    fonts: Res<'w, GlyphFonts>,
+}
+
+impl GridPointer<'_, '_> {
+    /// The world position under `viewport_point`.
+    pub fn world_point(&self, viewport_point: Vec2) -> Option<Vec2> {
+        let (camera, camera_transform) = self.cameras.single().ok()?;
+        camera
+            .viewport_to_world_2d(camera_transform, viewport_point)
+            .ok()
+    }
+
+    /// The position under `viewport_point` on the layer `grid`, in pixels from the layer's
+    /// top-left corner with y down. It may lie outside the layer.
+    pub fn layer_point(&self, grid: Entity, viewport_point: Vec2) -> Option<Vec2> {
+        let (transform, ..) = self.geometry.get(grid).ok()?;
+        Some(layer_point_from_world(
+            transform,
+            self.world_point(viewport_point)?,
+        ))
+    }
+
+    /// The cell of `grid` under `viewport_point`, whether or not that cell draws anything.
+    pub fn cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<UVec2> {
+        self.cell_at_world_point(grid, self.world_point(viewport_point)?)
+    }
+
+    /// Whether `grid` itself is hit at `viewport_point`: the layer is visible, its `Pickable` is
+    /// hoverable, and the cell under the point draws something. Other layers above it are not
+    /// considered; use [`Self::topmost_layer_at`] for that.
+    pub fn is_pickable_at(&self, grid: Entity, viewport_point: Vec2) -> bool {
+        self.world_point(viewport_point)
+            .and_then(|world_point| self.pickable_cell_at(grid, world_point))
+            .is_some()
+    }
+
+    /// The highest layer of `stack` that is hit at `viewport_point`. A visible layer above it that
+    /// draws there and blocks lower layers without being hoverable hides it, so the result is then
+    /// `None`.
+    pub fn topmost_layer_at(&self, stack: Entity, viewport_point: Vec2) -> Option<LayerHit> {
+        self.topmost_layer_at_world_point(stack, self.world_point(viewport_point)?)
+    }
+
+    /// The cell of the layer `grid` that a pointer hit reported.
+    ///
+    /// It uses only `hit.position`, the world point, so it works with a hit from any camera, and
+    /// it reads the layer's current transform and size, not the ones at the time of the hit. Call
+    /// it in an observer of `PointerClick`, `PointerMove`, or any other pointer event on a layer,
+    /// with `event.entity` and `event.hit`.
+    pub fn cell_at_hit(&self, grid: Entity, hit: &HitData) -> Option<UVec2> {
+        self.cell_at_world_point(grid, hit.position?.truncate())
+    }
+
+    fn cell_at_world_point(&self, grid: Entity, world_point: Vec2) -> Option<UVec2> {
+        let (transform, terminal_grid, font) = self.geometry.get(grid).ok()?;
+        let cell_size = self.fonts.get(font)?.cell_size();
+        cell_at_layer_point(
+            layer_point_from_world(transform, world_point),
+            cell_size,
+            terminal_grid.width(),
+            terminal_grid.height(),
+        )
+    }
+
+    fn contact_at(&self, grid: Entity, world_point: Vec2) -> Option<LayerContact> {
+        self.layers
+            .get(grid)
+            .ok()?
+            .contact_at(&self.fonts, world_point)
+    }
+
+    fn pickable_cell_at(&self, grid: Entity, world_point: Vec2) -> Option<UVec2> {
+        self.contact_at(grid, world_point)
+            .filter(|contact| contact.is_hoverable)
+            .map(|contact| contact.cell)
+    }
+
+    fn topmost_layer_at_world_point(&self, stack: Entity, world_point: Vec2) -> Option<LayerHit> {
+        self.stack_layers
+            .layers(stack)?
+            .enumerate()
+            .fold(None, |topmost, (layer_index, layer)| {
+                match self.contact_at(layer, world_point) {
+                    None => topmost,
+                    Some(contact) if contact.is_hoverable => Some(LayerHit {
+                        layer,
+                        layer_index,
+                        cell: contact.cell,
+                    }),
+                    // Draws there and blocks without being hit: nothing below shows through.
+                    Some(_) => None,
+                }
+            })
+    }
+}
+
+/// The hit of a layer under a point seen by `camera_transform`. The depth counts from the camera's
+/// near plane like Bevy's sprite backend, so a layer with a higher z is nearer.
+fn hit_data(
+    camera: Entity,
+    camera_transform: &GlobalTransform,
+    near: f32,
+    layer_transform: &GlobalTransform,
+    world_point: Vec2,
+) -> HitData {
+    let position = world_point.extend(layer_transform.translation().z);
+    let in_camera = camera_transform
+        .affine()
+        .inverse()
+        .transform_point3(position);
+    HitData::new(
+        camera,
+        -near - in_camera.z,
+        Some(position),
+        Some(*layer_transform.back()),
+    )
+}
+
+/// The camera a pointer is seen through.
+struct PickingView<'a> {
+    entity: Entity,
+    transform: &'a GlobalTransform,
+    near: f32,
+}
+
+/// A layer under the pointer, before ordering.
+struct Candidate {
+    entity: Entity,
+    hit: HitData,
+    contact: LayerContact,
+    /// The stack and the reversed layer index, so a higher layer sorts first within a stack.
+    stack_key: Option<(Entity, Reverse<usize>)>,
+}
+
+/// Nearest first. Equal depths fall back to the layer index within a stack, then to the entity, so
+/// the order is total and stable within a run.
+fn nearer_first(first: &Candidate, second: &Candidate) -> Ordering {
+    first
+        .hit
+        .depth
+        .total_cmp(&second.hit.depth)
+        .then_with(|| first.stack_key.cmp(&second.stack_key))
+        .then_with(|| first.entity.cmp(&second.entity))
+}
+
+/// The layers hit at `world_point`, nearest first, stopping after the first layer that blocks the
+/// ones below it. A layer that only blocks is not in the list.
+fn picks_at(
+    view: &PickingView,
+    world_point: Vec2,
+    layers: &Query<HitLayer>,
+    stack_layers: &StackLayers,
+    fonts: &GlyphFonts,
+) -> Vec<(Entity, HitData)> {
+    let mut candidates: Vec<Candidate> = layers
+        .iter()
+        .filter_map(|layer| {
+            let contact = layer.contact_at(fonts, world_point)?;
+            let hit = hit_data(
+                view.entity,
+                view.transform,
+                view.near,
+                layer.transform,
+                world_point,
+            );
+            let stack_key = stack_layers
+                .position_of(layer.entity, layer.parent)
+                .map(|(stack, index)| (stack, Reverse(index)));
+            Some(Candidate {
+                entity: layer.entity,
+                hit,
+                contact,
+                stack_key,
+            })
+        })
+        .collect();
+    candidates.sort_by(nearer_first);
+    let mut picks = Vec::new();
+    for candidate in candidates {
+        if candidate.contact.is_hoverable {
+            picks.push((candidate.entity, candidate.hit));
+        }
+        if candidate.contact.blocks_lower {
+            break;
+        }
+    }
+    picks
+}
+
+/// What the backend reads from each 2D camera.
+type PickingCameraData = (
+    Entity,
+    &'static Camera,
+    &'static RenderTarget,
+    &'static GlobalTransform,
+    &'static Projection,
+);
+
+/// Sends the layers under every pointer to `bevy_picking`.
+fn pick_grid_layers(
+    pointers: Query<(&PointerId, &PointerLocation)>,
+    cameras: Query<PickingCameraData, With<Camera2d>>,
+    primary_window: Query<Entity, With<PrimaryWindow>>,
+    layers: Query<HitLayer>,
+    stack_layers: StackLayers,
+    fonts: Res<GlyphFonts>,
+    mut pointer_hits: MessageWriter<PointerHits>,
+) {
+    for (pointer_id, pointer_location) in &pointers {
+        // A pointer without a location is not on any window, which is normal for an idle one.
+        let Some(location) = pointer_location.location() else {
+            continue;
+        };
+        for (entity, camera, render_target, transform, projection) in &cameras {
+            let Projection::Orthographic(orthographic) = projection else {
+                continue;
+            };
+            if !camera.is_active
+                || !location.is_in_viewport(camera, render_target, &primary_window)
+            {
+                continue;
+            }
+            // The camera has no size or matrix until its first update.
+            let Ok(world_point) = camera.viewport_to_world_2d(transform, location.position) else {
+                continue;
+            };
+            let view = PickingView {
+                entity,
+                transform,
+                near: orthographic.near,
+            };
+            let picks = picks_at(&view, world_point, &layers, &stack_layers, &fonts);
+            if !picks.is_empty() {
+                pointer_hits.write(PointerHits::new(*pointer_id, picks, camera.order as f32));
+            }
+        }
+    }
+}
+
+/// Adds the picking backend, and saves `Pickable` so an ignored layer stays ignored in a
+/// savestate. The backend only runs when the picking plugins are in the app.
+pub(super) fn add_picking_systems(app: &mut App) {
+    app.register_saved_component::<Pickable>().add_systems(
+        PreUpdate,
+        pick_grid_layers
+            .in_set(PickingSystems::Backend)
+            .run_if(resource_exists::<Messages<PointerHits>>),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_2;
+
+    use bevy::{
+        camera::{OrthographicProjection, RenderTargetInfo},
+        ecs::system::RunSystemOnce,
+    };
+
+    use super::*;
+    use crate::terminal::{
+        FontAtlases, GridCanvas,
+        font::{GlyphAtlasSettings, load_glyph_fonts},
+        glyph_generator::GeneratedFontRegistrations,
+        glyph_sheet::GlyphSheetRegistrations,
+    };
+
+    const CELL_SIZE: UVec2 = UVec2::new(8, 16);
+    const BLOCKS_WITHOUT_HIT: Pickable = Pickable {
+        should_block_lower: true,
+        is_hoverable: false,
+    };
+    const HIT_WITHOUT_BLOCKING: Pickable = Pickable {
+        should_block_lower: false,
+        is_hoverable: true,
+    };
+
+    fn assert_close(actual: Vec2, expected: Vec2) {
+        assert!(
+            actual.abs_diff_eq(expected, 1e-3),
+            "{actual} is not {expected}"
+        );
+    }
+
+    fn plain_cell(glyph: char, background: Color) -> Cell {
+        Cell::new(glyph, Color::WHITE, background)
+    }
+
+    fn empty_canvas() -> GridCanvas {
+        GridCanvas::new(4, 3, plain_cell(' ', Color::NONE))
+    }
+
+    fn filled_canvas() -> GridCanvas {
+        GridCanvas::new(4, 3, plain_cell(' ', Color::BLACK))
+    }
+
+    /// The world point at the middle of cell `x`, `y` of a layer whose corner is the origin.
+    fn cell_center(x: u32, y: u32) -> Vec2 {
+        Vec2::new((x as f32 + 0.5) * 8.0, -(y as f32 + 0.5) * 16.0)
+    }
+
+    fn world_with_fonts() -> World {
+        let mut world = World::new();
+        world.init_resource::<GlyphFonts>();
+        world.init_resource::<FontAtlases>();
+        world.init_resource::<GlyphAtlasSettings>();
+        world.init_resource::<GlyphSheetRegistrations>();
+        world.init_resource::<GeneratedFontRegistrations>();
+        world.init_resource::<Assets<Image>>();
+        world.run_system_once(load_glyph_fonts).unwrap();
+        world
+    }
+
+    fn spawn_layer(
+        world: &mut World,
+        stack: Entity,
+        canvas: GridCanvas,
+        visibility: InheritedVisibility,
+        pickable: Option<Pickable>,
+    ) -> Entity {
+        let mut layer = world.spawn((
+            TerminalGrid::from(canvas),
+            GridFont::SAIKSISTT_8X16,
+            GlobalTransform::default(),
+            visibility,
+            ChildOf(stack),
+        ));
+        if let Some(pickable) = pickable {
+            layer.insert(pickable);
+        }
+        layer.id()
+    }
+
+    /// A 1280 by 720 window camera at the origin, so viewport point (640, 360) is world (0, 0).
+    fn spawn_sized_camera(world: &mut World) {
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1280, 720),
+            scale_factor: 1.0,
+        });
+        let mut projection = Projection::Orthographic(OrthographicProjection::default_2d());
+        projection.update(1280.0, 720.0);
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        world.spawn((Camera2d, camera, projection, GlobalTransform::default()));
+    }
+
+    /// The layers `picks_at` reports at `point` for a camera at the origin, nearest first.
+    fn picked_layers(world: &mut World, point: Vec2) -> Vec<Entity> {
+        world
+            .run_system_once(
+                move |layers: Query<HitLayer>, stack_layers: StackLayers, fonts: Res<GlyphFonts>| {
+                    let camera_transform = GlobalTransform::default();
+                    let view = PickingView {
+                        entity: Entity::PLACEHOLDER,
+                        transform: &camera_transform,
+                        near: -1000.0,
+                    };
+                    picks_at(&view, point, &layers, &stack_layers, &fonts)
+                        .into_iter()
+                        .map(|(entity, _)| entity)
+                        .collect::<Vec<_>>()
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn points_map_to_cells_below_and_right_of_the_corner() {
+        let transform = GlobalTransform::from_translation(Vec3::new(-264.0, 340.0, 0.0));
+        let cell_at = |world_point| {
+            cell_at_layer_point(
+                layer_point_from_world(&transform, world_point),
+                CELL_SIZE,
+                66,
+                10,
+            )
+        };
+        assert_eq!(cell_at(Vec2::new(-255.0, 323.0)), Some(UVec2::new(1, 1)));
+        assert_eq!(cell_at(Vec2::new(-265.0, 330.0)), None);
+        assert_eq!(cell_at(Vec2::new(-250.0, 341.0)), None);
+        assert_eq!(cell_at(Vec2::new(-250.0, 100.0)), None);
+    }
+
+    #[test]
+    fn a_scaled_layer_reports_unscaled_pixels() {
+        let transform = GlobalTransform::from(
+            Transform::from_xyz(100.0, 50.0, 0.0).with_scale(Vec3::splat(2.0)),
+        );
+        let point = layer_point_from_world(&transform, Vec2::new(120.0, 14.0));
+        assert_close(point, Vec2::new(10.0, 18.0));
+        assert_eq!(
+            cell_at_layer_point(point, CELL_SIZE, 4, 3),
+            Some(UVec2::new(1, 1))
+        );
+    }
+
+    #[test]
+    fn a_rotated_layer_follows_its_own_axes() {
+        let transform = GlobalTransform::from(
+            Transform::from_xyz(10.0, 10.0, 0.0).with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
+        );
+        // A quarter turn counterclockwise: the layer's rows now run along world +x.
+        let point = layer_point_from_world(&transform, Vec2::new(18.0, 38.0));
+        assert_close(point, Vec2::new(28.0, 8.0));
+        assert_eq!(
+            cell_at_layer_point(point, CELL_SIZE, 10, 5),
+            Some(UVec2::new(3, 0))
+        );
+        let above_the_layer = layer_point_from_world(&transform, Vec2::new(2.0, 38.0));
+        assert_eq!(cell_at_layer_point(above_the_layer, CELL_SIZE, 10, 5), None);
+    }
+
+    #[test]
+    fn cells_stop_exactly_at_the_layer_edges() {
+        let cell_at = |point_on_layer| cell_at_layer_point(point_on_layer, CELL_SIZE, 10, 5);
+        assert_eq!(cell_at(Vec2::ZERO), Some(UVec2::ZERO));
+        assert_eq!(cell_at(Vec2::new(79.9, 79.9)), Some(UVec2::new(9, 4)));
+        assert_eq!(cell_at(Vec2::new(80.0, 0.0)), None);
+        assert_eq!(cell_at(Vec2::new(0.0, 80.0)), None);
+        assert_eq!(cell_at(Vec2::new(-0.001, 0.0)), None);
+        assert_eq!(cell_at(Vec2::new(0.0, -0.001)), None);
+    }
+
+    #[test]
+    fn unusable_points_and_sizes_are_outside() {
+        let point = Vec2::new(4.0, 4.0);
+        assert_eq!(cell_at_layer_point(Vec2::NAN, CELL_SIZE, 10, 5), None);
+        assert_eq!(
+            cell_at_layer_point(Vec2::new(f32::INFINITY, 0.0), CELL_SIZE, 10, 5),
+            None
+        );
+        assert_eq!(
+            cell_at_layer_point(Vec2::new(f32::NEG_INFINITY, 0.0), CELL_SIZE, 10, 5),
+            None
+        );
+        assert_eq!(cell_at_layer_point(point, UVec2::new(0, 16), 10, 5), None);
+        assert_eq!(cell_at_layer_point(point, CELL_SIZE, 0, 5), None);
+    }
+
+    #[test]
+    fn a_cell_draws_with_a_glyph_or_a_visible_background() {
+        assert!(!cell_draws_something(&plain_cell(' ', Color::NONE)));
+        assert!(cell_draws_something(&plain_cell('x', Color::NONE)));
+        assert!(cell_draws_something(&plain_cell(' ', Color::BLACK)));
+        assert!(cell_draws_something(&plain_cell(
+            ' ',
+            Color::srgba(1.0, 0.0, 0.0, 0.5)
+        )));
+    }
+
+    #[test]
+    fn a_drawn_cell_needs_a_cell_that_draws() {
+        let mut canvas = empty_canvas();
+        canvas.set(1, 1, plain_cell('x', Color::NONE));
+        canvas.set(2, 1, plain_cell(' ', Color::BLACK));
+        let grid = TerminalGrid::from(canvas);
+        let origin = GlobalTransform::default();
+        let drawn_at = |x, y| drawn_cell_at(&grid, &origin, CELL_SIZE, cell_center(x, y));
+        assert_eq!(drawn_at(1, 1), Some(UVec2::new(1, 1)));
+        assert_eq!(drawn_at(2, 1), Some(UVec2::new(2, 1)));
+        assert_eq!(drawn_at(0, 0), None);
+        assert_eq!(drawn_at(1, 2), None);
+        assert_eq!(drawn_at(4, 1), None);
+    }
+
+    #[test]
+    fn the_topmost_drawn_layer_wins_and_lower_layers_show_through() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let bottom = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let mut top_canvas = empty_canvas();
+        top_canvas.set(1, 1, plain_cell('x', Color::NONE));
+        let top = spawn_layer(
+            &mut world,
+            stack,
+            top_canvas,
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let (covered, open, outside) = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.topmost_layer_at_world_point(stack, cell_center(1, 1)),
+                    pointer.topmost_layer_at_world_point(stack, cell_center(2, 2)),
+                    pointer.topmost_layer_at_world_point(stack, Vec2::new(-5.0, 5.0)),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            covered,
+            Some(LayerHit {
+                layer: top,
+                layer_index: 1,
+                cell: UVec2::new(1, 1)
+            })
+        );
+        assert_eq!(
+            open,
+            Some(LayerHit {
+                layer: bottom,
+                layer_index: 0,
+                cell: UVec2::new(2, 2)
+            })
+        );
+        assert_eq!(outside, None);
+    }
+
+    #[test]
+    fn hidden_and_ignored_layers_are_skipped_when_looking_for_the_topmost() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let bottom = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let hidden = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::HIDDEN,
+            None,
+        );
+        let ignored = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            Some(Pickable::IGNORE),
+        );
+        let (topmost, hidden_cell, ignored_cell, bottom_cell) = world
+            .run_system_once(move |pointer: GridPointer| {
+                let point = cell_center(1, 1);
+                (
+                    pointer.topmost_layer_at_world_point(stack, point),
+                    pointer.pickable_cell_at(hidden, point),
+                    pointer.pickable_cell_at(ignored, point),
+                    pointer.pickable_cell_at(bottom, point),
+                )
+            })
+            .unwrap();
+        assert_eq!(topmost.map(|hit| hit.layer), Some(bottom));
+        assert_eq!(hidden_cell, None);
+        assert_eq!(ignored_cell, None);
+        assert_eq!(bottom_cell, Some(UVec2::new(1, 1)));
+        assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [bottom]);
+    }
+
+    #[test]
+    fn a_layer_that_only_blocks_hides_the_ones_below_without_being_hit() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let bottom = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let mut blocker_canvas = empty_canvas();
+        blocker_canvas.set(1, 1, plain_cell('x', Color::NONE));
+        let blocker = spawn_layer(
+            &mut world,
+            stack,
+            blocker_canvas,
+            InheritedVisibility::VISIBLE,
+            Some(BLOCKS_WITHOUT_HIT),
+        );
+        let (under_blocker, beside_blocker, blocker_cell, bottom_cell) = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.topmost_layer_at_world_point(stack, cell_center(1, 1)),
+                    pointer.topmost_layer_at_world_point(stack, cell_center(2, 1)),
+                    pointer.pickable_cell_at(blocker, cell_center(1, 1)),
+                    pointer.pickable_cell_at(bottom, cell_center(1, 1)),
+                )
+            })
+            .unwrap();
+        assert_eq!(under_blocker, None);
+        assert_eq!(beside_blocker.map(|hit| hit.layer), Some(bottom));
+        assert_eq!(blocker_cell, None);
+        assert_eq!(bottom_cell, Some(UVec2::new(1, 1)));
+        assert!(picked_layers(&mut world, cell_center(1, 1)).is_empty());
+        assert_eq!(picked_layers(&mut world, cell_center(2, 1)), [bottom]);
+    }
+
+    #[test]
+    fn a_layer_that_does_not_block_lets_the_ones_below_be_hit_too() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let bottom = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let top = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            Some(HIT_WITHOUT_BLOCKING),
+        );
+        let topmost = world
+            .run_system_once(move |pointer: GridPointer| {
+                pointer.topmost_layer_at_world_point(stack, cell_center(1, 1))
+            })
+            .unwrap();
+        assert_eq!(topmost.map(|hit| hit.layer), Some(top));
+        assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [top, bottom]);
+    }
+
+    #[test]
+    fn layers_at_equal_depth_are_ordered_by_their_index_in_the_stack() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layers: Vec<Entity> = (0..3)
+            .map(|_| {
+                spawn_layer(
+                    &mut world,
+                    stack,
+                    filled_canvas(),
+                    InheritedVisibility::VISIBLE,
+                    Some(HIT_WITHOUT_BLOCKING),
+                )
+            })
+            .collect();
+        // Every layer's GlobalTransform has z = 0 here, so only the index can order them.
+        assert_eq!(
+            picked_layers(&mut world, cell_center(1, 1)),
+            [layers[2], layers[1], layers[0]]
+        );
+    }
+
+    #[test]
+    fn layer_indexes_count_grid_layers_only() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        world.spawn(ChildOf(stack));
+        let first = spawn_layer(
+            &mut world,
+            stack,
+            empty_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        world.spawn(ChildOf(stack));
+        let second = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let hit = world
+            .run_system_once(move |pointer: GridPointer| {
+                pointer.topmost_layer_at_world_point(stack, cell_center(0, 0))
+            })
+            .unwrap();
+        assert_eq!(
+            hit,
+            Some(LayerHit {
+                layer: second,
+                layer_index: 1,
+                cell: UVec2::ZERO
+            })
+        );
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_resized_grid_is_read_again_on_every_call() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let cell_at = move |world: &mut World| {
+            world
+                .run_system_once(move |pointer: GridPointer| {
+                    pointer.cell_at_world_point(layer, cell_center(5, 0))
+                })
+                .unwrap()
+        };
+        assert_eq!(cell_at(&mut world), None);
+        world
+            .entity_mut(layer)
+            .insert(TerminalGrid::from(GridCanvas::new(8, 3, Cell::default())));
+        assert_eq!(cell_at(&mut world), Some(UVec2::new(5, 0)));
+    }
+
+    #[test]
+    fn viewport_points_need_exactly_one_camera() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let point_and_cell = move |world: &mut World| {
+            world
+                .run_system_once(move |pointer: GridPointer| {
+                    (
+                        pointer.world_point(Vec2::ZERO),
+                        pointer.layer_point(layer, Vec2::ZERO),
+                        pointer.cell_at(layer, Vec2::ZERO),
+                    )
+                })
+                .unwrap()
+        };
+        assert_eq!(point_and_cell(&mut world), (None, None, None));
+        spawn_sized_camera(&mut world);
+        spawn_sized_camera(&mut world);
+        assert_eq!(point_and_cell(&mut world), (None, None, None));
+    }
+
+    #[test]
+    fn one_camera_turns_viewport_points_into_world_points_layer_points_and_cells() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        spawn_sized_camera(&mut world);
+        // Viewport (652, 384) is 12 right of and 24 below the window center, which is world (12, -24).
+        let viewport_point = Vec2::new(652.0, 384.0);
+        let (world_point, layer_point, cell, pickable, topmost, corner) = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.world_point(viewport_point),
+                    pointer.layer_point(layer, viewport_point),
+                    pointer.cell_at(layer, viewport_point),
+                    pointer.is_pickable_at(layer, viewport_point),
+                    pointer.topmost_layer_at(stack, viewport_point),
+                    pointer.world_point(Vec2::ZERO),
+                )
+            })
+            .unwrap();
+        assert_close(world_point.unwrap(), Vec2::new(12.0, -24.0));
+        assert_close(layer_point.unwrap(), Vec2::new(12.0, 24.0));
+        assert_eq!(cell, Some(UVec2::new(1, 1)));
+        assert!(pickable);
+        assert_eq!(topmost.map(|hit| hit.layer), Some(layer));
+        assert_close(corner.unwrap(), Vec2::new(-640.0, 360.0));
+    }
+
+    #[test]
+    fn a_hit_reports_its_cell_from_the_world_position() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let at = |position| HitData::new(Entity::PLACEHOLDER, 0.0, position, None);
+        let (inside, outside, unknown) = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.cell_at_hit(layer, &at(Some(Vec3::new(12.0, -24.0, 3.0)))),
+                    pointer.cell_at_hit(layer, &at(Some(Vec3::new(-12.0, -24.0, 3.0)))),
+                    pointer.cell_at_hit(layer, &at(None)),
+                )
+            })
+            .unwrap();
+        assert_eq!(inside, Some(UVec2::new(1, 1)));
+        assert_eq!(outside, None);
+        assert_eq!(unknown, None);
+    }
+
+    #[test]
+    fn a_higher_layer_is_nearer_the_camera() {
+        let camera = GlobalTransform::default();
+        let point = Vec2::new(3.0, -4.0);
+        let lower = hit_data(
+            Entity::PLACEHOLDER,
+            &camera,
+            -1000.0,
+            &GlobalTransform::from_xyz(0.0, 0.0, 0.0),
+            point,
+        );
+        let higher = hit_data(
+            Entity::PLACEHOLDER,
+            &camera,
+            -1000.0,
+            &GlobalTransform::from_xyz(0.0, 0.0, 1.0 / 1024.0),
+            point,
+        );
+        assert!(higher.depth < lower.depth);
+        assert_eq!(lower.position, Some(Vec3::new(3.0, -4.0, 0.0)));
+        assert_eq!(lower.normal, Some(Vec3::Z));
+    }
+}

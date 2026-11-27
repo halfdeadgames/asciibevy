@@ -1,0 +1,60 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Input"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":31},"equals":"Demos > Input > Pointer picking"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":7},"equals":"Helper:"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":17,"length":11},"equals":"Event: none"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":18,"length":11},"equals":"Click: none"}
+{"command":"screenshot","path":"screenshots/pointer-picking/01-start.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Pointer picking bottom","row":5,"column":6}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":26},"equals":"Helper: bottom 6,5 layer 0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":17,"length":17},"equals":"Event: bottom 6,5"}
+{"command":"screenshot","path":"screenshots/pointer-picking/02-bottom-cell.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Pointer picking text","row":3,"column":7}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":24},"equals":"Helper: text 7,3 layer 1"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":17,"length":15},"equals":"Event: text 7,3"}
+{"command":"screenshot","path":"screenshots/pointer-picking/03-text-letter.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Pointer picking text","row":6,"column":35}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":27},"equals":"Helper: bottom 17,6 layer 0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":17,"length":18},"equals":"Event: bottom 17,6"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Pointer picking ignored","row":5,"column":26}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":12},"equals":"Helper: none"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":17,"length":18},"equals":"Event: bottom 17,6"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":19,"length":44},"equals":"Ignored: cell 26,5 at 424,88 px, pickable no"}
+{"command":"screenshot","path":"screenshots/pointer-picking/04-ignored-layer-only.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Pointer picking ignored","row":5,"column":29}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":27},"equals":"Helper: bottom 29,5 layer 0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":17,"length":18},"equals":"Event: bottom 29,5"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":19,"length":44},"equals":"Ignored: cell 29,5 at 472,88 px, pickable no"}
+{"command":"screenshot","path":"screenshots/pointer-picking/05-ignored-over-fill.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Pointer picking bottom","row":5,"column":6}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":18,"length":17},"equals":"Click: bottom 6,5"}
+{"command":"click","at":{"target":"grid_cell","grid":"Pointer picking text","row":3,"column":7}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":18,"length":15},"equals":"Click: text 7,3"}
+{"command":"screenshot","path":"screenshots/pointer-picking/06-clicked.png"}
+{"command":"touch","phase":"started","at":{"target":"grid_cell","grid":"Pointer picking bottom","row":4,"column":8},"id":0}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":26},"equals":"Helper: bottom 8,4 layer 0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":17,"length":17},"equals":"Event: bottom 8,4"}
+{"command":"screenshot","path":"screenshots/pointer-picking/07-touch.png"}
+{"command":"touch","phase":"ended","at":{"target":"grid_cell","grid":"Pointer picking bottom","row":4,"column":8},"id":0}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":18,"length":17},"equals":"Click: bottom 8,4"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":24},"equals":"Helper: text 7,3 layer 1"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Input"}
+{"command":"quit"}

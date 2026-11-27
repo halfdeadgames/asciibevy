@@ -15,6 +15,7 @@ mod lines_and_distances;
 mod mixed_borders;
 mod off_edge_and_ovals;
 mod resize_and_scroll;
+mod pointer_picking;
 mod shapes;
 mod test_card;
 
@@ -69,5 +70,6 @@ impl Plugin for ScenesPlugin {
         layer_stack::register(app);
         resize_and_scroll::register(app);
         color_gradients::register(app);
+        pointer_picking::register(app);
     }
 }

@@ -65,6 +65,14 @@
 //! with `nearest`, and [`DrawTarget::paint_gradient`] paints a gradient over cells. Cell colors
 //! still reach the GPU as 8-bit sRGB, and [`DrawTarget::dim_rectangle`] still fades in linear RGB
 //! on purpose.
+//!
+//! # Pointers
+//!
+//! [`GridPointer`] turns a point in logical window pixels, such as the cursor or a touch, into the
+//! cell under it on one layer, or the topmost layer of a stack that draws something there. The
+//! plugin also reports layers to Bevy's picking, so `PointerOver`, `PointerMove`, and
+//! `PointerClick` observers work on a layer entity; see [`picking`] for the hit rule and for
+//! reading the cell from a hit. Mouse and touch pointers both arrive through picking.
 
 mod atlas;
 mod atlas_upload;
@@ -83,6 +91,9 @@ mod grid_material;
 mod growing_atlas;
 mod layers;
 mod line;
+// Public so `layer_point_from_world` and `cell_at_layer_point` stay reachable by path without
+// unused re-exports.
+pub mod picking;
 mod shape;
 // Public so `LAYER_DEPTH_STEP` stays reachable by path without an unused re-export.
 pub mod stack;
@@ -107,6 +118,7 @@ pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use line::{DistanceMeasure, LineSteps, line_cells};
+pub use picking::{GridPointer, LayerHit};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};
 pub use stack::{GridStack, GridStackCommands};
 
@@ -170,6 +182,7 @@ impl Plugin for TerminalPlugin {
                     .before(AssetEventSystems),
             );
         stack::add_stack_systems(app);
+        picking::add_picking_systems(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.
