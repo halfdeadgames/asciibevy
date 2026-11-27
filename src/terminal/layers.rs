@@ -154,9 +154,10 @@ pub(super) fn sync_changed_grids(
 ) -> Result {
     for (grid_entity, grid, mut dirty_cells, font, children) in &mut grids {
         let children = children.map(|children| &children[..]).unwrap_or_default();
-        // A missing font was reported once when the font was inserted; re-inserting it on every
-        // edit would only repeat that warning. The drawing of the previous font is removed so
-        // the grid shows blank instead of stale glyphs; a later valid font insert rebuilds it.
+        // The rebuild already cleared the drawing and warned when the missing font was set, and
+        // this removes any drawing that is left, so the grid never shows stale glyphs. Not
+        // re-inserting the font here avoids repeating the warning on every edit; a later
+        // insert of a loaded font rebuilds the drawing.
         let (Some(loaded), Some(font_atlas)) = (
             fonts.glyph_fonts.get(font),
             fonts.font_atlases.get_mut(font),
@@ -327,14 +328,6 @@ fn rewrite_dirty_cell_data(
 
 fn rebuild_grid_drawing(world: &mut World, grid_entity: Entity) -> Result {
     match plan_drawing_rebuild(world, grid_entity)? {
-        DrawingRebuild::KeepCurrentDrawing => {
-            // The kept drawing no longer matches the requested font, so a later sync must
-            // rewrite every cell rather than only the cells edited since.
-            let mut dirty_cells = world
-                .get_mut::<DirtyCells>(grid_entity)
-                .ok_or(MissingDrawingPart::DirtyCells)?;
-            dirty_cells.bypass_change_detection().mark_all_dirty();
-        }
         DrawingRebuild::ClearDrawing => despawn_drawing_children(world, grid_entity),
         DrawingRebuild::Replace(specification) => {
             despawn_drawing_children(world, grid_entity);
@@ -408,8 +401,6 @@ enum DrawingRebuild {
     Replace(Box<DrawingSpecification>),
     /// The grid cannot be drawn at all, so a stale drawing must not stay on screen.
     ClearDrawing,
-    /// Only the requested font is unavailable; the grid keeps showing its previous font.
-    KeepCurrentDrawing,
 }
 
 /// Decides what a rebuild does with the grid's drawing.
@@ -449,10 +440,10 @@ fn plan_with_atlases(
     let (Some(loaded), Some(font_atlas)) = (glyph_fonts.get(font), font_atlases.get_mut(font))
     else {
         warn!(
-            "font {} is not loaded; grid {grid_entity} keeps its previous drawing",
+            "font {} is not loaded; grid {grid_entity} is not drawn",
             font.name()
         );
-        return Ok(DrawingRebuild::KeepCurrentDrawing);
+        return Ok(DrawingRebuild::ClearDrawing);
     };
     let Some(specification) = drawing_specification(grid, loaded, font_atlas) else {
         warn!("grid {grid_entity} is not drawn: its pixel size overflows");
@@ -660,6 +651,21 @@ mod tests {
         assert!(sync_result.is_ok());
         assert!(world.get_entity(drawing).is_err());
         assert!(world.get_entity(grid).is_ok());
+    }
+
+    #[test]
+    fn rebuild_with_a_missing_font_clears_the_drawing() {
+        let mut world = World::new();
+        world.init_resource::<GlyphFonts>();
+        world.init_resource::<FontAtlases>();
+        let grid = world
+            .spawn((
+                TerminalGrid::new(2, 2, Cell::default()),
+                GridFont::named("not-registered"),
+            ))
+            .id();
+        let plan = plan_drawing_rebuild(&mut world, grid);
+        assert!(matches!(plan, Ok(DrawingRebuild::ClearDrawing)));
     }
 
     #[test]

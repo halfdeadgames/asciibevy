@@ -287,11 +287,6 @@ impl DirtyCells {
         self.0 = PendingCells::Indices(Vec::new());
     }
 
-    /// Makes the next sync rewrite every cell, because the drawn layers may be stale.
-    pub(super) fn mark_all_dirty(&mut self) {
-        self.0 = PendingCells::All;
-    }
-
     /// Notes that the cell at `index` changed. Past half of `cell_count`, a full redraw is
     /// cheaper than tracking.
     pub(super) fn record(&mut self, index: usize, cell_count: usize) {

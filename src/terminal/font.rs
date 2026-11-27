@@ -115,7 +115,8 @@ const EMBEDDED_FONTS: [EmbeddedFont; 4] = [
 
 /// Which bitmap font a grid is drawn with, by name. Replace the component to switch fonts.
 ///
-/// The name must belong to a built-in or registered font, or the grid keeps its previous look.
+/// The name must belong to a built-in or registered font. Until a loaded font is set, the grid
+/// draws nothing and a warning is logged. Fonts all load once at startup in `TerminalStartup`.
 #[derive(Component, Reflect, Clone, Debug, PartialEq, Eq, Hash)]
 #[reflect(Component)]
 pub struct GridFont(Cow<'static, str>);
