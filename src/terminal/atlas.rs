@@ -5,7 +5,8 @@
 //! keeps the layer count low: one 2048 by 2048 layer holds 32,768 glyphs of 8 by 16 pixels. A
 //! shader finds glyph N from its layer and pixel origin ([`AtlasLayout::position`]).
 //!
-//! The pixels are filled by the growing atlas. This module is pure CPU arithmetic.
+//! The growing atlas decides the spots; the font atlas fills the pixels. This module is pure CPU
+//! arithmetic.
 
 use std::fmt;
 
@@ -227,7 +228,8 @@ pub(crate) fn atlas_image(layout: &AtlasLayout, packed_pixels: Vec<u8>) -> Image
             dimension: Some(TextureViewDimension::D2Array),
             ..TextureViewDescriptor::default()
         }),
-        // The growing atlas keeps the CPU copy, so the main world does not hold a second one.
+        // The texture is rebuilt from the font's sheet copy, so the main world frees this buffer
+        // after the upload instead of holding a second copy of the atlas.
         asset_usage: RenderAssetUsages::RENDER_WORLD,
         ..Image::default()
     }

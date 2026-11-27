@@ -5,15 +5,17 @@
 //! Cell data holds atlas spots, not sheet slots; a spot never moves once handed out.
 //!
 //! New glyphs reach the GPU as small writes ([`GlyphUpload`]). When the atlas grows, the whole
-//! texture is rebuilt once per frame from the CPU copy, keeping the same image handle, and every
-//! material that uses it learns the new size.
+//! texture is rebuilt once per frame from the font's sheet copy and the list of sheet slots in each
+//! spot, keeping the same image handle, and every material that uses it learns the new size. No
+//! packed copy of the atlas stays in memory: each rebuilt buffer moves into the image, which the
+//! main world frees after the upload.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt};
 
 use bevy::prelude::*;
 
 use super::{
-    atlas::{AtlasLayout, atlas_image},
+    atlas::{AtlasLayout, AtlasPosition, atlas_image},
     atlas_upload::{GlyphUpload, TextureSize},
     font::{GridFont, LoadedFont},
     grid_material::{GridMaterial, GridMaterialSettings},
@@ -41,10 +43,15 @@ pub(crate) struct FontAtlas {
     slot_pixels: Vec<u8>,
     glyph_bytes: usize,
     spot_by_slot: HashMap<u32, u32>,
+    // The sheet slot held by each spot, in spot order.
+    slot_by_spot: Vec<u32>,
     fallback_spot: u32,
     image: Handle<Image>,
     pending_uploads: Vec<GlyphUpload>,
     grew: bool,
+    // Set when a rebuild ran out of memory. The GPU texture stays as it was, so the atlas takes
+    // no more glyphs and is not rebuilt again, which also keeps the error from repeating.
+    rebuild_failed: bool,
     // Without a render app nothing takes the writes, so recording them would only hold memory.
     records_uploads: bool,
     full_warning_logged: bool,
@@ -72,6 +79,104 @@ fn cut_glyph(slot_pixels: &[u8], glyph_bytes: usize, slot: u32) -> Result<&[u8],
     slot_pixels.get(start..end).ok_or_else(missing)
 }
 
+/// The memory for an atlas texture could not be allocated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextureAllocationError {
+    byte_count: u64,
+}
+
+impl fmt::Display for TextureAllocationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "not enough memory for an atlas texture of {} bytes",
+            self.byte_count
+        )
+    }
+}
+
+impl std::error::Error for TextureAllocationError {}
+
+/// Why a font's atlas texture could not be built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FontAtlasError {
+    /// A glyph could not be taken from the sheet or given a spot.
+    Glyph(AddGlyphError),
+    /// There is no memory for the texture.
+    Allocation(TextureAllocationError),
+}
+
+impl fmt::Display for FontAtlasError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Glyph(error) => error.fmt(formatter),
+            Self::Allocation(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for FontAtlasError {}
+
+impl From<AddGlyphError> for FontAtlasError {
+    fn from(error: AddGlyphError) -> Self {
+        Self::Glyph(error)
+    }
+}
+
+impl From<TextureAllocationError> for FontAtlasError {
+    fn from(error: TextureAllocationError) -> Self {
+        Self::Allocation(error)
+    }
+}
+
+fn glyph_byte_count(layout: &AtlasLayout) -> usize {
+    let cell_size = layout.cell_size();
+    cell_size.x as usize * cell_size.y as usize * BYTES_PER_PIXEL
+}
+
+/// A zeroed (transparent) buffer of exactly `byte_count` bytes, or an error instead of an abort
+/// when the memory is not there.
+fn allocate_zeroed(byte_count: u64) -> Result<Vec<u8>, TextureAllocationError> {
+    let error = TextureAllocationError { byte_count };
+    let length = usize::try_from(byte_count).map_err(|_| error)?;
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(length).map_err(|_| error)?;
+    buffer.resize(length, 0);
+    Ok(buffer)
+}
+
+/// Copies one glyph into the packed buffer, row by row. The position must come from `layout`
+/// and the glyph must be one full cell.
+fn place_glyph(buffer: &mut [u8], layout: &AtlasLayout, position: AtlasPosition, glyph: &[u8]) {
+    let cell_row_bytes = layout.cell_size().x as usize * BYTES_PER_PIXEL;
+    let layer_size = layout.layer_size();
+    let layer_row_bytes = layer_size.x as usize * BYTES_PER_PIXEL;
+    let layer_start = position.layer as usize * layer_row_bytes * layer_size.y as usize;
+    for (row, source_row) in glyph.chunks_exact(cell_row_bytes).enumerate() {
+        let pixel_y = position.pixel_origin.y as usize + row;
+        let start = layer_start
+            + pixel_y * layer_row_bytes
+            + position.pixel_origin.x as usize * BYTES_PER_PIXEL;
+        buffer[start..start + cell_row_bytes].copy_from_slice(source_row);
+    }
+}
+
+/// The packed atlas pixels (`layout.byte_size()` bytes): the sheet glyph of `slot_by_spot[spot]`
+/// at each spot, and transparent pixels elsewhere.
+fn build_atlas_pixels(
+    layout: &AtlasLayout,
+    slot_pixels: &[u8],
+    slot_by_spot: &[u32],
+) -> Result<Vec<u8>, FontAtlasError> {
+    let glyph_bytes = glyph_byte_count(layout);
+    let mut buffer = allocate_zeroed(layout.byte_size())?;
+    for (spot, slot) in (0_u32..).zip(slot_by_spot) {
+        let glyph = cut_glyph(slot_pixels, glyph_bytes, *slot)?;
+        place_glyph(&mut buffer, layout, layout.position(spot), glyph);
+    }
+    Ok(buffer)
+}
+
 impl FontAtlas {
     /// Starts the atlas of `font_name` with only the glyph in `fallback_slot`, as spot 0, and adds
     /// its texture to `images`.
@@ -86,12 +191,13 @@ impl FontAtlas {
         fallback_slot: u32,
         mut atlas: GrowingAtlas,
         images: &mut Assets<Image>,
-    ) -> Result<Self, AddGlyphError> {
-        let cell_size = atlas.layout().cell_size();
-        let glyph_bytes = cell_size.x as usize * cell_size.y as usize * BYTES_PER_PIXEL;
-        let fallback_glyph = cut_glyph(&slot_pixels, glyph_bytes, fallback_slot)?;
-        let fallback_spot = atlas.add_glyph(fallback_glyph)?.glyph_index;
-        let image = images.add(atlas_image(atlas.layout(), atlas.pixels().to_vec()));
+    ) -> Result<Self, FontAtlasError> {
+        let glyph_bytes = glyph_byte_count(atlas.layout());
+        cut_glyph(&slot_pixels, glyph_bytes, fallback_slot)?;
+        let fallback_spot = atlas.add_glyph()?.glyph_index;
+        let slot_by_spot = vec![fallback_slot];
+        let pixels = build_atlas_pixels(atlas.layout(), &slot_pixels, &slot_by_spot)?;
+        let image = images.add(atlas_image(atlas.layout(), pixels));
         let sent_layout = *atlas.layout();
         Ok(Self {
             font_name: font_name.to_owned(),
@@ -100,10 +206,12 @@ impl FontAtlas {
             slot_pixels,
             glyph_bytes,
             spot_by_slot: HashMap::from([(fallback_slot, fallback_spot)]),
+            slot_by_spot,
             fallback_spot,
             image,
             pending_uploads: Vec::new(),
             grew: false,
+            rebuild_failed: false,
             records_uploads: false,
             full_warning_logged: false,
             broken_glyph_warning_logged: false,
@@ -180,20 +288,23 @@ impl FontAtlas {
     }
 
     fn add_slot(&mut self, slot: u32) -> Result<u32, AddGlyphError> {
+        if self.rebuild_failed {
+            return Err(AddGlyphError::AtlasFull);
+        }
         let glyph_pixels = cut_glyph(&self.slot_pixels, self.glyph_bytes, slot)?;
-        let added = self.atlas.add_glyph(glyph_pixels)?;
+        let added = self.atlas.add_glyph()?;
         self.spot_by_slot.insert(slot, added.glyph_index);
-        if added.grew {
-            // The full rebuild holds every glyph added so far, so earlier writes are obsolete.
-            self.grew = true;
-            self.pending_uploads.clear();
-        } else if self.records_uploads && !self.grew {
+        self.slot_by_spot.push(slot);
+        self.grew |= added.grew;
+        if self.records_uploads && added.glyph_index < self.glyph_capacity() {
+            // Spots keep their position across growth, so the position is right for the sent
+            // texture. Writes stay queued until a rebuild succeeds, in case it fails.
             self.pending_uploads.push(GlyphUpload {
                 image: self.image.id(),
-                target: TextureSize::of_layout(self.atlas.layout()),
+                target: TextureSize::of_layout(&self.sent_layout),
                 layer: added.position.layer,
                 origin: added.position.pixel_origin,
-                size: self.atlas.layout().cell_size(),
+                size: self.sent_layout.cell_size(),
                 pixels: glyph_pixels.to_vec(),
             });
         }
@@ -213,21 +324,44 @@ impl FontAtlas {
         std::mem::take(&mut self.pending_uploads)
     }
 
-    /// The whole texture rebuilt from the CPU copy, if the atlas grew since the last call.
-    fn take_rebuild(&mut self) -> Option<AtlasRebuild> {
-        if !self.grew {
-            return None;
+    /// The whole texture rebuilt from the sheet copy, if the atlas grew since the last call.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, once, when there is no memory for the texture. The atlas then stops
+    /// growing and the old texture stays in use. Glyphs in spots past the old texture are
+    /// dropped and draw the fallback glyph from then on, but cells that already hold one of
+    /// those spots draw nothing, because the shader skips spots past the glyph capacity.
+    fn take_rebuild(&mut self) -> Result<Option<AtlasRebuild>, FontAtlasError> {
+        if !self.grew || self.rebuild_failed {
+            return Ok(None);
         }
+        let layout = *self.atlas.layout();
+        let pixels = build_atlas_pixels(&layout, &self.slot_pixels, &self.slot_by_spot)
+            .inspect_err(|_| self.abandon_rebuild())?;
+        // The full texture already holds every queued glyph.
+        self.pending_uploads.clear();
         self.grew = false;
         self.rebuild_count += 1;
-        let layout = *self.atlas.layout();
         self.sent_layout = layout;
-        Some(AtlasRebuild {
-            image: atlas_image(&layout, self.atlas.pixels().to_vec()),
+        Ok(Some(AtlasRebuild {
+            image: atlas_image(&layout, pixels),
             layout,
             glyph_capacity: capacity_of(&layout),
             rebuild_count: self.rebuild_count,
-        })
+        }))
+    }
+
+    /// Gives up on growing: keeps only the glyphs the sent texture has room for.
+    fn abandon_rebuild(&mut self) {
+        self.rebuild_failed = true;
+        let sent_capacity = self.glyph_capacity() as usize;
+        for slot in self
+            .slot_by_spot
+            .drain(sent_capacity.min(self.slot_by_spot.len())..)
+        {
+            self.spot_by_slot.insert(slot, self.fallback_spot);
+        }
     }
 }
 
@@ -267,7 +401,9 @@ impl FontAtlases {
     }
 
     fn any_grown(&self) -> bool {
-        self.atlases.values().any(|atlas| atlas.grew)
+        self.atlases
+            .values()
+            .any(|atlas| atlas.grew && !atlas.rebuild_failed)
     }
 }
 
@@ -314,8 +450,14 @@ pub(super) fn rebuild_grown_atlases(
     mut materials: ResMut<Assets<GridMaterial>>,
 ) -> Result {
     for (font, font_atlas) in &mut font_atlases.atlases {
-        let Some(rebuild) = font_atlas.take_rebuild() else {
-            continue;
+        let rebuild = match font_atlas.take_rebuild() {
+            Ok(Some(rebuild)) => rebuild,
+            Ok(None) => continue,
+            Err(error) => {
+                // Running out of memory must not end the app; the atlas keeps its old texture.
+                error!("font {}: {error}", font.name());
+                continue;
+            }
         };
         let layer_size = rebuild.layout.layer_size();
         info!(
@@ -525,19 +667,21 @@ mod tests {
         // The fifth glyph needs a second row.
         assert_eq!(atlas.spot_for_character(&font, 'd'), 4);
         assert!(atlas.grew);
-        assert!(atlas.pending_uploads.is_empty());
-
-        atlas.spot_for_character(&font, 'e');
-        assert!(
-            atlas.pending_uploads.is_empty(),
-            "the rebuild will carry glyphs added after growth in the same frame"
+        assert_eq!(
+            atlas.pending_uploads.len(),
+            3,
+            "spots past the sent capacity record no write"
         );
 
-        let rebuild = atlas.take_rebuild().expect("the atlas grew");
+        atlas.spot_for_character(&font, 'e');
+        assert_eq!(atlas.pending_uploads.len(), 3);
+
+        let rebuild = take_grown_rebuild(&mut atlas);
+        assert!(atlas.pending_uploads.is_empty());
         assert_eq!(rebuild.layout.rows_per_layer(), 2);
         assert_eq!(rebuild.glyph_capacity, 8);
         assert_eq!(rebuild.rebuild_count, 1);
-        assert!(atlas.take_rebuild().is_none());
+        assert!(atlas.take_rebuild().unwrap().is_none());
 
         atlas.spot_for_character(&font, 'f');
         let uploads = atlas.take_uploads();
@@ -556,7 +700,7 @@ mod tests {
         assert_eq!(*atlas.layout(), old_layout);
         assert_eq!(atlas.glyph_capacity(), 4);
 
-        let rebuild = atlas.take_rebuild().expect("the atlas grew");
+        let rebuild = take_grown_rebuild(&mut atlas);
         assert_ne!(*atlas.layout(), old_layout);
         assert_eq!(*atlas.layout(), rebuild.layout);
         assert_eq!(atlas.glyph_capacity(), 8);
@@ -568,7 +712,7 @@ mod tests {
         for character in ['a', 'b', 'c', 'd', 'e'] {
             atlas.spot_for_character(&font, character);
         }
-        let rebuild = atlas.take_rebuild().expect("the atlas grew");
+        let rebuild = take_grown_rebuild(&mut atlas);
         let data = rebuild.image.data.expect("the image has pixels");
         assert_eq!(data.len() as u64, rebuild.layout.byte_size());
         // Spot 5 ('e', slot 4, filled with 5) is the second glyph of the second row, which starts
@@ -576,5 +720,85 @@ mod tests {
         assert_eq!(data[(2 * 8 + 2) * BYTES_PER_PIXEL], 5);
         // Spot 0 is the fallback glyph, slot 7, filled with 8.
         assert_eq!(data[0], 8);
+    }
+
+    #[test]
+    fn after_several_growths_every_spot_holds_its_sheet_glyph_and_unused_spots_are_zero() {
+        // Slot N holds the value N + 1. Slot 15 is '?', the fallback, so it takes spot 0.
+        let slots: Vec<Option<char>> = (0..30_u8)
+            .map(|index| Some(char::from(48 + index)))
+            .collect();
+        let limits = small_limits();
+        let (font, mut atlas) = test_font_with_atlas(UVec2::new(2, 2), &slots, '?', limits, None);
+        for character in slots.iter().flatten() {
+            atlas.spot_for_character(&font, *character);
+        }
+        assert_eq!(atlas.glyph_count(), 30);
+        let rebuild = take_grown_rebuild(&mut atlas);
+        assert_eq!(rebuild.layout.rows_per_layer(), 4);
+        assert_eq!(rebuild.layout.layer_count(), 2);
+        let data = rebuild.image.data.expect("the image has pixels");
+        assert_eq!(data.len() as u64, rebuild.layout.byte_size());
+
+        for spot in 0..rebuild.glyph_capacity {
+            let expected = match atlas.slot_by_spot.get(spot as usize) {
+                Some(slot) => u8::try_from(*slot + 1).unwrap(),
+                None => 0,
+            };
+            let position = rebuild.layout.position(spot);
+            let layer_size = rebuild.layout.layer_size();
+            for row in 0..2 {
+                let start = (position.layer * layer_size.x * layer_size.y
+                    + (position.pixel_origin.y + row) * layer_size.x
+                    + position.pixel_origin.x) as usize
+                    * BYTES_PER_PIXEL;
+                assert!(
+                    data[start..start + 2 * BYTES_PER_PIXEL]
+                        .iter()
+                        .all(|byte| *byte == expected),
+                    "spot {spot} row {row} should be {expected}"
+                );
+            }
+        }
+        assert_eq!(atlas.slot_by_spot.len(), 30);
+        assert_eq!(atlas.slot_by_spot[0], 15);
+    }
+
+    #[test]
+    fn a_failed_add_does_not_take_a_spot() {
+        let (font, mut atlas) = font_and_atlas(None);
+        let slot_without_pixels = 99;
+        assert_eq!(atlas.spot_for_slot(slot_without_pixels), 0);
+        assert_eq!(atlas.glyph_count(), 1);
+        assert_eq!(atlas.slot_by_spot, vec![7]);
+        assert_eq!(atlas.spot_for_character(&font, 'a'), 1);
+        assert_eq!(atlas.slot_by_spot, vec![7, 0]);
+    }
+
+    #[test]
+    fn a_failed_rebuild_keeps_old_writes_and_drops_glyphs_past_the_sent_texture() {
+        let (font, mut atlas) = font_and_atlas(None);
+        for character in ['a', 'b', 'c', 'd', 'e'] {
+            atlas.spot_for_character(&font, character);
+        }
+        assert_eq!(atlas.pending_uploads.len(), 3);
+
+        atlas.abandon_rebuild();
+
+        assert!(atlas.rebuild_failed);
+        assert_eq!(atlas.pending_uploads.len(), 3);
+        assert_eq!(atlas.slot_by_spot.len(), 4);
+        assert_eq!(atlas.spot_by_slot.get(&3), Some(&0));
+        assert_eq!(atlas.spot_by_slot.get(&4), Some(&0));
+        assert_eq!(atlas.spot_for_character(&font, 'd'), 0);
+        assert_eq!(atlas.spot_for_character(&font, 'f'), 0);
+        assert!(atlas.take_rebuild().unwrap().is_none());
+    }
+
+    fn take_grown_rebuild(atlas: &mut FontAtlas) -> AtlasRebuild {
+        atlas
+            .take_rebuild()
+            .expect("the texture is built")
+            .expect("the atlas grew")
     }
 }

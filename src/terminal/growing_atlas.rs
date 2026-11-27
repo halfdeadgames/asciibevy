@@ -2,10 +2,11 @@
 //!
 //! Columns are fixed at full width from the start, so a glyph's atlas spot (its glyph index) never
 //! moves. The atlas first doubles its rows within one layer, then adds whole layers. Storage is
-//! row-major within a layer and layers are stacked, so both kinds of growth only append zero bytes
-//! and the bytes already written stay where they are.
+//! row-major within a layer and layers are stacked, so both kinds of growth only append room and
+//! the spots already handed out stay where they are.
 //!
-//! This module is pure CPU arithmetic and pixel copying.
+//! This module only decides spots, layouts, and growth. It holds no pixels; the caller builds the
+//! texture from the layout.
 
 use std::fmt;
 
@@ -67,18 +68,16 @@ pub(crate) struct AddedGlyph {
 #[derive(Debug, Clone)]
 pub(crate) struct GrowingAtlas {
     layout: AtlasLayout,
-    pixels: Vec<u8>,
     glyph_count: u32,
     limits: AtlasLimits,
     budget: AtlasBudget,
     maximum_rows: u32,
-    glyph_bytes: usize,
     // The size of one row of cells across a layer, which is also the starting texture size.
     row_bytes: u64,
 }
 
 impl GrowingAtlas {
-    /// Creates an atlas with one layer and one row of glyphs, all pixels zero.
+    /// Creates an atlas with one layer and one row of glyph spots.
     ///
     /// # Errors
     ///
@@ -107,7 +106,7 @@ impl GrowingAtlas {
             });
         }
 
-        let glyph_bytes = (cell_size.x as usize)
+        (cell_size.x as usize)
             .checked_mul(cell_size.y as usize)
             .and_then(|pixel_count| pixel_count.checked_mul(BYTES_PER_PIXEL))
             .ok_or(AtlasError::PackedSizeOverflow)?;
@@ -124,22 +123,18 @@ impl GrowingAtlas {
             });
         }
 
-        let mut pixels = Vec::new();
         let start_length =
             usize::try_from(row_bytes).map_err(|_| AtlasError::PackedSizeOverflow)?;
-        pixels
+        Vec::<u8>::new()
             .try_reserve_exact(start_length)
             .map_err(|_| AtlasError::PackedSizeOverflow)?;
-        pixels.resize(start_length, 0);
 
         Ok(Self {
             layout: AtlasLayout::with_dimensions(cell_size, columns, 1, 1),
-            pixels,
             glyph_count: 0,
             limits,
             budget,
             maximum_rows,
-            glyph_bytes,
             row_bytes,
         })
     }
@@ -149,11 +144,6 @@ impl GrowingAtlas {
         &self.layout
     }
 
-    /// The atlas pixels: RGBA8, layers one after another, rows top to bottom.
-    pub(crate) fn pixels(&self) -> &[u8] {
-        &self.pixels
-    }
-
     /// The glyphs added so far.
     pub(crate) const fn glyph_count(&self) -> u32 {
         self.glyph_count
@@ -161,22 +151,16 @@ impl GrowingAtlas {
 
     /// The size of the atlas texture in bytes.
     pub(crate) fn byte_size(&self) -> u64 {
-        self.pixels.len() as u64
+        self.layout.byte_size()
     }
 
-    /// Adds one glyph (`cell width * cell height * 4` bytes, rows top to bottom), growing the
-    /// atlas when it is full. Nothing changes when this returns an error.
+    /// Hands out the next atlas spot, growing the atlas when it is full. Nothing changes when
+    /// this returns an error.
     ///
     /// # Errors
     ///
-    /// Returns an error when the data is not exactly one glyph or the atlas cannot grow.
-    pub(crate) fn add_glyph(&mut self, glyph_pixels: &[u8]) -> Result<AddedGlyph, AddGlyphError> {
-        if glyph_pixels.len() != self.glyph_bytes {
-            return Err(AddGlyphError::WrongPixelLength {
-                expected: self.glyph_bytes,
-                actual: glyph_pixels.len(),
-            });
-        }
+    /// Returns an error when the atlas cannot grow.
+    pub(crate) fn add_glyph(&mut self) -> Result<AddedGlyph, AddGlyphError> {
         if self.budget.maximum_glyphs == Some(self.glyph_count) || self.glyph_count == u32::MAX {
             return Err(AddGlyphError::AtlasFull);
         }
@@ -188,12 +172,10 @@ impl GrowingAtlas {
         }
 
         let glyph_index = self.glyph_count;
-        let position = self.layout.position(glyph_index);
-        self.copy_glyph(position, glyph_pixels);
         self.glyph_count += 1;
         Ok(AddedGlyph {
             glyph_index,
-            position,
+            position: self.layout.position(glyph_index),
             grew,
         })
     }
@@ -242,28 +224,12 @@ impl GrowingAtlas {
             .saturating_mul(u64::from(new_layout.rows_per_layer()))
             .saturating_mul(u64::from(new_layout.layer_count()));
         let new_length = usize::try_from(new_bytes).ok()?;
-        self.pixels
-            .try_reserve_exact(new_length - self.pixels.len())
-            .ok()?;
-        self.pixels.resize(new_length, 0);
+        // The atlas keeps no pixels, so nothing here allocates. The texture is built later from
+        // the sheet, and a failure then could not be undone. Probing now keeps "no memory" an
+        // ordinary AtlasFull; the probe is freed at once.
+        Vec::<u8>::new().try_reserve_exact(new_length).ok()?;
         self.layout = new_layout;
         Some(())
-    }
-
-    fn copy_glyph(&mut self, position: AtlasPosition, glyph_pixels: &[u8]) {
-        let cell_size = self.layout.cell_size();
-        let cell_row_bytes = cell_size.x as usize * BYTES_PER_PIXEL;
-        let layer_size = self.layout.layer_size();
-        let layer_row_bytes = layer_size.x as usize * BYTES_PER_PIXEL;
-        let layer_bytes = layer_row_bytes * layer_size.y as usize;
-        let layer_start = position.layer as usize * layer_bytes;
-        for (row, source_row) in glyph_pixels.chunks_exact(cell_row_bytes).enumerate() {
-            let pixel_y = position.pixel_origin.y as usize + row;
-            let start = layer_start
-                + pixel_y * layer_row_bytes
-                + position.pixel_origin.x as usize * BYTES_PER_PIXEL;
-            self.pixels[start..start + cell_row_bytes].copy_from_slice(source_row);
-        }
     }
 }
 
@@ -274,7 +240,6 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const CELL: UVec2 = UVec2::new(8, 8);
-    const GLYPH_BYTES: usize = 8 * 8 * BYTES_PER_PIXEL;
     // Four columns and four rows of 8 by 8 cells fill one 32 by 32 layer.
     const ROW_BYTES: u64 = 32 * 8 * 4;
     const LAYER_BYTES: u64 = ROW_BYTES * 4;
@@ -297,22 +262,8 @@ mod tests {
         GrowingAtlas::new(CELL, limits(maximum_layers), budget(maximum_bytes))
     }
 
-    fn glyph(fill: u8) -> Vec<u8> {
-        vec![fill; GLYPH_BYTES]
-    }
-
-    fn fill_at(atlas: &GrowingAtlas, glyph_index: u32) -> u8 {
-        let position = atlas.layout().position(glyph_index);
-        let layer_size = atlas.layout().layer_size();
-        let layer_bytes = (layer_size.x * layer_size.y) as usize * BYTES_PER_PIXEL;
-        let start = position.layer as usize * layer_bytes
-            + (position.pixel_origin.y * layer_size.x + position.pixel_origin.x) as usize
-                * BYTES_PER_PIXEL;
-        atlas.pixels()[start]
-    }
-
     #[test]
-    fn starts_with_one_row_of_zeros() -> TestResult {
+    fn starts_with_one_row_of_spots() -> TestResult {
         let atlas = atlas(3, u64::MAX)?;
         assert_eq!(atlas.layout().layer_count(), 1);
         assert_eq!(atlas.layout().rows_per_layer(), 1);
@@ -320,7 +271,6 @@ mod tests {
         assert_eq!(atlas.layout().layer_size(), UVec2::new(32, 8));
         assert_eq!(atlas.byte_size(), ROW_BYTES);
         assert_eq!(atlas.glyph_count(), 0);
-        assert!(atlas.pixels().iter().all(|byte| *byte == 0));
         Ok(())
     }
 
@@ -328,7 +278,7 @@ mod tests {
     fn spots_are_handed_out_in_order() -> TestResult {
         let mut atlas = atlas(3, u64::MAX)?;
         for expected in 0..4 {
-            let added = atlas.add_glyph(&glyph(1))?;
+            let added = atlas.add_glyph()?;
             assert_eq!(added.glyph_index, expected);
             assert_eq!(added.position.pixel_origin, UVec2::new(expected * 8, 0));
             assert!(!added.grew);
@@ -341,9 +291,9 @@ mod tests {
     fn first_growth_doubles_rows() -> TestResult {
         let mut atlas = atlas(3, u64::MAX)?;
         for _ in 0..4 {
-            atlas.add_glyph(&glyph(1))?;
+            atlas.add_glyph()?;
         }
-        let added = atlas.add_glyph(&glyph(2))?;
+        let added = atlas.add_glyph()?;
         assert!(added.grew);
         assert_eq!(added.glyph_index, 4);
         assert_eq!(added.position.pixel_origin, UVec2::new(0, 8));
@@ -357,7 +307,7 @@ mod tests {
         let mut atlas = atlas(3, u64::MAX)?;
         let mut growth_row_counts = Vec::new();
         for index in 0..17 {
-            let added = atlas.add_glyph(&glyph(1))?;
+            let added = atlas.add_glyph()?;
             if added.grew {
                 growth_row_counts.push((
                     index,
@@ -373,21 +323,18 @@ mod tests {
     }
 
     #[test]
-    fn growth_only_appends_and_keeps_positions() -> TestResult {
+    fn growth_keeps_positions() -> TestResult {
         let mut atlas = atlas(3, u64::MAX)?;
         let mut positions = Vec::new();
-        for index in 0..20_u8 {
-            let before = atlas.pixels().to_vec();
-            let added = atlas.add_glyph(&glyph(index + 1))?;
+        for _ in 0..20 {
+            let size_before = atlas.byte_size();
+            let added = atlas.add_glyph()?;
             if added.grew {
-                assert_eq!(&atlas.pixels()[..before.len()], before.as_slice());
-                assert!(atlas.pixels().len() > before.len());
+                assert!(atlas.byte_size() > size_before);
             }
             positions.push(added.position);
             for (earlier, position) in positions.iter().enumerate() {
-                let earlier = u32::try_from(earlier)?;
-                assert_eq!(atlas.layout().position(earlier), *position);
-                assert_eq!(fill_at(&atlas, earlier), u8::try_from(earlier + 1)?);
+                assert_eq!(atlas.layout().position(u32::try_from(earlier)?), *position);
             }
         }
         Ok(())
@@ -397,11 +344,11 @@ mod tests {
     fn layer_limit_stops_growth_without_changes() -> TestResult {
         let mut atlas = atlas(2, u64::MAX)?;
         for _ in 0..32 {
-            atlas.add_glyph(&glyph(1))?;
+            atlas.add_glyph()?;
         }
-        let pixels_before = atlas.pixels().to_vec();
-        assert_eq!(atlas.add_glyph(&glyph(9)), Err(AddGlyphError::AtlasFull));
-        assert_eq!(atlas.pixels(), pixels_before.as_slice());
+        let layout_before = *atlas.layout();
+        assert_eq!(atlas.add_glyph(), Err(AddGlyphError::AtlasFull));
+        assert_eq!(*atlas.layout(), layout_before);
         assert_eq!(atlas.glyph_count(), 32);
         assert_eq!(atlas.layout().layer_count(), 2);
         Ok(())
@@ -411,9 +358,9 @@ mod tests {
     fn byte_budget_stops_growth() -> TestResult {
         let mut atlas = atlas(8, LAYER_BYTES)?;
         for _ in 0..16 {
-            atlas.add_glyph(&glyph(1))?;
+            atlas.add_glyph()?;
         }
-        assert_eq!(atlas.add_glyph(&glyph(1)), Err(AddGlyphError::AtlasFull));
+        assert_eq!(atlas.add_glyph(), Err(AddGlyphError::AtlasFull));
         assert_eq!(atlas.byte_size(), LAYER_BYTES);
         Ok(())
     }
@@ -422,10 +369,10 @@ mod tests {
     fn budget_can_limit_a_doubling() -> TestResult {
         let mut atlas = atlas(8, ROW_BYTES * 3)?;
         for _ in 0..12 {
-            atlas.add_glyph(&glyph(1))?;
+            atlas.add_glyph()?;
         }
         assert_eq!(atlas.layout().rows_per_layer(), 3);
-        assert_eq!(atlas.add_glyph(&glyph(1)), Err(AddGlyphError::AtlasFull));
+        assert_eq!(atlas.add_glyph(), Err(AddGlyphError::AtlasFull));
         assert_eq!(atlas.layout().rows_per_layer(), 3);
         assert_eq!(atlas.byte_size(), ROW_BYTES * 3);
         assert_eq!(atlas.glyph_count(), 12);
@@ -436,9 +383,9 @@ mod tests {
     fn budget_can_stop_a_new_layer() -> TestResult {
         let mut atlas = atlas(8, LAYER_BYTES * 2 - 1)?;
         for _ in 0..16 {
-            atlas.add_glyph(&glyph(1))?;
+            atlas.add_glyph()?;
         }
-        assert_eq!(atlas.add_glyph(&glyph(1)), Err(AddGlyphError::AtlasFull));
+        assert_eq!(atlas.add_glyph(), Err(AddGlyphError::AtlasFull));
         Ok(())
     }
 
@@ -449,9 +396,9 @@ mod tests {
             maximum_glyphs: Some(2),
         };
         let mut atlas = GrowingAtlas::new(CELL, limits(3), capped)?;
-        atlas.add_glyph(&glyph(1))?;
-        atlas.add_glyph(&glyph(1))?;
-        assert_eq!(atlas.add_glyph(&glyph(1)), Err(AddGlyphError::AtlasFull));
+        atlas.add_glyph()?;
+        atlas.add_glyph()?;
+        assert_eq!(atlas.add_glyph(), Err(AddGlyphError::AtlasFull));
         assert_eq!(atlas.glyph_count(), 2);
         Ok(())
     }
@@ -473,20 +420,6 @@ mod tests {
             GrowingAtlas::new(CELL, limits(3), no_glyphs),
             Err(AtlasError::BudgetTooSmall { .. })
         ));
-    }
-
-    #[test]
-    fn wrong_pixel_length_is_an_error() -> TestResult {
-        let mut atlas = atlas(3, u64::MAX)?;
-        assert_eq!(
-            atlas.add_glyph(&[0; 5]),
-            Err(AddGlyphError::WrongPixelLength {
-                expected: GLYPH_BYTES,
-                actual: 5,
-            })
-        );
-        assert_eq!(atlas.glyph_count(), 0);
-        Ok(())
     }
 
     #[test]
@@ -514,7 +447,7 @@ mod tests {
     fn layers_never_exceed_the_dimension_limit() -> TestResult {
         let mut atlas = atlas(4, u64::MAX)?;
         for _ in 0..40 {
-            atlas.add_glyph(&glyph(1))?;
+            atlas.add_glyph()?;
             let size = atlas.layout().layer_size();
             assert!(size.x <= 32 && size.y <= 32);
         }
@@ -525,7 +458,7 @@ mod tests {
     fn tiny_cells_and_huge_budgets_do_not_panic() -> TestResult {
         let mut atlas = GrowingAtlas::new(UVec2::ONE, limits(2), budget(u64::MAX))?;
         for _ in 0..100 {
-            atlas.add_glyph(&[1, 2, 3, 4])?;
+            atlas.add_glyph()?;
         }
         assert_eq!(atlas.glyph_count(), 100);
         Ok(())
