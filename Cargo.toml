@@ -10,9 +10,9 @@ rand = { version = "0.10.4", features = ["chacha"] }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 bevy-inspector-egui ={ version = "0.38.0", optional = true }
-# Shared crate (see its README). Absolute path so git worktrees in other folders still find it.
-bevy_save_state = { path = "C:/Users/halfdeadgamrs/Documents/BevyProjects/bevy_save_state" }
-# Cargo.lock pins the commit; run `cargo update -p bevy_input_driver` to take newer pushes.
+# Shared crates (see their READMEs). Cargo.lock pins each commit; run
+# `cargo update -p bevy_save_state -p bevy_input_driver` to take newer pushes.
+bevy_save_state = { git = "https://github.com/halfdeadgames/bevy_save_state" }
 bevy_input_driver = { git = "https://github.com/halfdeadgames/bevy_input_driver", optional = true }
 # JSON values for the driver checks and game BRP methods; already built for the driver.
 serde_json = { version = "1", optional = true }
