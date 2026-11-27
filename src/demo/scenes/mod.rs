@@ -2,6 +2,7 @@
 //! only act while that scene is showing.
 
 mod atlas_stress;
+mod color_gradients;
 mod crossings;
 mod eighth_block_bars;
 mod fallback_sheet;
@@ -67,5 +68,6 @@ impl Plugin for ScenesPlugin {
         atlas_stress::register(app);
         layer_stack::register(app);
         resize_and_scroll::register(app);
+        color_gradients::register(app);
     }
 }

@@ -20,6 +20,7 @@ use bevy::{
 };
 
 use super::{
+    color::{CellColorPart, GradientDirection, OklabGradient},
     grid::{Cell, GridCanvas, GridWriterItem},
     line::{LineSteps, line_cells},
     shape::{CellShape, ShapeFill, shape_cells_within},
@@ -409,6 +410,43 @@ pub trait DrawTarget {
             }
         }
     }
+
+    /// Paints `gradient` over the colors `part` names in every cell of `rectangle`, keeping glyphs.
+    ///
+    /// Each cell takes the gradient color at its center along the whole rectangle, so a rectangle
+    /// that reaches past the grid shows the same colors as it would unclipped. `direction` says
+    /// where position 0.0 lies. Parts outside the grid (on any side) are skipped, and a rectangle
+    /// with width or height 0 draws nothing.
+    fn paint_gradient(
+        &mut self,
+        rectangle: CellRectangle,
+        gradient: &OklabGradient,
+        direction: GradientDirection,
+        part: CellColorPart,
+    ) {
+        for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
+            let Some(cell) = self.get(x, y).copied() else {
+                continue;
+            };
+            let color = gradient.sample(gradient_position(rectangle, direction, x, y));
+            let painted = match part {
+                CellColorPart::Foreground => Cell {
+                    foreground: color,
+                    ..cell
+                },
+                CellColorPart::Background => Cell {
+                    background: color,
+                    ..cell
+                },
+                CellColorPart::ForegroundAndBackground => Cell {
+                    foreground: color,
+                    background: color,
+                    ..cell
+                },
+            };
+            self.set(x, y, painted);
+        }
+    }
 }
 
 /// The values of `range`, from the last to the first when `descending`.
@@ -429,6 +467,32 @@ fn source_coordinate(destination: u32, shift: i32, range: &Range<u32>) -> Option
     u32::try_from(i64::from(destination) - i64::from(shift))
         .ok()
         .filter(|source| range.contains(source))
+}
+
+/// The gradient position (0.0 to 1.0) of the center of cell `x`, `y`, counted along the whole
+/// rectangle whether or not its start is on the grid.
+///
+/// `x` and `y` must lie inside `rectangle`, which then has a width and height of at least 1.
+fn gradient_position(
+    rectangle: CellRectangle,
+    direction: GradientDirection,
+    x: u32,
+    y: u32,
+) -> f32 {
+    let from_left = i64::from(x) - i64::from(rectangle.x);
+    let from_top = i64::from(y) - i64::from(rectangle.y);
+    let (distance, length) = match direction {
+        GradientDirection::LeftToRight => (from_left, rectangle.width),
+        GradientDirection::RightToLeft => {
+            (i64::from(rectangle.width) - 1 - from_left, rectangle.width)
+        }
+        GradientDirection::TopToBottom => (from_top, rectangle.height),
+        GradientDirection::BottomToTop => (
+            i64::from(rectangle.height) - 1 - from_top,
+            rectangle.height,
+        ),
+    };
+    ((distance as f64 + 0.5) / f64::from(length)) as f32
 }
 
 impl DrawTarget for GridCanvas {

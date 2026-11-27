@@ -54,11 +54,23 @@
 //! one z unit. Add and rearrange layers with [`GridStackCommands`] on the stack's
 //! `EntityCommands`; layer indexes count grid layers only, 0 is the bottom. To hide or show a
 //! layer, set its `Visibility`.
+//!
+//! # Perceptual colors
+//!
+//! `Color::mix` blends in the space of the color it is called on, so two `Srgba` colors blend
+//! gamma-encoded channels. [`PerceptualMix::mix_perceptual`] blends in Oklab instead.
+//! [`oklch_in_srgb_gamut`] builds a color from lightness, chroma, and hue and keeps it inside the
+//! sRGB gamut.
+//! [`OklabGradient`] blends between stops, [`ColorPalette`] holds hues or samples and snaps colors
+//! with `nearest`, and [`DrawTarget::paint_gradient`] paints a gradient over cells. Cell colors
+//! still reach the GPU as 8-bit sRGB, and [`DrawTarget::dim_rectangle`] still fades in linear RGB
+//! on purpose.
 
 mod atlas;
 mod atlas_upload;
 mod cell_data;
 mod character_list;
+mod color;
 mod draw;
 // Public so the types the game does not import (`LoadedFont`, `GlyphSheetLayout`,
 // `CharacterOrder`) stay reachable by path without unused re-exports.
@@ -82,6 +94,10 @@ use bevy_save_state::SaveStateAppExt;
 
 #[cfg(feature = "input_driver")]
 pub(crate) use atlas_upload::{RenderedAtlasStates, TextureSize};
+pub use color::{
+    CellColorPart, ColorPalette, GradientDirection, OklabGradient, PerceptualMix,
+    oklch_in_srgb_gamut,
+};
 pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
 pub use font::{GlyphFonts, GridFont};
 #[cfg(feature = "input_driver")]

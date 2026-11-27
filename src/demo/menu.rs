@@ -103,10 +103,12 @@ pub enum DemoScene {
     LayerStack,
     /// A pattern that the keys scroll, clear, and resize with its stack.
     ResizeAndScroll,
+    /// Perceptual color mixing, hue colors, gradients, and palette snapping.
+    ColorGradients,
 }
 
 impl DemoScene {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -123,6 +125,7 @@ impl DemoScene {
         Self::AtlasStress,
         Self::LayerStack,
         Self::ResizeAndScroll,
+        Self::ColorGradients,
     ];
 }
 
@@ -325,6 +328,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Off-edge shapes and ovals", DemoScene::OffEdgeAndOvals),
                 scene("Layer stack", DemoScene::LayerStack),
                 scene("Resize and scroll", DemoScene::ResizeAndScroll),
+                scene("Color mixing and gradients", DemoScene::ColorGradients),
             ],
         },
     ],
