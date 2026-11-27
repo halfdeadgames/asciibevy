@@ -27,6 +27,21 @@ pub const MAXIMUM_DRAWN_GRID_SIDE: u32 = 1024;
 #[reflect(Component)]
 pub(super) struct GridDrawing;
 
+/// The world z the renderer last sorted a drawing at.
+///
+/// Bevy 0.20.1 records a see-through mesh's sort depth only when the mesh first shows or its
+/// material or mesh changes, so a drawing whose z later changes keeps drawing at its old depth.
+/// Remembering the recorded z lets [`refresh_moved_drawing_depths`] touch the material only when
+/// the depth really changed.
+#[derive(Component, Debug)]
+pub(super) struct DrawnDepth(f32);
+
+impl Default for DrawnDepth {
+    fn default() -> Self {
+        Self(f32::NAN)
+    }
+}
+
 /// The cell data texture a grid's drawing child is painted from.
 #[derive(Component, Debug)]
 pub(super) struct CellDataImage(Handle<Image>);
@@ -364,6 +379,7 @@ fn spawn_drawing(
         ChildOf(grid_entity),
         RebuiltChild,
         GridDrawing,
+        DrawnDepth::default(),
         CellDataImage(cell_data),
         Mesh2d(mesh),
         MeshMaterial2d(material),
@@ -492,6 +508,37 @@ fn grid_pixel_size(grid: &TerminalGrid, cell_size: UVec2) -> Option<UVec2> {
         grid.width().checked_mul(cell_size.x)?,
         grid.height().checked_mul(cell_size.y)?,
     ))
+}
+
+/// Marks the material of every drawing whose world z changed, so the renderer sorts it again at
+/// its new depth (see [`DrawnDepth`]).
+pub(super) fn refresh_moved_drawing_depths(
+    mut drawings: Query<
+        (
+            &GlobalTransform,
+            &mut DrawnDepth,
+            &MeshMaterial2d<GridMaterial>,
+        ),
+        Changed<GlobalTransform>,
+    >,
+    mut materials: ResMut<Assets<GridMaterial>>,
+) {
+    for (global_transform, mut drawn_depth, material) in &mut drawings {
+        let depth = global_transform.translation().z;
+        if drawn_depth.0 == depth {
+            continue;
+        }
+        let first_sight = drawn_depth.0.is_nan();
+        drawn_depth.0 = depth;
+        // A new drawing's material is queued fresh at its first depth.
+        if first_sight {
+            continue;
+        }
+        // Only the Modified event matters; the material's contents stay the same.
+        if let Some(material_asset) = materials.get_mut(&material.0) {
+            material_asset.into_inner();
+        }
+    }
 }
 
 /// A mesh is centered on its entity, so the drawing sits half the grid size right of and below

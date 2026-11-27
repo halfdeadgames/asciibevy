@@ -1,0 +1,25 @@
+{"cmd":"wait_until_drawn"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"Enter"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Drawing"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"Enter"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Shapes demo text","row":0,"length":11},"equals":"Shapes demo"}
+{"cmd":"screenshot","path":"screenshots/stack-save/01-before-save.png"}
+{"cmd":"save_state","path":"savestates/stack-a.ron"}
+{"cmd":"key_tap","key":"Escape"}
+{"cmd":"key_tap","key":"Escape"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":5},"equals":"Demos"}
+{"cmd":"load_state","path":"savestates/stack-a.ron"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"screenshot","path":"screenshots/stack-save/02-after-load.png"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Shapes demo text","row":0,"length":11},"equals":"Shapes demo"}
+{"cmd":"save_state","path":"savestates/stack-b.ron"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"quit"}

@@ -15,7 +15,8 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 use menu::{DemoScene, DemoScreen, MenuPlugin};
 
 use crate::terminal::{
-    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, TerminalGrid,
+    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, GridStack,
+    GridStackCommands, TerminalGrid,
 };
 
 /// Top-left corner of a scene's own grids: just below the scene header.
@@ -142,8 +143,6 @@ impl OverlayFont {
 
 /// Text columns per drawing column when the text font is half as wide as the drawing font.
 const HALF_WIDTH_COLUMN_SCALE: u32 = 2;
-/// Height of the text grid above its drawing grid, so alpha sorting draws the text last.
-const TEXT_LAYER_Z: f32 = 1.0;
 
 /// The font among `candidates` with the drawing font's cell height and exactly half its width.
 /// Several matches resolve to the lowest name, so the choice does not depend on map order.
@@ -215,8 +214,8 @@ impl TextLayer {
     }
 }
 
-/// Spawns a scene's drawing grid and, laid exactly over it, its text grid named
-/// "`name` text".
+/// Spawns a two-layer stack named "`name` stack": the scene's drawing grid named `name` at the
+/// bottom and its text grid named "`name` text" on top.
 pub fn spawn_grid_pair(
     mut commands: Commands,
     name: &'static str,
@@ -224,14 +223,30 @@ pub fn spawn_grid_pair(
     drawing: GridCanvas,
     text: TextLayer,
 ) {
-    spawn_grid(&mut commands, name, drawing, drawing_font, SCENE_TOP_LEFT);
-    spawn_grid(
-        &mut commands,
-        format!("{name} text"),
-        text.canvas,
-        text.font,
-        SCENE_TOP_LEFT + Vec3::new(0.0, 0.0, TEXT_LAYER_Z),
-    );
+    let mut stack = commands.spawn((
+        Name::new(format!("{name} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+    ));
+    stack.push_layer(stack_layer(name, drawing, drawing_font));
+    stack.push_layer(stack_layer(format!("{name} text"), text.canvas, text.font));
+}
+
+/// The parts of one stack layer. Layers leave out [`DemoScreenContent`]: they are despawned
+/// together with their stack.
+pub fn stack_layer(
+    name: impl Into<Cow<'static, str>>,
+    canvas: GridCanvas,
+    font: GridFont,
+) -> impl Bundle {
+    (
+        Name::new(name.into()),
+        TerminalGrid::from(canvas),
+        font,
+        Saved,
+    )
 }
 
 /// Spawns a grid owned by the current screen, with its top-left corner at `top_left`.

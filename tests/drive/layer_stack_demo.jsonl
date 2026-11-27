@@ -1,0 +1,65 @@
+{"cmd":"wait_until_drawn"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"Enter"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Drawing"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"key_tap","key":"Enter"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":0,"length":18},"equals":"Layers, top first:"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":1,"length":7},"equals":"> words"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":2,"length":5},"equals":"  box"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":3,"length":5},"equals":"  sky"}
+{"cmd":"screenshot","path":"screenshots/layer-stack/01-start.png"}
+{"cmd":"key_tap","key":"KeyS"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":1,"length":5},"equals":"  box"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":2,"length":7},"equals":"> words"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":3,"length":5},"equals":"  sky"}
+{"cmd":"screenshot","path":"screenshots/layer-stack/02-words-below-box.png"}
+{"cmd":"key_tap","key":"KeyH"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":2,"length":16},"equals":"> words (hidden)"}
+{"cmd":"screenshot","path":"screenshots/layer-stack/03-words-hidden.png"}
+{"cmd":"key_tap","key":"KeyH"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":2,"length":7},"equals":"> words"}
+{"cmd":"key_tap","key":"KeyW"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":1,"length":7},"equals":"> words"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":2,"length":5},"equals":"  box"}
+{"cmd":"screenshot","path":"screenshots/layer-stack/04-words-back-on-top.png"}
+{"cmd":"key_tap","key":"ArrowDown"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"key_tap","key":"KeyA"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":1,"length":7},"equals":"  words"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":2,"length":9},"equals":"> added 1"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":3,"length":5},"equals":"  box"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":4,"length":5},"equals":"  sky"}
+{"cmd":"screenshot","path":"screenshots/layer-stack/05-added-layer.png"}
+{"cmd":"key_tap","key":"KeyX"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":1,"length":7},"equals":"> words"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":2,"length":5},"equals":"  box"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":3,"length":5},"equals":"  sky"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":5,"length":15},"equals":"Up/Down: select"}
+{"cmd":"screenshot","path":"screenshots/layer-stack/06-layer-removed.png"}
+{"cmd":"save_state","path":"savestates/layer-stack-a.ron"}
+{"cmd":"key_tap","key":"Escape"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Drawing"}
+{"cmd":"load_state","path":"savestates/layer-stack-a.ron"}
+{"cmd":"wait_frames","frames":30}
+{"cmd":"screenshot","path":"screenshots/layer-stack/07-after-load.png"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":1,"length":7},"equals":"> words"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":2,"length":5},"equals":"  box"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Layer stack status","row":3,"length":5},"equals":"  sky"}
+{"cmd":"save_state","path":"savestates/layer-stack-b.ron"}
+{"cmd":"wait_frames","frames":3}
+{"cmd":"quit"}

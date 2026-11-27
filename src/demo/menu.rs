@@ -99,10 +99,12 @@ pub enum DemoScene {
     OffEdgeAndOvals,
     /// Tens of thousands of generated glyphs that grow and fill the font atlas.
     AtlasStress,
+    /// Grid layers drawn in a stack that the keys reorder, hide, add, and remove.
+    LayerStack,
 }
 
 impl DemoScene {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -117,6 +119,7 @@ impl DemoScene {
         Self::Shapes,
         Self::OffEdgeAndOvals,
         Self::AtlasStress,
+        Self::LayerStack,
     ];
 }
 
@@ -317,6 +320,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Lines and distances", DemoScene::LinesAndDistances),
                 scene("Shapes", DemoScene::Shapes),
                 scene("Off-edge shapes and ovals", DemoScene::OffEdgeAndOvals),
+                scene("Layer stack", DemoScene::LayerStack),
             ],
         },
     ],

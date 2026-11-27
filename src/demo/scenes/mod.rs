@@ -8,6 +8,7 @@ mod fallback_sheet;
 mod fill_and_dim;
 mod font_cycle;
 mod junction_gallery;
+mod layer_stack;
 mod line_styles;
 mod lines_and_distances;
 mod mixed_borders;
@@ -63,5 +64,6 @@ impl Plugin for ScenesPlugin {
         shapes::register(app);
         off_edge_and_ovals::register(app);
         atlas_stress::register(app);
+        layer_stack::register(app);
     }
 }

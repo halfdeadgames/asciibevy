@@ -34,6 +34,16 @@
 //! bytes of texture memory; insert that resource before the app runs to change it. When an atlas
 //! is full (that budget or the GPU's texture limits), characters it has no room for draw the
 //! fallback glyph, and the font logs one warning.
+//!
+//! # Layer stacks
+//!
+//! A [`GridStack`] is a parent entity whose children with a [`TerminalGrid`] are layers drawn on
+//! top of each other. The order of those children is the draw order, first is the bottom, and
+//! children without a grid are skipped. Every layer sits at the stack's top-left corner with its
+//! own font and cell size, [`stack::LAYER_DEPTH_STEP`] (1/1024) apart in z, so up to 1024 layers fit in
+//! one z unit. Add and rearrange layers with [`GridStackCommands`] on the stack's
+//! `EntityCommands`; layer indexes count grid layers only, 0 is the bottom. To hide or show a
+//! layer, set its `Visibility`.
 
 mod atlas;
 mod atlas_upload;
@@ -52,6 +62,8 @@ mod growing_atlas;
 mod layers;
 mod line;
 mod shape;
+// Public so `LAYER_DEPTH_STEP` stays reachable by path without an unused re-export.
+pub mod stack;
 
 use bevy::{
     app::MainScheduleOrder, asset::AssetEventSystems, ecs::schedule::ScheduleLabel, prelude::*,
@@ -66,6 +78,7 @@ pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};
+pub use stack::{GridStack, GridStackCommands};
 
 /// A startup schedule that runs once, before every other startup schedule and before the first
 /// state transition. The fonts load here, so grids spawned in `OnEnter` of the initial state, or
@@ -100,12 +113,14 @@ impl Plugin for TerminalPlugin {
             .register_saved_component::<TerminalGrid>()
             .register_rebuilt_component::<DirtyCells>()
             .register_saved_component::<GridFont>()
+            .register_saved_component::<GridStack>()
             .register_saved_component::<Transform>()
             .register_saved_component::<Visibility>()
             .register_rebuilt_component::<InheritedVisibility>()
             .register_rebuilt_component::<ViewVisibility>()
             .register_rebuilt_component::<layers::GridDrawing>()
             .register_rebuilt_component::<layers::CellDataImage>()
+            .register_rebuilt_component::<layers::DrawnDepth>()
             .register_rebuilt_component::<Mesh2d>()
             .register_rebuilt_component::<MeshMaterial2d<grid_material::GridMaterial>>()
             .add_plugins((
@@ -118,6 +133,14 @@ impl Plugin for TerminalPlugin {
                 font::load_glyph_fonts.in_set(TerminalSystems::LoadFonts),
             )
             .add_systems(Update, layers::sync_changed_grids)
+            .add_systems(
+                PostUpdate,
+                layers::refresh_moved_drawing_depths
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(AssetEventSystems),
+            );
+        stack::add_stack_systems(app);
+        app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.
             .add_systems(
