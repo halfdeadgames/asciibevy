@@ -523,6 +523,16 @@ impl FontAtlas {
         self.atlas.byte_size()
     }
 
+    /// The testing cap on how many glyphs the atlas may hold, or `None` when it has no cap.
+    pub(crate) const fn glyph_cap(&self) -> Option<u32> {
+        self.atlas.budget().maximum_glyphs
+    }
+
+    /// The largest width or height of one atlas layer, in pixels.
+    pub(crate) const fn maximum_layer_dimension(&self) -> u32 {
+        self.atlas.limits().maximum_dimension
+    }
+
     /// Whether the atlas has run out of room: an add failed with the atlas full, or a rebuild
     /// failed and the atlas stopped growing.
     pub(crate) fn is_full(&self) -> bool {

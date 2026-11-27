@@ -154,6 +154,16 @@ impl GrowingAtlas {
         self.layout.byte_size()
     }
 
+    /// The texture limits the atlas grows within.
+    pub(crate) const fn limits(&self) -> AtlasLimits {
+        self.limits
+    }
+
+    /// The memory budget the atlas grows within.
+    pub(crate) const fn budget(&self) -> AtlasBudget {
+        self.budget
+    }
+
     /// Hands out the next atlas spot, growing the atlas when it is full. Nothing changes when
     /// this returns an error.
     ///

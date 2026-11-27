@@ -1,3 +1,5 @@
+# Needs ASCIIBEVY_ATLAS_BUDGET_GLYPHS=5000, or the atlas never fills. Run with:
+# ASCIIBEVY_ATLAS_BUDGET_GLYPHS=5000 cargo dev -- --input-script tests/drive/atlas_stress_full.jsonl --seed 42
 {"command": "wait_until_drawn"}
 {"command": "key_tap", "key": "Enter"}
 {"command": "key_tap", "key": "ArrowDown"}
@@ -7,6 +9,7 @@
 {"command": "wait_frames", "frames": 6}
 {"command": "key_up", "key": "Enter"}
 {"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 3, "column": 18, "length": 16}, "equals": "Glyph cap: 5000,"}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+4E00 to U+59B9"}
 {"command": "key_tap", "key": "Tab"}
 {"command": "wait_frames", "frames": 3}

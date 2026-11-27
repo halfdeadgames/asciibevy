@@ -32,6 +32,8 @@ const CELL_SIZE: UVec2 = UVec2::splat(16);
 const NOISE_FONT: GridFont = GridFont::named_static("atlas-noise-16x16");
 const CODE_POINTS_FONT: GridFont = GridFont::named_static("atlas-code-points-16x16");
 const HELP_LINE: &str = "Tab look  Space next  hold Enter fast";
+/// Where the limits text starts on the "Atlas full" row; drive scripts read it at this column.
+const LIMITS_COLUMN: usize = 18;
 
 /// Which generated font the art grid shows.
 #[derive(Reflect, Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +270,8 @@ fn update_overlay(
             layer_count: atlas.layer_count(),
             byte_size: atlas.byte_size(),
             is_full: atlas.is_full(),
+            glyph_cap: atlas.glyph_cap(),
+            maximum_layer_dimension: atlas.maximum_layer_dimension(),
         },
     );
     let (_, mut writer) = grids
@@ -294,6 +298,8 @@ struct AtlasStats {
     layer_count: u32,
     byte_size: u64,
     is_full: bool,
+    glyph_cap: Option<u32>,
+    maximum_layer_dimension: u32,
 }
 
 fn overlay_lines(state: &AtlasStressState, stats: &AtlasStats) -> [String; 5] {
@@ -312,14 +318,66 @@ fn overlay_lines(state: &AtlasStressState, stats: &AtlasStats) -> [String; 5] {
             "Atlas: {} of {} glyphs, {} layers, {} bytes",
             stats.glyph_count, stats.glyph_capacity, stats.layer_count, stats.byte_size
         ),
-        format!("Atlas full: {}", if stats.is_full { "yes" } else { "no" }),
+        format!(
+            "{:<LIMITS_COLUMN$}{}",
+            format!("Atlas full: {}", if stats.is_full { "yes" } else { "no" }),
+            limits_text(stats)
+        ),
         HELP_LINE.to_string(),
     ]
+}
+
+/// The limits set by the test environment variables, so a drive script run without them fails
+/// on this text instead of on growth results that only look like an atlas bug.
+fn limits_text(stats: &AtlasStats) -> String {
+    let glyph_cap = stats
+        .glyph_cap
+        .map_or_else(|| "none".to_string(), |cap| cap.to_string());
+    format!(
+        "Glyph cap: {glyph_cap}, layers up to {} pixels",
+        stats.maximum_layer_dimension
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stats_with_limits(glyph_cap: Option<u32>, maximum_layer_dimension: u32) -> AtlasStats {
+        AtlasStats {
+            glyph_count: 1,
+            glyph_capacity: 4096,
+            layer_count: 1,
+            byte_size: 0,
+            is_full: false,
+            glyph_cap,
+            maximum_layer_dimension,
+        }
+    }
+
+    #[test]
+    fn limits_start_at_the_limits_column_whether_full_or_not() {
+        let state = AtlasStressState::default();
+        for is_full in [false, true] {
+            let stats = AtlasStats {
+                is_full,
+                ..stats_with_limits(Some(5000), 2048)
+            };
+            let full_row = &overlay_lines(&state, &stats)[3];
+            assert_eq!(
+                &full_row[LIMITS_COLUMN..],
+                "Glyph cap: 5000, layers up to 2048 pixels"
+            );
+        }
+    }
+
+    #[test]
+    fn limits_say_none_without_a_glyph_cap() {
+        assert_eq!(
+            limits_text(&stats_with_limits(None, 32768)),
+            "Glyph cap: none, layers up to 32768 pixels"
+        );
+    }
 
     #[test]
     fn walk_skips_the_surrogates() {
