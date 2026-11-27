@@ -25,6 +25,11 @@
 //! resized to the sheet's cell size, so a sheet can hold only the glyphs it wants to change. A
 //! character that no font has draws the layout's fallback glyph.
 //!
+//! A font can also be drawn by code: implement [`GlyphGenerator`] and call
+//! `app.register_generated_font(GridFont::named_static("my-font"), cell_size, generator)`. The
+//! generator draws each glyph the first time a grid shows it; characters it declines come from
+//! the closest Saiksistt font like a sheet's missing glyphs.
+//!
 //! Each font's atlas may use at most [`font::GlyphAtlasSettings::memory_budget_bytes_per_font`]
 //! bytes of texture memory; insert that resource before the app runs to change it. When an atlas
 //! is full (that budget or the GPU's texture limits), characters it has no room for draw the
@@ -39,6 +44,7 @@ mod draw;
 // `CharacterOrder`) stay reachable by path without unused re-exports.
 pub mod font;
 mod font_atlas;
+mod glyph_generator;
 pub mod glyph_sheet;
 mod grid;
 mod grid_material;
@@ -54,6 +60,8 @@ use bevy_save_state::SaveStateAppExt;
 
 pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
 pub use font::{GlyphFonts, GridFont};
+pub(crate) use font_atlas::FontAtlases;
+pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use line::{DistanceMeasure, LineSteps, line_cells};
@@ -88,6 +96,7 @@ impl Plugin for TerminalPlugin {
             .init_resource::<font_atlas::FontAtlases>()
             .init_resource::<font::GlyphAtlasSettings>()
             .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
+            .init_resource::<glyph_generator::GeneratedFontRegistrations>()
             .register_saved_component::<TerminalGrid>()
             .register_rebuilt_component::<DirtyCells>()
             .register_saved_component::<GridFont>()

@@ -1,6 +1,7 @@
 //! One module per demo scene. Each registers its own spawner for `OnEnter` and its own keys, which
 //! only act while that scene is showing.
 
+mod atlas_stress;
 mod crossings;
 mod eighth_block_bars;
 mod fallback_sheet;
@@ -61,5 +62,6 @@ impl Plugin for ScenesPlugin {
         lines_and_distances::register(app);
         shapes::register(app);
         off_edge_and_ovals::register(app);
+        atlas_stress::register(app);
     }
 }

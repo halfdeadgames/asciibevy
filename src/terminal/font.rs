@@ -12,7 +12,9 @@
 //! use. The grid shader paints cell backgrounds itself, so no glyph is spent on them. A custom
 //! font also gets every character it lacks from the Saiksistt font whose cells look most like its
 //! own, resized to its cell size, so a sheet only needs to hold the glyphs it wants to change. A
-//! font that fails to load is logged and stays absent.
+//! generated font (see [`GlyphGenerator`](super::GlyphGenerator)) has no sheet: its glyph set is
+//! that closest Saiksistt font, and its generator draws glyphs on top of it on demand. A font that
+//! fails to load is logged and stays absent.
 
 use std::{
     borrow::Cow,
@@ -35,6 +37,7 @@ use super::character_list::{
     CharacterListError, first_row_with_wrong_length, first_slot_per_character, parse_character_list,
 };
 use super::font_atlas::{FontAtlas, FontAtlases};
+use super::glyph_generator::{GeneratedFontRegistrations, SharedGenerator};
 use super::glyph_sheet::{
     CODE_PAGE_437_SLOT_COUNT, CharacterOrder, GlyphSheetLayout, GlyphSheetRegistrations,
     GlyphSheetSource, SheetGeometry, code_page_437_slots, resize_nearest, restack_sheet,
@@ -343,6 +346,13 @@ pub enum FontLoadError {
         /// The largest width or height of a texture layer.
         maximum_dimension: u32,
     },
+    /// A generated font's cell has a zero side or a side beyond the texture size limit.
+    CellSizeOutOfRange {
+        /// Requested size of one cell in pixels.
+        cell_size: UVec2,
+        /// The largest width or height a cell may have.
+        maximum_dimension: u32,
+    },
     /// The glyph pixels could not be packed into the atlas.
     AtlasPacking {
         /// What went wrong.
@@ -446,6 +456,15 @@ impl fmt::Display for FontLoadError {
                  {maximum_dimension} pixels per side",
                 cell_size.x, cell_size.y
             ),
+            Self::CellSizeOutOfRange {
+                cell_size,
+                maximum_dimension,
+            } => write!(
+                formatter,
+                "cell size {}x{} is out of range; both sides must be between 1 and \
+                 {maximum_dimension} pixels",
+                cell_size.x, cell_size.y
+            ),
             Self::AtlasPacking { reason } => {
                 write!(formatter, "cannot pack the glyph atlas: {reason}")
             }
@@ -475,6 +494,7 @@ impl std::error::Error for FontLoadError {
             | Self::AtlasTooLarge { .. }
             | Self::AtlasBudgetTooSmall { .. }
             | Self::CellSizeUnusable { .. }
+            | Self::CellSizeOutOfRange { .. }
             | Self::AtlasPacking { .. }
             | Self::DuplicateName => None,
         }
@@ -606,7 +626,8 @@ impl CharacterSource<'_> {
 pub fn load_glyph_fonts(
     mut glyph_fonts: ResMut<GlyphFonts>,
     mut font_atlases: ResMut<FontAtlases>,
-    registrations: Res<GlyphSheetRegistrations>,
+    mut registrations: ResMut<GlyphSheetRegistrations>,
+    mut generated_registrations: ResMut<GeneratedFontRegistrations>,
     mut images: ResMut<Assets<Image>>,
     render_device: Option<Res<RenderDevice>>,
     settings: Res<GlyphAtlasSettings>,
@@ -645,12 +666,30 @@ pub fn load_glyph_fonts(
             continue;
         }
         match build_registered_set(source, &assets_folder, &builtins) {
-            Ok(set) => customs.push((font.clone(), set)),
+            Ok(set) => customs.push((font.clone(), set, None)),
             Err(error) => error!("failed to load font {}: {error}", font.name()),
         }
     }
-    for (font, set) in builtins.into_iter().chain(customs) {
-        match finish_font(font.name(), set, limits, budget, &mut images) {
+    for (font, cell_size, generator) in &generated_registrations.entries {
+        if !taken_names.insert(font.clone()) {
+            error!(
+                "failed to load font {}: {}",
+                font.name(),
+                FontLoadError::DuplicateName
+            );
+            continue;
+        }
+        if let Err(error) = check_generated_cell_size(*cell_size, limits) {
+            error!("failed to load font {}: {error}", font.name());
+            continue;
+        }
+        let set = build_generated_set(*cell_size, &builtins);
+        let generator = SharedGenerator::new(generator.clone());
+        customs.push((font.clone(), set, Some(generator)));
+    }
+    let builtins = builtins.into_iter().map(|(font, set)| (font, set, None));
+    for (font, set, generator) in builtins.chain(customs) {
+        match finish_font_with(font.name(), set, generator, limits, budget, &mut images) {
             Ok((loaded, font_atlas)) => {
                 let layout = font_atlas.layout();
                 let layer_size = layout.layer_size();
@@ -678,6 +717,22 @@ pub fn load_glyph_fonts(
             }
             Err(error) => error!("failed to load font {}: {error}", font.name()),
         }
+    }
+    registrations.fonts_loaded = true;
+    generated_registrations.fonts_loaded = true;
+}
+
+/// Rejects a size before any glyph is resized to it, so a huge size cannot allocate.
+fn check_generated_cell_size(cell_size: UVec2, limits: AtlasLimits) -> Result<(), FontLoadError> {
+    let maximum_dimension = limits.maximum_dimension;
+    let in_range = |side: u32| (1..=maximum_dimension).contains(&side);
+    if in_range(cell_size.x) && in_range(cell_size.y) {
+        Ok(())
+    } else {
+        Err(FontLoadError::CellSizeOutOfRange {
+            cell_size,
+            maximum_dimension,
+        })
     }
 }
 
@@ -721,12 +776,29 @@ fn build_registered_set(
         }
     };
     let mut set = build_custom_set(layout, assets_folder)?;
+    append_donor_glyphs(&mut set, builtins);
+    Ok(set)
+}
+
+/// The glyph set of a generated font: no sheet glyphs of its own, only the closest Saiksistt
+/// font's glyphs, resized to `cell_size`.
+fn build_generated_set(cell_size: UVec2, builtins: &[(GridFont, GlyphSet)]) -> GlyphSet {
+    let mut set = GlyphSet {
+        cell_size,
+        fallback_glyph: FALLBACK_GLYPH,
+        slots: Vec::new(),
+        pixels: Vec::new(),
+    };
+    append_donor_glyphs(&mut set, builtins);
+    set
+}
+
+fn append_donor_glyphs(set: &mut GlyphSet, builtins: &[(GridFont, GlyphSet)]) {
     let donor_sizes: Vec<UVec2> = builtins.iter().map(|(_, donor)| donor.cell_size).collect();
     // No donor only happens when every built-in failed, which was already logged.
     if let Some(index) = closest_cell_size(set.cell_size, &donor_sizes) {
         set.append_missing_from(&builtins[index].1);
     }
-    Ok(set)
 }
 
 /// Joins a layout's relative path onto the assets folder. Rejects absolute paths, drive or root
@@ -870,9 +942,22 @@ fn build_glyph_set(
 
 /// Checks the slot ceiling and builds the font's character map and its atlas, which starts with
 /// only the fallback glyph. The atlas texture is added to `images`.
+#[cfg(test)]
 fn finish_font(
     font_name: &str,
     set: GlyphSet,
+    limits: AtlasLimits,
+    budget: AtlasBudget,
+    images: &mut Assets<Image>,
+) -> Result<(LoadedFont, FontAtlas), FontLoadError> {
+    finish_font_with(font_name, set, None, limits, budget, images)
+}
+
+/// [`finish_font`] for a font that may have a generator drawing glyphs on demand.
+fn finish_font_with(
+    font_name: &str,
+    set: GlyphSet,
+    generator: Option<SharedGenerator>,
     limits: AtlasLimits,
     budget: AtlasBudget,
     images: &mut Assets<Image>,
@@ -887,10 +972,18 @@ fn finish_font(
     // A font without its fallback glyph draws slot 0 for missing characters, so that is the glyph
     // every atlas starts with.
     let fallback_slot = loaded.slot_for(loaded.fallback_glyph());
-    let font_atlas = FontAtlas::new(font_name, set.pixels, fallback_slot, growing_atlas, images)
-        .map_err(|error| FontLoadError::AtlasPacking {
-            reason: error.to_string(),
-        })?;
+    let fallback = (loaded.fallback_glyph(), fallback_slot);
+    let font_atlas = FontAtlas::new(
+        font_name,
+        set.pixels,
+        fallback,
+        generator,
+        growing_atlas,
+        images,
+    )
+    .map_err(|error| FontLoadError::AtlasPacking {
+        reason: error.to_string(),
+    })?;
     Ok((loaded, font_atlas))
 }
 
@@ -905,12 +998,36 @@ pub(crate) fn test_font_with_atlas(
     maximum_glyphs: Option<u32>,
 ) -> (LoadedFont, FontAtlas) {
     let set = glyph_set_with_fallback(cell_size, slots, fallback_glyph, 1);
+    finish_test_font(set, None, limits, maximum_glyphs)
+}
+
+/// [`test_font_with_atlas`] for a generated font whose `generator` draws on top of the slots.
+#[cfg(test)]
+pub(crate) fn test_generated_font_with_atlas(
+    cell_size: UVec2,
+    slots: &[Option<char>],
+    generator: std::sync::Arc<dyn super::glyph_generator::GlyphGenerator>,
+    limits: AtlasLimits,
+    maximum_glyphs: Option<u32>,
+) -> (LoadedFont, FontAtlas) {
+    let set = glyph_set_with_fallback(cell_size, slots, FALLBACK_GLYPH, 1);
+    let generator = SharedGenerator::new(generator);
+    finish_test_font(set, Some(generator), limits, maximum_glyphs)
+}
+
+#[cfg(test)]
+fn finish_test_font(
+    set: GlyphSet,
+    generator: Option<SharedGenerator>,
+    limits: AtlasLimits,
+    maximum_glyphs: Option<u32>,
+) -> (LoadedFont, FontAtlas) {
     let budget = AtlasBudget {
         maximum_bytes: u64::MAX,
         maximum_glyphs,
     };
     let mut images = Assets::<Image>::default();
-    finish_font("test-font", set, limits, budget, &mut images).unwrap()
+    finish_font_with("test-font", set, generator, limits, budget, &mut images).unwrap()
 }
 
 /// [`test_font_with_atlas`] with room for a few hundred glyphs of 8 by 16 pixels.
@@ -1046,9 +1163,16 @@ fn height_rank(target: UVec2, candidate: UVec2) -> (u32, bool) {
 
 #[cfg(test)]
 mod tests {
-    use bevy::render::render_resource::{Extent3d, TextureDimension};
+    use bevy::{
+        ecs::system::RunSystemOnce,
+        render::render_resource::{Extent3d, TextureDimension},
+    };
 
     use super::*;
+    use crate::terminal::{
+        GlyphSheetAppExt,
+        glyph_generator::{GlyphGenerator, GlyphPixels},
+    };
 
     fn glyph_set(cell_size: UVec2, characters: &[Option<char>], first_value: u8) -> GlyphSet {
         glyph_set_with_fallback(cell_size, characters, '?', first_value)
@@ -1376,6 +1500,82 @@ mod tests {
             source.slots(2, 6),
             Err(FontLoadError::SlotCountMismatch { .. })
         ));
+    }
+
+    struct DecliningGenerator;
+
+    impl GlyphGenerator for DecliningGenerator {
+        fn draw_glyph(&self, _character: char, _pixels: &mut GlyphPixels) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_generated_font_with_a_taken_name_is_skipped() {
+        let name = GridFont::named_static("generated-test");
+        let mut app = App::new();
+        app.register_generated_font(name.clone(), UVec2::new(8, 8), DecliningGenerator)
+            .register_generated_font(name.clone(), UVec2::new(8, 16), DecliningGenerator)
+            .register_generated_font(
+                GridFont::SAIKSISTT_8X8,
+                UVec2::new(4, 4),
+                DecliningGenerator,
+            );
+        let world = app.world_mut();
+        world.init_resource::<GlyphFonts>();
+        world.init_resource::<FontAtlases>();
+        world.init_resource::<GlyphAtlasSettings>();
+        world.init_resource::<GlyphSheetRegistrations>();
+        world.init_resource::<Assets<Image>>();
+
+        world.run_system_once(load_glyph_fonts).unwrap();
+
+        let fonts = world.resource::<GlyphFonts>();
+        assert_eq!(fonts.iter().count(), 5);
+        assert_eq!(fonts.get(&name).unwrap().cell_size(), UVec2::new(8, 8));
+        let builtin = fonts.get(&GridFont::SAIKSISTT_8X8).unwrap();
+        assert_eq!(builtin.cell_size(), UVec2::new(8, 8));
+        assert!(world.resource::<FontAtlases>().get(&name).is_some());
+    }
+
+    #[test]
+    fn generated_fonts_with_unusable_cell_sizes_are_skipped() {
+        let huge = GridFont::named_static("generated-huge");
+        let flat = GridFont::named_static("generated-flat");
+        let normal = GridFont::named_static("generated-normal");
+        let mut app = App::new();
+        app.register_generated_font(
+            huge.clone(),
+            UVec2::new(100_000, 100_000),
+            DecliningGenerator,
+        )
+        .register_generated_font(flat.clone(), UVec2::new(0, 16), DecliningGenerator)
+        .register_generated_font(normal.clone(), UVec2::new(16, 16), DecliningGenerator);
+        let world = app.world_mut();
+        world.init_resource::<GlyphFonts>();
+        world.init_resource::<FontAtlases>();
+        world.init_resource::<GlyphAtlasSettings>();
+        world.init_resource::<GlyphSheetRegistrations>();
+        world.init_resource::<Assets<Image>>();
+
+        world.run_system_once(load_glyph_fonts).unwrap();
+
+        let fonts = world.resource::<GlyphFonts>();
+        assert!(fonts.get(&huge).is_none());
+        assert!(fonts.get(&flat).is_none());
+        assert_eq!(fonts.get(&normal).unwrap().cell_size(), UVec2::new(16, 16));
+        assert!(world.resource::<GlyphSheetRegistrations>().fonts_loaded);
+    }
+
+    #[test]
+    fn cell_size_check_names_the_limit() {
+        let limits = atlas_limits(None);
+        let maximum_dimension = limits.maximum_dimension;
+        assert!(check_generated_cell_size(UVec2::splat(maximum_dimension), limits).is_ok());
+        let error =
+            check_generated_cell_size(UVec2::new(maximum_dimension + 1, 8), limits).unwrap_err();
+        assert!(matches!(error, FontLoadError::CellSizeOutOfRange { .. }));
+        assert!(error.to_string().contains("out of range"));
     }
 
     #[test]

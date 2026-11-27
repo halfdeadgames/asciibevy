@@ -1,0 +1,19 @@
+{"cmd": "wait_until_drawn"}
+{"cmd": "key_tap", "key": "Enter"}
+{"cmd": "key_tap", "key": "ArrowDown"}
+{"cmd": "key_tap", "key": "ArrowDown"}
+{"cmd": "key_tap", "key": "ArrowDown"}
+{"cmd": "key_down", "key": "Enter"}
+{"cmd": "wait_frames", "frames": 6}
+{"cmd": "key_up", "key": "Enter"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+4E00 to U+59B9"}
+{"cmd": "key_tap", "key": "Tab"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 3, "length": 14}, "equals": "Atlas full: no"}
+{"cmd": "key_tap", "key": "Space"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 3, "length": 15}, "equals": "Atlas full: yes"}
+{"cmd": "screenshot", "path": "screenshots/atlas-stress/glyph-cap-full.png"}
+{"cmd": "wait_frames", "frames": 5}
+{"cmd": "quit"}

@@ -1,0 +1,372 @@
+//! Draws tens of thousands of distinct generated glyphs, so the font atlas grows layer by layer
+//! and finally fills up. Space and Enter bring in new characters; the overlay reports the atlas.
+
+mod generators;
+
+use std::fmt;
+
+use bevy::{input::common_conditions::input_just_pressed, prelude::*};
+use bevy_save_state::SaveStateAppExt;
+use generators::{CodePointBoxGenerator, FIRST_GENERATED_CODE_POINT, NoiseGenerator};
+
+use crate::{
+    demo::{
+        DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, TextLayer, put_cell,
+        spawn_grid_pair,
+    },
+    terminal::{Cell, FontAtlases, GlyphFonts, GlyphSheetAppExt, GridCanvas, GridFont, GridWriter},
+};
+
+const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::AtlasStress);
+const COLUMNS: u32 = 79;
+const ROWS: u32 = 43;
+const OVERLAY_ROWS: u32 = 5;
+const ART_ROWS: u32 = ROWS - OVERLAY_ROWS;
+const BATCH_SIZE: usize = (COLUMNS * ART_ROWS) as usize;
+const LAST_CODE_POINT: u32 = 0x10_FFFF;
+const FIRST_SURROGATE: u32 = 0xD800;
+const LAST_SURROGATE: u32 = 0xDFFF;
+const ART_NAME: &str = "Atlas stress";
+const TEXT_NAME: &str = "Atlas stress text";
+const CELL_SIZE: UVec2 = UVec2::splat(16);
+const NOISE_FONT: GridFont = GridFont::named_static("atlas-noise-16x16");
+const CODE_POINTS_FONT: GridFont = GridFont::named_static("atlas-code-points-16x16");
+const HELP_LINE: &str = "Tab look  Space next  hold Enter fast";
+
+/// Which generated font the art grid shows.
+#[derive(Reflect, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtlasLook {
+    /// Random-looking pixel patterns.
+    #[default]
+    Noise,
+    /// Boxes holding each character's code point in hex.
+    CodePoints,
+}
+
+impl AtlasLook {
+    fn font(self) -> GridFont {
+        match self {
+            Self::Noise => NOISE_FONT,
+            Self::CodePoints => CODE_POINTS_FONT,
+        }
+    }
+
+    const fn other(self) -> Self {
+        match self {
+            Self::Noise => Self::CodePoints,
+            Self::CodePoints => Self::Noise,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Noise => "noise",
+            Self::CodePoints => "code points",
+        }
+    }
+}
+
+/// Where the scene's walk through Unicode stands.
+#[derive(Resource, Reflect, Clone, Debug, PartialEq, Eq)]
+#[reflect(Resource, Default)]
+pub struct AtlasStressState {
+    next_code_point: u32,
+    shown_first: u32,
+    shown_last: u32,
+    look: AtlasLook,
+}
+
+impl Default for AtlasStressState {
+    fn default() -> Self {
+        Self {
+            next_code_point: FIRST_GENERATED_CODE_POINT,
+            shown_first: FIRST_GENERATED_CODE_POINT,
+            shown_last: FIRST_GENERATED_CODE_POINT,
+            look: AtlasLook::default(),
+        }
+    }
+}
+
+impl AtlasStressState {
+    const fn end_reached(&self) -> bool {
+        self.next_code_point > LAST_CODE_POINT
+    }
+
+    /// The next screenful of characters, moving the walk past them. Empty at the end of Unicode.
+    fn advance(&mut self) -> Vec<char> {
+        let batch = take_batch(self.next_code_point, BATCH_SIZE);
+        self.next_code_point = batch.next;
+        if let (Some(first), Some(last)) = (batch.characters.first(), batch.characters.last()) {
+            self.shown_first = u32::from(*first);
+            self.shown_last = u32::from(*last);
+        }
+        batch.characters
+    }
+}
+
+struct Batch {
+    characters: Vec<char>,
+    next: u32,
+}
+
+/// The character at `code_point`, or the first one after the surrogates when it is a surrogate,
+/// and the code point that follows it. `None` past the end of Unicode.
+fn character_at_or_after(code_point: u32) -> Option<(char, u32)> {
+    let start = if (FIRST_SURROGATE..=LAST_SURROGATE).contains(&code_point) {
+        LAST_SURROGATE + 1
+    } else {
+        code_point
+    };
+    char::from_u32(start).map(|character| (character, start + 1))
+}
+
+fn take_batch(start: u32, count: usize) -> Batch {
+    let mut characters = Vec::with_capacity(count);
+    let mut next = start;
+    while characters.len() < count {
+        let Some((character, after)) = character_at_or_after(next) else {
+            break;
+        };
+        characters.push(character);
+        next = after;
+    }
+    Batch { characters, next }
+}
+
+#[derive(Debug)]
+enum AtlasStressError {
+    GridMissing(&'static str),
+}
+
+impl fmt::Display for AtlasStressError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GridMissing(name) => write!(formatter, "the grid {name} is not spawned"),
+        }
+    }
+}
+
+impl std::error::Error for AtlasStressError {}
+
+/// Registers the atlas stress scene and its two generated fonts.
+pub fn register(app: &mut App) {
+    app.register_generated_font(NOISE_FONT, CELL_SIZE, NoiseGenerator)
+        .register_generated_font(CODE_POINTS_FONT, CELL_SIZE, CodePointBoxGenerator)
+        .register_type::<AtlasLook>()
+        .init_resource::<AtlasStressState>()
+        .register_saved_resource::<AtlasStressState>()
+        .init_resource::<FastFillArmed>()
+        .add_systems(OnEnter(SCREEN), spawn_atlas_stress)
+        .add_systems(
+            Update,
+            (
+                arm_fast_fill,
+                switch_look.run_if(input_just_pressed(KeyCode::Tab)),
+                fill_next_batch.run_if(fill_requested),
+                update_overlay,
+            )
+                .chain()
+                .run_if(in_state(SCREEN)),
+        );
+}
+
+/// Whether holding Enter fills batches. The Enter press that opened the scene from the menu is
+/// still held for its first frames, so fast fill waits until Enter has been released once.
+#[derive(Resource, Default)]
+struct FastFillArmed(bool);
+
+fn arm_fast_fill(keys: Res<ButtonInput<KeyCode>>, mut armed: ResMut<FastFillArmed>) {
+    if !armed.0 && !keys.pressed(KeyCode::Enter) {
+        armed.0 = true;
+    }
+}
+
+fn fill_requested(keys: Res<ButtonInput<KeyCode>>, armed: Res<FastFillArmed>) -> bool {
+    keys.just_pressed(KeyCode::Space) || (armed.0 && keys.pressed(KeyCode::Enter))
+}
+
+fn spawn_atlas_stress(
+    commands: Commands,
+    fonts: Res<GlyphFonts>,
+    mut state: ResMut<AtlasStressState>,
+    mut armed: ResMut<FastFillArmed>,
+) -> Result {
+    *state = AtlasStressState::default();
+    armed.0 = false;
+    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
+    let text = TextLayer::new(&overlay_font, COLUMNS, OVERLAY_ROWS);
+    let art = build_art(&state.advance())?;
+    spawn_grid_pair(commands, ART_NAME, state.look.font(), art, text);
+    Ok(())
+}
+
+fn build_art(characters: &[char]) -> Result<GridCanvas, DemoError> {
+    let mut canvas = GridCanvas::new(COLUMNS, ROWS, Cell::default());
+    for (x, y, cell) in art_cells(characters) {
+        put_cell(&mut canvas, x, y, cell)?;
+    }
+    Ok(canvas)
+}
+
+/// One cell per art position, row by row; positions past the characters are blank.
+fn art_cells(characters: &[char]) -> impl Iterator<Item = (u32, u32, Cell)> + '_ {
+    (0..COLUMNS * ART_ROWS).map(move |index| {
+        let character = characters.get(index as usize).copied().unwrap_or(' ');
+        let cell = Cell::new(character, Color::WHITE, Color::BLACK);
+        (index % COLUMNS, OVERLAY_ROWS + index / COLUMNS, cell)
+    })
+}
+
+fn switch_look(
+    mut state: ResMut<AtlasStressState>,
+    grids: Query<(Entity, &Name)>,
+    mut commands: Commands,
+) -> Result {
+    let entity = grids
+        .iter()
+        .find_map(|(entity, name)| (name.as_str() == ART_NAME).then_some(entity))
+        .ok_or(AtlasStressError::GridMissing(ART_NAME))?;
+    state.look = state.look.other();
+    // Inserting (not mutating in place) is what makes the layers rebuild for the new font.
+    commands.entity(entity).insert(state.look.font());
+    Ok(())
+}
+
+fn fill_next_batch(
+    mut state: ResMut<AtlasStressState>,
+    mut grids: Query<(&Name, GridWriter)>,
+) -> Result {
+    if state.end_reached() {
+        return Ok(());
+    }
+    let (_, mut writer) = grids
+        .iter_mut()
+        .find(|(name, _)| name.as_str() == ART_NAME)
+        .ok_or(AtlasStressError::GridMissing(ART_NAME))?;
+    for (x, y, cell) in art_cells(&state.advance()) {
+        if !writer.set(x, y, cell) {
+            Err(DemoError::CellOutsideGrid { x, y })?;
+        }
+    }
+    Ok(())
+}
+
+fn update_overlay(
+    state: Res<AtlasStressState>,
+    atlases: Res<FontAtlases>,
+    mut grids: Query<(&Name, GridWriter)>,
+) -> Result {
+    let font = state.look.font();
+    let atlas = atlases
+        .get(&font)
+        .ok_or_else(|| DemoError::FontNotLoaded(font.clone()))?;
+    let lines = overlay_lines(
+        &state,
+        &AtlasStats {
+            glyph_count: atlas.glyph_count(),
+            glyph_capacity: atlas.glyph_capacity(),
+            layer_count: atlas.layer_count(),
+            byte_size: atlas.byte_size(),
+            is_full: atlas.is_full(),
+        },
+    );
+    let (_, mut writer) = grids
+        .iter_mut()
+        .find(|(name, _)| name.as_str() == TEXT_NAME)
+        .ok_or(AtlasStressError::GridMissing(TEXT_NAME))?;
+    let width = writer.width() as usize;
+    for (row, line) in (0..).zip(lines) {
+        // Padding overwrites the longer text of an earlier frame.
+        writer.write_text(
+            0,
+            row,
+            &format!("{line:<width$}"),
+            Color::WHITE,
+            Color::BLACK,
+        );
+    }
+    Ok(())
+}
+
+struct AtlasStats {
+    glyph_count: u32,
+    glyph_capacity: u32,
+    layer_count: u32,
+    byte_size: u64,
+    is_full: bool,
+}
+
+fn overlay_lines(state: &AtlasStressState, stats: &AtlasStats) -> [String; 5] {
+    let end_note = if state.end_reached() {
+        "  end of Unicode"
+    } else {
+        ""
+    };
+    [
+        format!("Look: {}", state.look.label()),
+        format!(
+            "Characters U+{:04X} to U+{:04X}{end_note}",
+            state.shown_first, state.shown_last
+        ),
+        format!(
+            "Atlas: {} of {} glyphs, {} layers, {} bytes",
+            stats.glyph_count, stats.glyph_capacity, stats.layer_count, stats.byte_size
+        ),
+        format!("Atlas full: {}", if stats.is_full { "yes" } else { "no" }),
+        HELP_LINE.to_string(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_skips_the_surrogates() {
+        let batch = take_batch(0xD7FF, 3);
+        assert_eq!(batch.characters, ['\u{D7FF}', '\u{E000}', '\u{E001}']);
+        assert_eq!(batch.next, 0xE002);
+    }
+
+    #[test]
+    fn walk_starting_inside_the_surrogates_jumps_past_them() {
+        let batch = take_batch(0xD900, 1);
+        assert_eq!(batch.characters, ['\u{E000}']);
+    }
+
+    #[test]
+    fn walk_stops_at_the_end_of_unicode() {
+        let batch = take_batch(0x10_FFFE, 5);
+        assert_eq!(batch.characters, ['\u{10FFFE}', '\u{10FFFF}']);
+        assert_eq!(batch.next, LAST_CODE_POINT + 1);
+        let after = take_batch(batch.next, 5);
+        assert!(after.characters.is_empty());
+        assert_eq!(after.next, LAST_CODE_POINT + 1);
+    }
+
+    #[test]
+    fn state_advances_by_a_full_screen_and_stops_at_the_end() {
+        let mut state = AtlasStressState::default();
+        assert_eq!(state.advance().len(), BATCH_SIZE);
+        assert_eq!(state.shown_first, FIRST_GENERATED_CODE_POINT);
+        assert_eq!(
+            state.next_code_point,
+            FIRST_GENERATED_CODE_POINT + COLUMNS * ART_ROWS
+        );
+        state.next_code_point = LAST_CODE_POINT + 1;
+        let shown = (state.shown_first, state.shown_last);
+        assert!(state.advance().is_empty());
+        assert!(state.end_reached());
+        assert_eq!((state.shown_first, state.shown_last), shown);
+    }
+
+    #[test]
+    fn art_cells_cover_the_art_rows_and_pad_with_blanks() {
+        let cells: Vec<_> = art_cells(&['a']).collect();
+        assert_eq!(cells.len(), BATCH_SIZE);
+        assert_eq!((cells[0].0, cells[0].1), (0, OVERLAY_ROWS));
+        assert_eq!(cells[0].2.glyph, 'a');
+        let last = cells.last().map(|(x, y, _)| (*x, *y));
+        assert_eq!(last, Some((COLUMNS - 1, ROWS - 1)));
+    }
+}

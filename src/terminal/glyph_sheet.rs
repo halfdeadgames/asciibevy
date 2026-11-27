@@ -20,13 +20,19 @@
 //!
 //! `margin` and `spacing` default to 0 and `fallback_glyph` to `?`. Paths are relative to the
 //! assets folder. Register the file with [`GlyphSheetAppExt::register_glyph_sheet`].
+//!
+//! A font with no sheet at all, whose glyphs a [`GlyphGenerator`] draws in code, is registered with
+//! [`GlyphSheetAppExt::register_generated_font`].
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Deserializer};
 
-use super::font::GridFont;
+use super::{
+    font::GridFont,
+    glyph_generator::{GeneratedFontRegistrations, GlyphGenerator},
+};
 
 /// Slots in the standard code page 437 table.
 pub const CODE_PAGE_437_SLOT_COUNT: usize = 256;
@@ -236,6 +242,20 @@ pub enum GlyphSheetSource {
 #[derive(Resource, Default, Debug)]
 pub struct GlyphSheetRegistrations {
     entries: Vec<(GridFont, GlyphSheetSource)>,
+    /// Set once `load_glyph_fonts` has read the entries.
+    pub(crate) fonts_loaded: bool,
+}
+
+/// Warns and returns true when a registration comes after fonts were loaded, so it is ignored.
+pub(crate) fn warn_if_registered_late(fonts_loaded: bool, font: &GridFont) -> bool {
+    if fonts_loaded {
+        warn!(
+            "font {} was registered after fonts loaded and will be ignored; register fonts \
+             before the app runs",
+            font.name()
+        );
+    }
+    fonts_loaded
 }
 
 impl GlyphSheetRegistrations {
@@ -252,14 +272,41 @@ pub trait GlyphSheetAppExt {
     /// font. A name that is a Saiksistt name or is registered twice is reported at load, and the
     /// later registration is skipped.
     fn register_glyph_sheet(&mut self, font: GridFont, source: GlyphSheetSource) -> &mut Self;
+
+    /// Registers a font whose glyphs `generator` draws on demand. Characters it does not draw
+    /// come from the closest Saiksistt font, like a custom sheet's missing glyphs. Like sheets,
+    /// it loads in `TerminalStartup`, and a name that is taken is reported at load and skipped.
+    fn register_generated_font(
+        &mut self,
+        font: GridFont,
+        cell_size: UVec2,
+        generator: impl GlyphGenerator,
+    ) -> &mut Self;
 }
 
 impl GlyphSheetAppExt for App {
     fn register_glyph_sheet(&mut self, font: GridFont, source: GlyphSheetSource) -> &mut Self {
-        self.world_mut()
-            .get_resource_or_insert_with(GlyphSheetRegistrations::default)
+        let mut registrations = self
+            .world_mut()
+            .get_resource_or_insert_with(GlyphSheetRegistrations::default);
+        warn_if_registered_late(registrations.fonts_loaded, &font);
+        registrations.entries.push((font, source));
+        self
+    }
+
+    fn register_generated_font(
+        &mut self,
+        font: GridFont,
+        cell_size: UVec2,
+        generator: impl GlyphGenerator,
+    ) -> &mut Self {
+        let mut registrations = self
+            .world_mut()
+            .get_resource_or_insert_with(GeneratedFontRegistrations::default);
+        warn_if_registered_late(registrations.fonts_loaded, &font);
+        registrations
             .entries
-            .push((font, source));
+            .push((font, cell_size, Arc::new(generator)));
         self
     }
 }
@@ -270,6 +317,26 @@ mod tests {
     use crate::terminal::character_list::parse_character_list;
 
     const LIST_8X16: &str = include_str!("../../assets/fonts/saiksistt/saiksistt-8x16.txt");
+
+    #[test]
+    fn late_registration_is_detected_and_stored() {
+        let font = GridFont::named_static("late-font");
+        assert!(!warn_if_registered_late(false, &font));
+        assert!(warn_if_registered_late(true, &font));
+
+        let mut app = App::new();
+        app.world_mut().insert_resource(GlyphSheetRegistrations {
+            fonts_loaded: true,
+            ..default()
+        });
+        app.register_glyph_sheet(
+            font,
+            GlyphSheetSource::LayoutFile(PathBuf::from("late.ron")),
+        );
+        let registrations = app.world().resource::<GlyphSheetRegistrations>();
+        assert!(registrations.fonts_loaded);
+        assert_eq!(registrations.entries().len(), 1);
+    }
 
     fn geometry(cell: u32, margin: u32, spacing: u32) -> SheetGeometry {
         SheetGeometry {

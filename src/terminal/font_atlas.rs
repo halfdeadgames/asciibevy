@@ -5,12 +5,19 @@
 //! Cell data holds atlas spots, not sheet slots; a spot never moves once handed out.
 //!
 //! New glyphs reach the GPU as small writes ([`GlyphUpload`]). When the atlas grows, the whole
-//! texture is rebuilt once per frame from the font's sheet copy and the list of sheet slots in each
+//! texture is rebuilt once per frame from the font's sheet copy and the list of glyph keys in each
 //! spot, keeping the same image handle, and every material that uses it learns the new size. No
 //! packed copy of the atlas stays in memory: each rebuilt buffer moves into the image, which the
 //! main world frees after the upload.
+//!
+//! A glyph key is either a sheet slot or, for a generated font, a character its generator draws.
+//! The generator is asked once per new character; a rebuild asks it again for every generated
+//! glyph, which is why it must be deterministic. No copy of generated pixels is kept.
 
-use std::{collections::HashMap, fmt};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use bevy::prelude::*;
 
@@ -18,11 +25,21 @@ use super::{
     atlas::{AtlasLayout, AtlasPosition, atlas_image},
     atlas_upload::{GlyphUpload, TextureSize},
     font::{GridFont, LoadedFont},
+    glyph_generator::SharedGenerator,
     grid_material::{GridMaterial, GridMaterialSettings},
     growing_atlas::{AddGlyphError, GrowingAtlas},
 };
 
 const BYTES_PER_PIXEL: usize = 4;
+
+/// What fills one atlas spot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum GlyphKey {
+    /// The glyph in this slot of the font's sheet copy.
+    SheetSlot(u32),
+    /// The glyph the font's generator draws for this character.
+    Generated(char),
+}
 
 /// The atlas texture after growth, ready to replace the old one.
 pub(crate) struct AtlasRebuild {
@@ -42,9 +59,12 @@ pub(crate) struct FontAtlas {
     // One RGBA glyph per sheet slot, stacked in slot order.
     slot_pixels: Vec<u8>,
     glyph_bytes: usize,
-    spot_by_slot: HashMap<u32, u32>,
-    // The sheet slot held by each spot, in spot order.
-    slot_by_spot: Vec<u32>,
+    spot_by_key: HashMap<GlyphKey, u32>,
+    // The key held by each spot, in spot order.
+    key_by_spot: Vec<GlyphKey>,
+    generator: Option<SharedGenerator>,
+    // Characters the generator declined, so they are not offered to it again.
+    declined_characters: HashSet<char>,
     fallback_spot: u32,
     image: Handle<Image>,
     pending_uploads: Vec<GlyphUpload>,
@@ -56,6 +76,7 @@ pub(crate) struct FontAtlas {
     records_uploads: bool,
     full_warning_logged: bool,
     broken_glyph_warning_logged: bool,
+    generator_declined_warning_logged: bool,
     rebuild_count: u32,
 }
 
@@ -161,43 +182,101 @@ fn place_glyph(buffer: &mut [u8], layout: &AtlasLayout, position: AtlasPosition,
     }
 }
 
-/// The packed atlas pixels (`layout.byte_size()` bytes): the sheet glyph of `slot_by_spot[spot]`
-/// at each spot, and transparent pixels elsewhere.
+/// A packed atlas buffer, and whether the generator declined a glyph it drew before.
+struct AtlasPixels {
+    buffer: Vec<u8>,
+    generator_declined: bool,
+}
+
+/// The packed atlas pixels (`layout.byte_size()` bytes): the glyph of `key_by_spot[spot]` at each
+/// spot, and transparent pixels elsewhere. A generated glyph the generator now declines stays
+/// transparent.
 fn build_atlas_pixels(
     layout: &AtlasLayout,
     slot_pixels: &[u8],
-    slot_by_spot: &[u32],
-) -> Result<Vec<u8>, FontAtlasError> {
+    key_by_spot: &[GlyphKey],
+    generator: Option<&SharedGenerator>,
+) -> Result<AtlasPixels, FontAtlasError> {
     let glyph_bytes = glyph_byte_count(layout);
     let mut buffer = allocate_zeroed(layout.byte_size())?;
-    for (spot, slot) in (0_u32..).zip(slot_by_spot) {
-        let glyph = cut_glyph(slot_pixels, glyph_bytes, *slot)?;
-        place_glyph(&mut buffer, layout, layout.position(spot), glyph);
+    let mut generator_declined = false;
+    for (spot, key) in (0_u32..).zip(key_by_spot) {
+        let position = layout.position(spot);
+        match key {
+            GlyphKey::SheetSlot(slot) => {
+                let glyph = cut_glyph(slot_pixels, glyph_bytes, *slot)?;
+                place_glyph(&mut buffer, layout, position, glyph);
+            }
+            GlyphKey::Generated(character) => {
+                let drawn =
+                    generator.and_then(|generator| generator.draw(*character, layout.cell_size()));
+                match drawn {
+                    Some(glyph) => place_glyph(&mut buffer, layout, position, &glyph),
+                    None => generator_declined = true,
+                }
+            }
+        }
     }
-    Ok(buffer)
+    Ok(AtlasPixels {
+        buffer,
+        generator_declined,
+    })
+}
+
+/// The key of the fallback glyph: the generator's drawing of `character` if it has one, else the
+/// font's fallback slot.
+fn fallback_key(
+    generator: Option<&SharedGenerator>,
+    cell_size: UVec2,
+    character: char,
+    slot: u32,
+) -> GlyphKey {
+    let drawn = generator.is_some_and(|generator| generator.draw(character, cell_size).is_some());
+    if drawn {
+        GlyphKey::Generated(character)
+    } else {
+        GlyphKey::SheetSlot(slot)
+    }
 }
 
 impl FontAtlas {
-    /// Starts the atlas of `font_name` with only the glyph in `fallback_slot`, as spot 0, and adds
-    /// its texture to `images`.
+    /// Starts the atlas of `font_name` with only the fallback glyph, as spot 0, and adds its
+    /// texture to `images`. The fallback glyph is `generator`'s drawing of `fallback_character`
+    /// if it draws one, else the glyph in `fallback_slot`.
     ///
     /// # Errors
     ///
-    /// Returns an error when the sheet has no glyph for `fallback_slot` or the atlas cannot hold
-    /// even one glyph.
+    /// Returns an error when the fallback glyph comes from the sheet and the sheet has no glyph
+    /// for `fallback_slot`, or the atlas cannot hold even one glyph.
     pub(crate) fn new(
         font_name: &str,
         slot_pixels: Vec<u8>,
-        fallback_slot: u32,
+        fallback: (char, u32),
+        generator: Option<SharedGenerator>,
         mut atlas: GrowingAtlas,
         images: &mut Assets<Image>,
     ) -> Result<Self, FontAtlasError> {
+        let (fallback_character, fallback_slot) = fallback;
         let glyph_bytes = glyph_byte_count(atlas.layout());
-        cut_glyph(&slot_pixels, glyph_bytes, fallback_slot)?;
+        let cell_size = atlas.layout().cell_size();
+        let fallback_key = fallback_key(
+            generator.as_ref(),
+            cell_size,
+            fallback_character,
+            fallback_slot,
+        );
+        if let GlyphKey::SheetSlot(slot) = fallback_key {
+            cut_glyph(&slot_pixels, glyph_bytes, slot)?;
+        }
         let fallback_spot = atlas.add_glyph()?.glyph_index;
-        let slot_by_spot = vec![fallback_slot];
-        let pixels = build_atlas_pixels(atlas.layout(), &slot_pixels, &slot_by_spot)?;
-        let image = images.add(atlas_image(atlas.layout(), pixels));
+        let key_by_spot = vec![fallback_key];
+        let built = build_atlas_pixels(
+            atlas.layout(),
+            &slot_pixels,
+            &key_by_spot,
+            generator.as_ref(),
+        )?;
+        let image = images.add(atlas_image(atlas.layout(), built.buffer));
         let sent_layout = *atlas.layout();
         Ok(Self {
             font_name: font_name.to_owned(),
@@ -205,8 +284,10 @@ impl FontAtlas {
             sent_layout,
             slot_pixels,
             glyph_bytes,
-            spot_by_slot: HashMap::from([(fallback_slot, fallback_spot)]),
-            slot_by_spot,
+            spot_by_key: HashMap::from([(fallback_key, fallback_spot)]),
+            key_by_spot,
+            generator,
+            declined_characters: HashSet::new(),
             fallback_spot,
             image,
             pending_uploads: Vec::new(),
@@ -215,6 +296,7 @@ impl FontAtlas {
             records_uploads: false,
             full_warning_logged: false,
             broken_glyph_warning_logged: false,
+            generator_declined_warning_logged: false,
             rebuild_count: 0,
         })
     }
@@ -247,24 +329,68 @@ impl FontAtlas {
     /// A character the font lacks draws the fallback glyph. When the atlas is full, or the
     /// glyph's data is broken, the fallback spot is returned too, and each cause is logged once
     /// per font.
+    ///
+    /// A generated font asks its generator first. A character the generator draws gets its glyph
+    /// from it; any other character is looked up in the font's sheet copy.
     pub(crate) fn spot_for_character(&mut self, font: &LoadedFont, character: char) -> u32 {
+        if let Some(spot) = self.generated_spot(character) {
+            return spot;
+        }
         self.spot_for_slot(font.slot_for(character))
     }
 
+    /// The spot of a glyph the generator draws for `character`, or `None` when the font has no
+    /// generator or the generator declines the character.
+    fn generated_spot(&mut self, character: char) -> Option<u32> {
+        let generator = self.generator.as_ref()?;
+        let key = GlyphKey::Generated(character);
+        if let Some(spot) = self.spot_by_key.get(&key) {
+            return Some(*spot);
+        }
+        if self.declined_characters.contains(&character) {
+            return None;
+        }
+        let Some(pixels) = generator.draw(character, self.sent_cell_size()) else {
+            self.declined_characters.insert(character);
+            return None;
+        };
+        Some(self.spot_for_new_glyph(key, pixels))
+    }
+
+    fn sent_cell_size(&self) -> UVec2 {
+        self.sent_layout.cell_size()
+    }
+
     fn spot_for_slot(&mut self, slot: u32) -> u32 {
-        if let Some(spot) = self.spot_by_slot.get(&slot) {
+        let key = GlyphKey::SheetSlot(slot);
+        if let Some(spot) = self.spot_by_key.get(&key) {
             return *spot;
         }
-        match self.add_slot(slot) {
-            Ok(spot) => spot,
-            Err(error) => {
-                self.warn_once(&error);
-                // Remembered so later draws skip the failed add; the slot keeps drawing the
-                // fallback glyph, so no spot moves.
-                self.spot_by_slot.insert(slot, self.fallback_spot);
-                self.fallback_spot
-            }
+        match self.sheet_glyph_pixels(slot) {
+            Ok(pixels) => self.spot_for_new_glyph(key, pixels),
+            Err(error) => self.remember_fallback(key, &error),
         }
+    }
+
+    fn sheet_glyph_pixels(&self, slot: u32) -> Result<Vec<u8>, AddGlyphError> {
+        self.check_can_add()?;
+        Ok(cut_glyph(&self.slot_pixels, self.glyph_bytes, slot)?.to_vec())
+    }
+
+    /// Adds the glyph for `key`, or gives the fallback spot and logs why it could not be added.
+    fn spot_for_new_glyph(&mut self, key: GlyphKey, pixels: Vec<u8>) -> u32 {
+        match self.add_glyph(key, pixels) {
+            Ok(spot) => spot,
+            Err(error) => self.remember_fallback(key, &error),
+        }
+    }
+
+    /// Remembered so later draws skip the failed add; the key keeps drawing the fallback glyph,
+    /// so no spot moves.
+    fn remember_fallback(&mut self, key: GlyphKey, error: &AddGlyphError) -> u32 {
+        self.warn_once(error);
+        self.spot_by_key.insert(key, self.fallback_spot);
+        self.fallback_spot
     }
 
     fn warn_once(&mut self, error: &AddGlyphError) {
@@ -287,14 +413,18 @@ impl FontAtlas {
         }
     }
 
-    fn add_slot(&mut self, slot: u32) -> Result<u32, AddGlyphError> {
+    fn check_can_add(&self) -> Result<(), AddGlyphError> {
         if self.rebuild_failed {
             return Err(AddGlyphError::AtlasFull);
         }
-        let glyph_pixels = cut_glyph(&self.slot_pixels, self.glyph_bytes, slot)?;
+        Ok(())
+    }
+
+    fn add_glyph(&mut self, key: GlyphKey, glyph_pixels: Vec<u8>) -> Result<u32, AddGlyphError> {
+        self.check_can_add()?;
         let added = self.atlas.add_glyph()?;
-        self.spot_by_slot.insert(slot, added.glyph_index);
-        self.slot_by_spot.push(slot);
+        self.spot_by_key.insert(key, added.glyph_index);
+        self.key_by_spot.push(key);
         self.grew |= added.grew;
         if self.records_uploads && added.glyph_index < self.glyph_capacity() {
             // Spots keep their position across growth, so the position is right for the sent
@@ -305,7 +435,7 @@ impl FontAtlas {
                 layer: added.position.layer,
                 origin: added.position.pixel_origin,
                 size: self.sent_layout.cell_size(),
-                pixels: glyph_pixels.to_vec(),
+                pixels: glyph_pixels,
             });
         }
         Ok(added.glyph_index)
@@ -337,15 +467,23 @@ impl FontAtlas {
             return Ok(None);
         }
         let layout = *self.atlas.layout();
-        let pixels = build_atlas_pixels(&layout, &self.slot_pixels, &self.slot_by_spot)
-            .inspect_err(|_| self.abandon_rebuild())?;
+        let built = build_atlas_pixels(
+            &layout,
+            &self.slot_pixels,
+            &self.key_by_spot,
+            self.generator.as_ref(),
+        )
+        .inspect_err(|_| self.abandon_rebuild())?;
+        if built.generator_declined {
+            self.warn_generator_declined_once();
+        }
         // The full texture already holds every queued glyph.
         self.pending_uploads.clear();
         self.grew = false;
         self.rebuild_count += 1;
         self.sent_layout = layout;
         Ok(Some(AtlasRebuild {
-            image: atlas_image(&layout, pixels),
+            image: atlas_image(&layout, built.buffer),
             layout,
             glyph_capacity: capacity_of(&layout),
             rebuild_count: self.rebuild_count,
@@ -356,12 +494,39 @@ impl FontAtlas {
     fn abandon_rebuild(&mut self) {
         self.rebuild_failed = true;
         let sent_capacity = self.glyph_capacity() as usize;
-        for slot in self
-            .slot_by_spot
-            .drain(sent_capacity.min(self.slot_by_spot.len())..)
+        for key in self
+            .key_by_spot
+            .drain(sent_capacity.min(self.key_by_spot.len())..)
         {
-            self.spot_by_slot.insert(slot, self.fallback_spot);
+            self.spot_by_key.insert(key, self.fallback_spot);
         }
+    }
+
+    fn warn_generator_declined_once(&mut self) {
+        if std::mem::replace(&mut self.generator_declined_warning_logged, true) {
+            return;
+        }
+        warn!(
+            "font {}: its generator declined a glyph it drew before, so the glyph is blank; a \
+             generator must draw the same characters every time",
+            self.font_name
+        );
+    }
+
+    /// The texture layers the atlas needs, counting growth that is not yet sent.
+    pub(crate) fn layer_count(&self) -> u32 {
+        self.atlas.layout().layer_count()
+    }
+
+    /// The bytes of texture memory the atlas uses, counting growth that is not yet sent.
+    pub(crate) fn byte_size(&self) -> u64 {
+        self.atlas.byte_size()
+    }
+
+    /// Whether the atlas has run out of room: an add failed with the atlas full, or a rebuild
+    /// failed and the atlas stopped growing.
+    pub(crate) fn is_full(&self) -> bool {
+        self.full_warning_logged || self.rebuild_failed
     }
 }
 
@@ -385,6 +550,11 @@ impl FontAtlases {
         for atlas in self.atlases.values_mut() {
             atlas.records_uploads = records_uploads;
         }
+    }
+
+    /// The atlas of `font` for reading, or `None` if the font failed to load.
+    pub(crate) fn get(&self, font: &GridFont) -> Option<&FontAtlas> {
+        self.atlases.get(font)
     }
 
     /// The atlas of `font`, or `None` if the font failed to load.
@@ -502,8 +672,16 @@ fn update_material_settings(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    };
+
     use super::*;
-    use crate::terminal::font::test_font_with_atlas;
+    use crate::terminal::{
+        font::{test_font_with_atlas, test_generated_font_with_atlas},
+        glyph_generator::{GlyphGenerator, GlyphPixels},
+    };
 
     const SLOTS: [Option<char>; 8] = [
         Some('a'),
@@ -604,7 +782,7 @@ mod tests {
         let (font, mut atlas) = font_and_atlas(Some(2));
         atlas.spot_for_character(&font, 'a');
         assert_eq!(atlas.spot_for_character(&font, 'b'), 0);
-        assert_eq!(atlas.spot_by_slot.get(&1), Some(&0));
+        assert_eq!(atlas.spot_by_key.get(&GlyphKey::SheetSlot(1)), Some(&0));
         assert_eq!(atlas.spot_for_character(&font, 'b'), 0);
         assert_eq!(atlas.spot_for_character(&font, 'a'), 1);
     }
@@ -741,9 +919,9 @@ mod tests {
         assert_eq!(data.len() as u64, rebuild.layout.byte_size());
 
         for spot in 0..rebuild.glyph_capacity {
-            let expected = match atlas.slot_by_spot.get(spot as usize) {
-                Some(slot) => u8::try_from(*slot + 1).unwrap(),
-                None => 0,
+            let expected = match atlas.key_by_spot.get(spot as usize) {
+                Some(GlyphKey::SheetSlot(slot)) => u8::try_from(*slot + 1).unwrap(),
+                _ => 0,
             };
             let position = rebuild.layout.position(spot);
             let layer_size = rebuild.layout.layer_size();
@@ -760,8 +938,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(atlas.slot_by_spot.len(), 30);
-        assert_eq!(atlas.slot_by_spot[0], 15);
+        assert_eq!(atlas.key_by_spot.len(), 30);
+        assert_eq!(atlas.key_by_spot[0], GlyphKey::SheetSlot(15));
     }
 
     #[test]
@@ -770,9 +948,12 @@ mod tests {
         let slot_without_pixels = 99;
         assert_eq!(atlas.spot_for_slot(slot_without_pixels), 0);
         assert_eq!(atlas.glyph_count(), 1);
-        assert_eq!(atlas.slot_by_spot, vec![7]);
+        assert_eq!(atlas.key_by_spot, vec![GlyphKey::SheetSlot(7)]);
         assert_eq!(atlas.spot_for_character(&font, 'a'), 1);
-        assert_eq!(atlas.slot_by_spot, vec![7, 0]);
+        assert_eq!(
+            atlas.key_by_spot,
+            vec![GlyphKey::SheetSlot(7), GlyphKey::SheetSlot(0)]
+        );
     }
 
     #[test]
@@ -787,9 +968,9 @@ mod tests {
 
         assert!(atlas.rebuild_failed);
         assert_eq!(atlas.pending_uploads.len(), 3);
-        assert_eq!(atlas.slot_by_spot.len(), 4);
-        assert_eq!(atlas.spot_by_slot.get(&3), Some(&0));
-        assert_eq!(atlas.spot_by_slot.get(&4), Some(&0));
+        assert_eq!(atlas.key_by_spot.len(), 4);
+        assert_eq!(atlas.spot_by_key.get(&GlyphKey::SheetSlot(3)), Some(&0));
+        assert_eq!(atlas.spot_by_key.get(&GlyphKey::SheetSlot(4)), Some(&0));
         assert_eq!(atlas.spot_for_character(&font, 'd'), 0);
         assert_eq!(atlas.spot_for_character(&font, 'f'), 0);
         assert!(atlas.take_rebuild().unwrap().is_none());
@@ -800,5 +981,142 @@ mod tests {
             .take_rebuild()
             .expect("the texture is built")
             .expect("the atlas grew")
+    }
+
+    /// Draws 'x', 'y', and 'z' as solid glyphs of 200, 201, and 202 and counts every call.
+    #[derive(Default)]
+    struct TestGenerator {
+        calls: AtomicU32,
+        declines_everything: AtomicBool,
+    }
+
+    impl TestGenerator {
+        fn call_count(&self) -> u32 {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl GlyphGenerator for TestGenerator {
+        fn draw_glyph(&self, character: char, pixels: &mut GlyphPixels) -> bool {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.declines_everything.load(Ordering::SeqCst) {
+                return false;
+            }
+            let value = match character {
+                'x' => 200,
+                'y' => 201,
+                'z' => 202,
+                _ => return false,
+            };
+            pixels.rgba_bytes_mut().fill(value);
+            true
+        }
+    }
+
+    fn generated_font_and_atlas(
+        maximum_glyphs: Option<u32>,
+    ) -> (LoadedFont, FontAtlas, Arc<TestGenerator>) {
+        let generator = Arc::new(TestGenerator::default());
+        let (font, mut atlas) = test_generated_font_with_atlas(
+            UVec2::new(2, 2),
+            &SLOTS,
+            generator.clone(),
+            small_limits(),
+            maximum_glyphs,
+        );
+        atlas.records_uploads = true;
+        (font, atlas, generator)
+    }
+
+    fn first_byte_at_spot(rebuild: &AtlasRebuild, data: &[u8], spot: u32) -> u8 {
+        let position = rebuild.layout.position(spot);
+        let layer_size = rebuild.layout.layer_size();
+        let start = (position.layer * layer_size.x * layer_size.y
+            + position.pixel_origin.y * layer_size.x
+            + position.pixel_origin.x) as usize
+            * BYTES_PER_PIXEL;
+        data[start]
+    }
+
+    #[test]
+    fn a_generated_glyph_is_added_once_and_the_generator_is_not_asked_again() {
+        let (font, mut atlas, generator) = generated_font_and_atlas(None);
+        let baseline = generator.call_count();
+        assert_eq!(atlas.spot_for_character(&font, 'x'), 1);
+        assert_eq!(atlas.spot_for_character(&font, 'x'), 1);
+        assert_eq!(generator.call_count() - baseline, 1);
+        assert_eq!(atlas.glyph_count(), 2);
+        assert_eq!(atlas.pending_uploads.len(), 1);
+        assert_eq!(atlas.pending_uploads[0].pixels, vec![200; 16]);
+    }
+
+    #[test]
+    fn a_declined_character_uses_the_donor_slot_and_an_unknown_one_the_fallback() {
+        let (font, mut atlas, generator) = generated_font_and_atlas(None);
+        let baseline = generator.call_count();
+        assert_eq!(atlas.spot_for_character(&font, 'a'), 1);
+        assert_eq!(atlas.spot_for_character(&font, 'a'), 1);
+        assert_eq!(generator.call_count() - baseline, 1);
+        assert_eq!(atlas.spot_for_character(&font, 'q'), 0);
+        assert_eq!(atlas.spot_for_character(&font, 'q'), 0);
+        assert_eq!(generator.call_count() - baseline, 2);
+        assert_eq!(atlas.glyph_count(), 2);
+        assert_eq!(atlas.pending_uploads[0].pixels, vec![1; 16]);
+    }
+
+    #[test]
+    fn a_rebuild_after_growth_draws_the_generated_pixels_in_their_spots() {
+        let (font, mut atlas, _) = generated_font_and_atlas(None);
+        let spots: Vec<u32> = ['x', 'y', 'z', 'a']
+            .iter()
+            .map(|character| atlas.spot_for_character(&font, *character))
+            .collect();
+        assert_eq!(spots, vec![1, 2, 3, 4]);
+        let rebuild = take_grown_rebuild(&mut atlas);
+        let data = rebuild.image.data.as_deref().expect("the image has pixels");
+        let bytes: Vec<u8> = spots
+            .iter()
+            .map(|spot| first_byte_at_spot(&rebuild, data, *spot))
+            .collect();
+        assert_eq!(bytes, vec![200, 201, 202, 1]);
+        assert_eq!(first_byte_at_spot(&rebuild, data, 0), 8);
+        assert!(!atlas.generator_declined_warning_logged);
+    }
+
+    #[test]
+    fn a_full_atlas_gives_new_generated_characters_the_fallback_spot() {
+        let (font, mut atlas, _) = generated_font_and_atlas(Some(2));
+        assert!(!atlas.is_full());
+        assert_eq!(atlas.spot_for_character(&font, 'x'), 1);
+        assert!(!atlas.is_full());
+        assert_eq!(atlas.spot_for_character(&font, 'y'), 0);
+        assert!(atlas.is_full());
+        assert_eq!(atlas.spot_for_character(&font, 'x'), 1);
+        assert_eq!(atlas.glyph_count(), 2);
+    }
+
+    #[test]
+    fn a_generator_that_declines_during_a_rebuild_leaves_the_glyph_transparent() {
+        let (font, mut atlas, generator) = generated_font_and_atlas(None);
+        for character in ['x', 'y', 'z', 'a'] {
+            atlas.spot_for_character(&font, character);
+        }
+        generator.declines_everything.store(true, Ordering::SeqCst);
+        let rebuild = take_grown_rebuild(&mut atlas);
+        let data = rebuild.image.data.as_deref().expect("the image has pixels");
+        assert_eq!(first_byte_at_spot(&rebuild, data, 1), 0);
+        assert_eq!(first_byte_at_spot(&rebuild, data, 4), 1);
+        assert!(atlas.generator_declined_warning_logged);
+    }
+
+    #[test]
+    fn a_font_atlas_reports_its_size_and_layers() {
+        let (_, atlas, _) = generated_font_and_atlas(None);
+        assert_eq!(atlas.layer_count(), 1);
+        assert_eq!(atlas.byte_size(), atlas.layout().byte_size());
+        let mut font_atlases = FontAtlases::default();
+        font_atlases.insert(GridFont::SAIKSISTT_8X8, atlas);
+        assert!(font_atlases.get(&GridFont::SAIKSISTT_8X8).is_some());
+        assert!(font_atlases.get(&GridFont::SAIKSISTT_8X16).is_none());
     }
 }

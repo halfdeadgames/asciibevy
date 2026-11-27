@@ -1,0 +1,141 @@
+//! Generated fonts: glyphs drawn by code the first time a grid shows them.
+//!
+//! Implement [`GlyphGenerator`] and register it with
+//! [`GlyphSheetAppExt::register_generated_font`](super::GlyphSheetAppExt::register_generated_font).
+//! A generated font has no sheet image. Characters the generator does not draw come from the
+//! Saiksistt font whose cells look most like the font's own, and characters nobody has draw the
+//! fallback glyph.
+
+use std::{fmt, sync::Arc};
+
+use bevy::prelude::*;
+
+use super::font::GridFont;
+
+const BYTES_PER_PIXEL: usize = 4;
+
+/// Draws a generated font's glyphs on demand.
+///
+/// The generator runs on the main thread, during drawing, the first time a character is shown
+/// in a font. Keep it fast.
+pub trait GlyphGenerator: Send + Sync + 'static {
+    /// Draws `character` into `pixels` (starting fully transparent) and returns true,
+    /// or returns false when this generator does not draw `character`.
+    /// Must be deterministic: when the atlas grows it calls this again for every glyph.
+    fn draw_glyph(&self, character: char, pixels: &mut GlyphPixels) -> bool;
+}
+
+/// One glyph's pixels. White pixels take the cell's foreground color.
+///
+/// The pixels are 8-bit RGBA in the sRGB encoding, row by row from the top, like the pixels of a
+/// glyph sheet PNG. Transparent pixels show the cell's background.
+pub struct GlyphPixels<'a> {
+    size: UVec2,
+    rgba: &'a mut [u8],
+}
+
+impl<'a> GlyphPixels<'a> {
+    /// `rgba` must hold exactly `size.x * size.y * 4` bytes.
+    pub(crate) fn new(size: UVec2, rgba: &'a mut [u8]) -> Self {
+        Self { size, rgba }
+    }
+}
+
+impl GlyphPixels<'_> {
+    /// The glyph's width and height in pixels, which is the font's cell size.
+    pub fn size(&self) -> UVec2 {
+        self.size
+    }
+
+    /// Sets one pixel; coordinates outside the glyph are ignored.
+    pub fn set_pixel(&mut self, x: u32, y: u32, color: Color) {
+        if x >= self.size.x || y >= self.size.y {
+            return;
+        }
+        let start = (y as usize * self.size.x as usize + x as usize) * BYTES_PER_PIXEL;
+        if let Some(target) = self.rgba.get_mut(start..start + BYTES_PER_PIXEL) {
+            target.copy_from_slice(&color.to_srgba().to_u8_array());
+        }
+    }
+
+    /// The raw RGBA bytes, row by row from the top, for fast bulk drawing.
+    pub fn rgba_bytes_mut(&mut self) -> &mut [u8] {
+        self.rgba
+    }
+}
+
+/// A generator shared between the registration and the font's atlas.
+#[derive(Clone)]
+pub(crate) struct SharedGenerator(Arc<dyn GlyphGenerator>);
+
+impl SharedGenerator {
+    pub(crate) fn new(generator: Arc<dyn GlyphGenerator>) -> Self {
+        Self(generator)
+    }
+
+    /// The RGBA bytes of `character` for cells of `cell_size`, or `None` when the generator does
+    /// not draw it.
+    pub(crate) fn draw(&self, character: char, cell_size: UVec2) -> Option<Vec<u8>> {
+        let length = cell_size.x as usize * cell_size.y as usize * BYTES_PER_PIXEL;
+        let mut rgba = vec![0; length];
+        let mut pixels = GlyphPixels::new(cell_size, &mut rgba);
+        self.0.draw_glyph(character, &mut pixels).then_some(rgba)
+    }
+}
+
+impl fmt::Debug for SharedGenerator {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SharedGenerator")
+    }
+}
+
+/// Fonts registered with `register_generated_font`, loaded at startup.
+#[derive(Resource, Default)]
+pub(crate) struct GeneratedFontRegistrations {
+    pub(crate) entries: Vec<(GridFont, UVec2, Arc<dyn GlyphGenerator>)>,
+    /// Set once `load_glyph_fonts` has read the entries.
+    pub(crate) fonts_loaded: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixels_of(bytes: &mut [u8], size: UVec2) -> GlyphPixels<'_> {
+        GlyphPixels::new(size, bytes)
+    }
+
+    #[test]
+    fn size_is_the_cell_size() {
+        let mut bytes = vec![0; 3 * 2 * 4];
+        let pixels = pixels_of(&mut bytes, UVec2::new(3, 2));
+        assert_eq!(pixels.size(), UVec2::new(3, 2));
+    }
+
+    #[test]
+    fn set_pixel_writes_srgb_bytes_at_the_pixel() {
+        let mut bytes = vec![0; 3 * 2 * 4];
+        let mut pixels = pixels_of(&mut bytes, UVec2::new(3, 2));
+        pixels.set_pixel(2, 1, Color::srgba_u8(10, 20, 30, 40));
+        let start = (3 + 2) * 4;
+        assert_eq!(&bytes[start..start + 4], &[10, 20, 30, 40]);
+        assert_eq!(bytes.iter().filter(|byte| **byte != 0).count(), 4);
+    }
+
+    #[test]
+    fn set_pixel_outside_the_glyph_is_ignored() {
+        let mut bytes = vec![0; 3 * 2 * 4];
+        let mut pixels = pixels_of(&mut bytes, UVec2::new(3, 2));
+        pixels.set_pixel(3, 0, Color::WHITE);
+        pixels.set_pixel(0, 2, Color::WHITE);
+        pixels.set_pixel(u32::MAX, u32::MAX, Color::WHITE);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn raw_bytes_cover_the_whole_glyph() {
+        let mut bytes = vec![0; 3 * 2 * 4];
+        let mut pixels = pixels_of(&mut bytes, UVec2::new(3, 2));
+        assert_eq!(pixels.rgba_bytes_mut().len(), 3 * 2 * 4);
+    }
+}
