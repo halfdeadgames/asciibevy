@@ -276,10 +276,10 @@ mod tests {
 
         let saved_text = bevy_save_state::save_world_to_string(app.world_mut())?;
         let expected_next = next_three_general_values(&mut app);
-        bevy_save_state::load_world_from_str(app.world_mut(), &saved_text)?;
+        bevy_save_state::load_world_from_string(app.world_mut(), &saved_text)?;
 
         assert_eq!(next_three_general_values(&mut app), expected_next);
-        bevy_save_state::load_world_from_str(app.world_mut(), &saved_text)?;
+        bevy_save_state::load_world_from_string(app.world_mut(), &saved_text)?;
         assert_eq!(
             bevy_save_state::save_world_to_string(app.world_mut())?,
             saved_text
