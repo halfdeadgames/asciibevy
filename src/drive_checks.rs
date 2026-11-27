@@ -2,12 +2,15 @@
 //! `game/grid_text` and `game/loaded_fonts` BRP methods. Built only with the `input_driver`
 //! feature.
 //!
-//! `{"cmd":"expect","check":"loaded_fonts","args":{"font":"test-12x12"},"equals":705}` checks a
+//! `{"command":"expect","check":"loaded_fonts","arguments":{"font":"test-12x12"},"equals":705}` checks a
 //! font's slot count and fails, listing the loaded fonts, when that font did not load.
 //!
 //! A drive script checks text with
-//! `{"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":0,"column":0,"length":9},"equals":"Saiksistt"}`.
+//! `{"command":"expect","check":"grid_text","arguments":{"grid":"Test card","row":0,"column":0,"length":9},"equals":"Saiksistt"}`.
 //! `column` defaults to 0 and `length` to the rest of the row. Grids are found by their `Name`.
+//!
+//! `{"command":"click","at":{"target":"grid_cell","grid":"Demo menu","row":6,"column":3}}` clicks
+//! the screen center of that cell.
 
 use bevy::{
     prelude::*,
@@ -17,7 +20,7 @@ use bevy_input_driver::InputDriverAppExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::terminal::{GlyphFonts, TerminalGrid};
+use crate::terminal::{GlyphFonts, GridFont, TerminalGrid};
 
 /// Registers the grid text check and BRP method with the input driver.
 pub struct DriveChecksPlugin;
@@ -26,6 +29,7 @@ impl Plugin for DriveChecksPlugin {
     fn build(&self, app: &mut App) {
         app.add_driver_check("grid_text", grid_text_check)
             .add_driver_remote_method("game/grid_text", grid_text_method)
+            .add_driver_target("grid_cell", grid_cell_target)
             .add_driver_check("loaded_fonts", loaded_fonts_check)
             .add_driver_remote_method("game/loaded_fonts", loaded_fonts_method);
     }
@@ -98,14 +102,18 @@ struct GridTextArguments {
 
 fn grid_text_check(
     In(arguments): In<Value>,
-    grids: Query<(&TerminalGrid, &Name)>,
+    names: Query<(Entity, &Name), With<TerminalGrid>>,
+    grids: Query<&TerminalGrid>,
 ) -> Result<Value, String> {
     let arguments: GridTextArguments = serde_json::from_value(arguments).map_err(|problem| {
         format!(
             "bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"?, \"length\"?}}"
         )
     })?;
-    let grid = find_grid_by_name(&grids, &arguments.grid)?;
+    let entity = find_grid_by_name(&names, &arguments.grid)?;
+    let grid = grids
+        .get(entity)
+        .map_err(|problem| format!("grid \"{}\" cannot be read: {problem}", arguments.grid))?;
     let row = row_text(grid, arguments.row).ok_or_else(|| {
         format!(
             "row {} is outside grid \"{}\" (height {}) or the grid is inconsistent",
@@ -134,13 +142,71 @@ fn grid_text_check(
     Ok(Value::String(text))
 }
 
-fn find_grid_by_name<'grid>(
-    grids: &'grid Query<(&TerminalGrid, &Name)>,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GridCellArguments {
+    grid: String,
+    row: u32,
+    column: u32,
+}
+
+/// Driver target `grid_cell`: the window position of the center of one cell of the named grid.
+///
+/// Scale and rotation of the grid's transform are honored. Fails when the grid, the cell, the
+/// font, or the single 2D camera is missing.
+fn grid_cell_target(
+    In(arguments): In<Value>,
+    names: Query<(Entity, &Name), With<TerminalGrid>>,
+    grids: Query<(&TerminalGrid, &GridFont, &GlobalTransform)>,
+    fonts: Res<GlyphFonts>,
+    cameras: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+) -> Result<Vec2, String> {
+    let arguments: GridCellArguments = serde_json::from_value(arguments).map_err(|problem| {
+        format!("bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"}}")
+    })?;
+    let entity = find_grid_by_name(&names, &arguments.grid)?;
+    let (grid, font, grid_transform) = grids
+        .get(entity)
+        .map_err(|problem| format!("grid \"{}\" cannot be located: {problem}", arguments.grid))?;
+    if arguments.row >= grid.height() || arguments.column >= grid.width() {
+        return Err(format!(
+            "cell (row {}, column {}) is outside grid \"{}\" ({} columns by {} rows)",
+            arguments.row,
+            arguments.column,
+            arguments.grid,
+            grid.width(),
+            grid.height()
+        ));
+    }
+    let loaded = fonts
+        .get(font)
+        .ok_or_else(|| format!("font \"{}\" is not loaded yet", font.name()))?;
+    let local = cell_center_offset(loaded.cell_size(), arguments.row, arguments.column);
+    let world = grid_transform.transform_point(local);
+    let (camera, camera_transform) = cameras
+        .single()
+        .map_err(|problem| format!("need exactly one Camera2d: {problem}"))?;
+    camera
+        .world_to_viewport(camera_transform, world)
+        .map_err(|problem| format!("cell center is not on screen: {problem}"))
+}
+
+/// Offset from the grid's top-left corner to the center of a cell; rows run down, so y is negative.
+fn cell_center_offset(cell_size: UVec2, row: u32, column: u32) -> Vec3 {
+    Vec3::new(
+        (column as f32 + 0.5) * cell_size.x as f32,
+        -(row as f32 + 0.5) * cell_size.y as f32,
+        0.0,
+    )
+}
+
+fn find_grid_by_name(
+    grids: &Query<(Entity, &Name), With<TerminalGrid>>,
     wanted: &str,
-) -> Result<&'grid TerminalGrid, String> {
+) -> Result<Entity, String> {
     let mut matches = grids.iter().filter(|(_, name)| name.as_str() == wanted);
     match (matches.next(), matches.next()) {
-        (Some((grid, _)), None) => Ok(grid),
+        (Some((entity, _)), None) => Ok(entity),
         (found, _) => {
             let mut names: Vec<&str> = grids.iter().map(|(_, name)| name.as_str()).collect();
             names.sort_unstable();

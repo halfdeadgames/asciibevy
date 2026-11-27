@@ -1,31 +1,31 @@
-{"cmd": "wait_until_drawn"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Scene header", "row": 0, "column": 1, "length": 43}, "equals": "Demos > Drawing > Off-edge shapes and ovals"}
-{"cmd": "screenshot", "path": "screenshots/drawing/off-edge-and-ovals.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 0, "length": 5}, "equals": "    ║"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 1, "length": 5}, "equals": "    ║"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 2, "length": 5}, "equals": "    ║"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 3, "length": 5}, "equals": "════╝"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 4, "length": 27}, "equals": "━━━━      ██████     ██████"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 5, "length": 28}, "equals": "         ████████   █      █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 6, "length": 29}, "equals": "█       ██████████ █        █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 7, "length": 29}, "equals": "██      ██████████ █        █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 8, "length": 28}, "equals": "███      ████████   █      █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 9, "length": 27}, "equals": "███       ██████     ██████"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 10, "length": 3}, "equals": "███"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 11, "length": 24}, "equals": "██      ███   █   █ ████"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 12, "length": 24}, "equals": "█       ███ █████ █ ████"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo", "row": 13, "length": 24}, "equals": "        ███   █   █ ████"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo text", "row": 1, "column": 12, "length": 26}, "equals": "Off the left and top edges"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo text", "row": 3, "column": 16, "length": 26}, "equals": "Ovals fitted in rectangles"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Off-edge demo text", "row": 10, "column": 16, "length": 38}, "equals": "3x3 oval, 5x3 diamond, 1x3, 4x3 square"}
-{"cmd": "wait_frames", "frames": 10}
-{"cmd": "quit"}
+{"command": "wait_until_drawn"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Scene header", "row": 0, "column": 1, "length": 43}, "equals": "Demos > Drawing > Off-edge shapes and ovals"}
+{"command": "screenshot", "path": "screenshots/drawing/off-edge-and-ovals.png"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 0, "length": 5}, "equals": "    ║"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 1, "length": 5}, "equals": "    ║"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 2, "length": 5}, "equals": "    ║"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 3, "length": 5}, "equals": "════╝"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 4, "length": 27}, "equals": "━━━━      ██████     ██████"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 5, "length": 28}, "equals": "         ████████   █      █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 6, "length": 29}, "equals": "█       ██████████ █        █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 7, "length": 29}, "equals": "██      ██████████ █        █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 8, "length": 28}, "equals": "███      ████████   █      █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 9, "length": 27}, "equals": "███       ██████     ██████"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 10, "length": 3}, "equals": "███"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 11, "length": 24}, "equals": "██      ███   █   █ ████"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 12, "length": 24}, "equals": "█       ███ █████ █ ████"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo", "row": 13, "length": 24}, "equals": "        ███   █   █ ████"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo text", "row": 1, "column": 12, "length": 26}, "equals": "Off the left and top edges"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo text", "row": 3, "column": 16, "length": 26}, "equals": "Ovals fitted in rectangles"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Off-edge demo text", "row": 10, "column": 16, "length": 38}, "equals": "3x3 oval, 5x3 diamond, 1x3, 4x3 square"}
+{"command": "wait_frames", "frames": 10}
+{"command": "quit"}

@@ -1,19 +1,19 @@
-{"cmd": "wait_until_drawn"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_down", "key": "Enter"}
-{"cmd": "wait_frames", "frames": 6}
-{"cmd": "key_up", "key": "Enter"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+4E00 to U+59B9"}
-{"cmd": "key_tap", "key": "Tab"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 3, "length": 14}, "equals": "Atlas full: no"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 3, "length": 15}, "equals": "Atlas full: yes"}
-{"cmd": "screenshot", "path": "screenshots/atlas-stress/glyph-cap-full.png"}
-{"cmd": "wait_frames", "frames": 5}
-{"cmd": "quit"}
+{"command": "wait_until_drawn"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_down", "key": "Enter"}
+{"command": "wait_frames", "frames": 6}
+{"command": "key_up", "key": "Enter"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+4E00 to U+59B9"}
+{"command": "key_tap", "key": "Tab"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 3, "length": 14}, "equals": "Atlas full: no"}
+{"command": "key_tap", "key": "Space"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 3, "length": 15}, "equals": "Atlas full: yes"}
+{"command": "screenshot", "path": "screenshots/atlas-stress/glyph-cap-full.png"}
+{"command": "wait_frames", "frames": 5}
+{"command": "quit"}

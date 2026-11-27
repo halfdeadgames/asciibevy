@@ -1,48 +1,48 @@
-{"cmd": "wait_until_drawn"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Scene header", "row": 0, "column": 1, "length": 30}, "equals": "Demos > Drawing > Fill and dim"}
-{"cmd": "screenshot", "path": "screenshots/drawing/fill-and-dim.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Fill and dim", "row": 1, "length": 8}, "equals": "▒▒▒▒▒▒▒▒"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Fill and dim", "row": 2, "length": 8}, "equals": "▒▒▒▒▒▒▒▒"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Fill and dim", "row": 3, "length": 8}, "equals": "▒▒▒▒▒▒▒▒"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Fill and dim text", "row": 0, "length": 29}, "equals": "Filled rectangle  Dimmed area"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Fill and dim text", "row": 2, "length": 35}, "equals": "                  Bright and dimmed"}
-{"cmd": "key_tap", "key": "Escape"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "screenshot", "path": "screenshots/drawing/eighth-block-bars.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 1, "length": 2}, "equals": "█▊"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 2, "length": 6}, "equals": "  ▎███"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 5, "length": 10}, "equals": "         █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 6, "length": 10}, "equals": "         █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 8, "length": 10}, "equals": "█        ▂"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars", "row": 9, "length": 1}, "equals": "█"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars text", "row": 0, "length": 17}, "equals": "Eighth-block bars"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars text", "row": 1, "length": 31}, "equals": "              Left to right 0.3"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars text", "row": 2, "length": 32}, "equals": "              Right to left 0.62"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Eighth-block bars text", "row": 4, "length": 32}, "equals": "  Bottom up 0.45    Top down 0.8"}
-{"cmd": "key_tap", "key": "Escape"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "screenshot", "path": "screenshots/drawing/lines-and-distances.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 2, "length": 41}, "equals": "      *     *                     **    *"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 4, "length": 58}, "equals": "        *   *          **           **  *          **    A"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 5, "length": 59}, "equals": "         *  *       ***              ** *       ****     .."}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 7, "length": 61}, "equals": "           ** ***                      ** ****             .."}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 9, "length": 43}, "equals": "            **                         ****"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 11, "length": 45}, "equals": "           **  *                      ***  **"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 12, "length": 46}, "equals": "          * *   *                     * *   **"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo", "row": 14, "length": 47}, "equals": "         *  *     *                  *  *     *"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo text", "row": 0, "length": 48}, "equals": "Lines demo: line_cells, draw_line, and distances"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo text", "row": 1, "length": 119}, "equals": "With diagonals                                          Sides only                                            Distances"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo text", "row": 10, "length": 124}, "equals": "                                                                                                              Euclidean 5.00"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo text", "row": 11, "length": 121}, "equals": "                                                                                                              Manhattan 7"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Lines demo text", "row": 12, "length": 121}, "equals": "                                                                                                              Chebyshev 4"}
-{"cmd": "wait_frames", "frames": 10}
-{"cmd": "quit"}
+{"command": "wait_until_drawn"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Scene header", "row": 0, "column": 1, "length": 30}, "equals": "Demos > Drawing > Fill and dim"}
+{"command": "screenshot", "path": "screenshots/drawing/fill-and-dim.png"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Fill and dim", "row": 1, "length": 8}, "equals": "▒▒▒▒▒▒▒▒"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Fill and dim", "row": 2, "length": 8}, "equals": "▒▒▒▒▒▒▒▒"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Fill and dim", "row": 3, "length": 8}, "equals": "▒▒▒▒▒▒▒▒"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Fill and dim text", "row": 0, "length": 29}, "equals": "Filled rectangle  Dimmed area"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Fill and dim text", "row": 2, "length": 35}, "equals": "                  Bright and dimmed"}
+{"command": "key_tap", "key": "Escape"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "wait_frames", "frames": 3}
+{"command": "screenshot", "path": "screenshots/drawing/eighth-block-bars.png"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars", "row": 1, "length": 2}, "equals": "█▊"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars", "row": 2, "length": 6}, "equals": "  ▎███"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars", "row": 5, "length": 10}, "equals": "         █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars", "row": 6, "length": 10}, "equals": "         █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars", "row": 8, "length": 10}, "equals": "█        ▂"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars", "row": 9, "length": 1}, "equals": "█"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars text", "row": 0, "length": 17}, "equals": "Eighth-block bars"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars text", "row": 1, "length": 31}, "equals": "              Left to right 0.3"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars text", "row": 2, "length": 32}, "equals": "              Right to left 0.62"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Eighth-block bars text", "row": 4, "length": 32}, "equals": "  Bottom up 0.45    Top down 0.8"}
+{"command": "key_tap", "key": "Escape"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "wait_frames", "frames": 3}
+{"command": "screenshot", "path": "screenshots/drawing/lines-and-distances.png"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo", "row": 2, "length": 41}, "equals": "      *     *                     **    *"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo", "row": 4, "length": 58}, "equals": "        *   *          **           **  *          **    A"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo", "row": 5, "length": 59}, "equals": "         *  *       ***              ** *       ****     .."}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo", "row": 7, "length": 61}, "equals": "           ** ***                      ** ****             .."}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo", "row": 9, "length": 43}, "equals": "            **                         ****"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo", "row": 11, "length": 45}, "equals": "           **  *                      ***  **"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo", "row": 12, "length": 46}, "equals": "          * *   *                     * *   **"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo", "row": 14, "length": 47}, "equals": "         *  *     *                  *  *     *"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo text", "row": 0, "length": 48}, "equals": "Lines demo: line_cells, draw_line, and distances"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo text", "row": 1, "length": 119}, "equals": "With diagonals                                          Sides only                                            Distances"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo text", "row": 10, "length": 124}, "equals": "                                                                                                              Euclidean 5.00"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo text", "row": 11, "length": 121}, "equals": "                                                                                                              Manhattan 7"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Lines demo text", "row": 12, "length": 121}, "equals": "                                                                                                              Chebyshev 4"}
+{"command": "wait_frames", "frames": 10}
+{"command": "quit"}

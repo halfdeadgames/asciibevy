@@ -1,35 +1,35 @@
-{"cmd": "wait_until_drawn"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Scene header", "row": 0, "column": 1, "length": 28}, "equals": "Demos > Fonts > Atlas stress"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 0, "length": 11}, "equals": "Look: noise"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+4E00 to U+59B9"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 2, "length": 51}, "equals": "Atlas: 3004 of 4096 glyphs, 1 layers, 4194304 bytes"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+88A2 to U+945B"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 2, "length": 54}, "equals": "Atlas: 18014 of 32768 glyphs, 2 layers, 33554432 bytes"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 3, "length": 14}, "equals": "Atlas full: no"}
-{"cmd": "screenshot", "path": "screenshots/atlas-stress/layers-noise.png"}
-{"cmd": "key_tap", "key": "Tab"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 0, "length": 17}, "equals": "Look: code points"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "key_tap", "key": "Space"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+C344 to U+CEFD"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Atlas stress text", "row": 2, "length": 54}, "equals": "Atlas: 18014 of 32768 glyphs, 2 layers, 33554432 bytes"}
-{"cmd": "screenshot", "path": "screenshots/atlas-stress/layers-code-points.png"}
-{"cmd": "wait_frames", "frames": 5}
-{"cmd": "quit"}
+{"command": "wait_until_drawn"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Scene header", "row": 0, "column": 1, "length": 28}, "equals": "Demos > Fonts > Atlas stress"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 0, "length": 11}, "equals": "Look: noise"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+4E00 to U+59B9"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 2, "length": 51}, "equals": "Atlas: 3004 of 4096 glyphs, 1 layers, 4194304 bytes"}
+{"command": "key_tap", "key": "Space"}
+{"command": "key_tap", "key": "Space"}
+{"command": "key_tap", "key": "Space"}
+{"command": "key_tap", "key": "Space"}
+{"command": "key_tap", "key": "Space"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+88A2 to U+945B"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 2, "length": 54}, "equals": "Atlas: 18014 of 32768 glyphs, 2 layers, 33554432 bytes"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 3, "length": 14}, "equals": "Atlas full: no"}
+{"command": "screenshot", "path": "screenshots/atlas-stress/layers-noise.png"}
+{"command": "key_tap", "key": "Tab"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 0, "length": 17}, "equals": "Look: code points"}
+{"command": "key_tap", "key": "Space"}
+{"command": "key_tap", "key": "Space"}
+{"command": "key_tap", "key": "Space"}
+{"command": "key_tap", "key": "Space"}
+{"command": "key_tap", "key": "Space"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+C344 to U+CEFD"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 2, "length": 54}, "equals": "Atlas: 18014 of 32768 glyphs, 2 layers, 33554432 bytes"}
+{"command": "screenshot", "path": "screenshots/atlas-stress/layers-code-points.png"}
+{"command": "wait_frames", "frames": 5}
+{"command": "quit"}

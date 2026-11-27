@@ -13,7 +13,7 @@ stays readable; `row` and `expect` use the raw glyphs. `expect` compares TEXT wi
 starting at column X (default 0) of row N, so trailing cells of the row are not checked.
 
 Inside a .jsonl drive script, use the `grid_text` driver check instead, so the run itself fails:
-    {"cmd":"expect","check":"grid_text","args":{"grid":"Test card","row":0},"equals":"..."}
+    {"command":"expect","check":"grid_text","arguments":{"grid":"Test card","row":0},"equals":"..."}
 
 Exit codes: 0 ok (or match), 1 mismatch, 2 game not reachable, 3 remote error or grid not found.
 """

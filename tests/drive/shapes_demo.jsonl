@@ -1,29 +1,29 @@
-{"cmd": "wait_until_drawn"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "ArrowDown"}
-{"cmd": "key_tap", "key": "Enter"}
-{"cmd": "wait_frames", "frames": 3}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Scene header", "row": 0, "column": 1, "length": 24}, "equals": "Demos > Drawing > Shapes"}
-{"cmd": "screenshot", "path": "screenshots/drawing/shapes.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo", "row": 2, "length": 27}, "equals": "    █     █████████   █████"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo", "row": 3, "length": 28}, "equals": "   ███    █████████  █     █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo", "row": 4, "length": 29}, "equals": "  █████   █████████ █       █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo", "row": 5, "length": 29}, "equals": " ███████  █████████ █       █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo", "row": 7, "length": 29}, "equals": " ███████  █████████ █       █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo", "row": 8, "length": 29}, "equals": "  █████   █████████ █       █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo", "row": 9, "length": 28}, "equals": "   ███    █████████  █     █"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo", "row": 10, "length": 27}, "equals": "    █     █████████   █████"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo text", "row": 0, "length": 11}, "equals": "Shapes demo"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes demo text", "row": 1, "length": 47}, "equals": "Diamond             Square              Outline"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes aspect pair", "row": 1, "length": 21}, "equals": "Aspect 1    Corrected"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes aspect pair", "row": 2, "length": 4}, "equals": " ███"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes aspect pair", "row": 3, "length": 18}, "equals": "█████          ███"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes aspect pair", "row": 4, "length": 19}, "equals": "█████         █████"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes aspect pair", "row": 5, "length": 18}, "equals": "█████          ███"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Shapes aspect pair", "row": 6, "length": 4}, "equals": " ███"}
-{"cmd": "wait_frames", "frames": 10}
-{"cmd": "quit"}
+{"command": "wait_until_drawn"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "ArrowDown"}
+{"command": "key_tap", "key": "Enter"}
+{"command": "wait_frames", "frames": 3}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Scene header", "row": 0, "column": 1, "length": 24}, "equals": "Demos > Drawing > Shapes"}
+{"command": "screenshot", "path": "screenshots/drawing/shapes.png"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo", "row": 2, "length": 27}, "equals": "    █     █████████   █████"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo", "row": 3, "length": 28}, "equals": "   ███    █████████  █     █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo", "row": 4, "length": 29}, "equals": "  █████   █████████ █       █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo", "row": 5, "length": 29}, "equals": " ███████  █████████ █       █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo", "row": 7, "length": 29}, "equals": " ███████  █████████ █       █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo", "row": 8, "length": 29}, "equals": "  █████   █████████ █       █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo", "row": 9, "length": 28}, "equals": "   ███    █████████  █     █"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo", "row": 10, "length": 27}, "equals": "    █     █████████   █████"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo text", "row": 0, "length": 11}, "equals": "Shapes demo"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes demo text", "row": 1, "length": 47}, "equals": "Diamond             Square              Outline"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes aspect pair", "row": 1, "length": 21}, "equals": "Aspect 1    Corrected"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes aspect pair", "row": 2, "length": 4}, "equals": " ███"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes aspect pair", "row": 3, "length": 18}, "equals": "█████          ███"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes aspect pair", "row": 4, "length": 19}, "equals": "█████         █████"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes aspect pair", "row": 5, "length": 18}, "equals": "█████          ███"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Shapes aspect pair", "row": 6, "length": 4}, "equals": " ███"}
+{"command": "wait_frames", "frames": 10}
+{"command": "quit"}

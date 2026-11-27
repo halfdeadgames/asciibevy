@@ -1,48 +1,48 @@
-{"cmd":"wait_until_drawn"}
-{"cmd":"screenshot","path":"screenshots/demo-menu/01-top.png"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":5},"equals":"Demos"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":3,"column":1,"length":7},"equals":"> Fonts"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":4,"column":1,"length":19},"equals":"  Boxes and borders"}
-{"cmd":"mouse_move","x":456,"y":76}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"key_tap","key":"ArrowDown"}
-{"cmd":"mouse_move","x":459,"y":78}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":4,"column":1,"length":19},"equals":"> Boxes and borders"}
-{"cmd":"key_tap","key":"Enter"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/demo-menu/02-boxes-menu.png"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":25},"equals":"Demos > Boxes and borders"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":3,"column":1,"length":13},"equals":"> Line styles"}
-{"cmd":"key_tap","key":"ArrowDown"}
-{"cmd":"key_tap","key":"Enter"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/demo-menu/03-crossings-scene.png"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Scene header","row":0,"column":1,"length":37},"equals":"Demos > Boxes and borders > Crossings"}
-{"cmd":"key_tap","key":"Escape"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":4,"column":1,"length":11},"equals":"> Crossings"}
-{"cmd":"key_tap","key":"Escape"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":4,"column":1,"length":19},"equals":"> Boxes and borders"}
-{"cmd":"key_tap","key":"Escape"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":5},"equals":"Demos"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":4,"column":1,"length":19},"equals":"> Boxes and borders"}
-{"cmd":"click","x":456,"y":108}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Drawing"}
-{"cmd":"mouse_move","x":456,"y":124}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/demo-menu/04-drawing-hover.png"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":6,"column":1,"length":8},"equals":"> Shapes"}
-{"cmd":"click","x":456,"y":124}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"screenshot","path":"screenshots/demo-menu/05-shapes-scene.png"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Shapes demo text","row":0,"length":11},"equals":"Shapes demo"}
-{"cmd":"mouse_move","x":456,"y":76}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"key_tap","key":"Escape"}
-{"cmd":"wait_frames","frames":3}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Demo menu","row":6,"column":1,"length":8},"equals":"> Shapes"}
-{"cmd":"quit"}
+{"command":"wait_until_drawn"}
+{"command":"screenshot","path":"screenshots/demo-menu/01-top.png"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":5},"equals":"Demos"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":3,"column":1,"length":7},"equals":"> Fonts"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":4,"column":1,"length":19},"equals":"  Boxes and borders"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Demo menu","row":3,"column":10}}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Demo menu","row":3,"column":11}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":4,"column":1,"length":19},"equals":"> Boxes and borders"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/demo-menu/02-boxes-menu.png"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":25},"equals":"Demos > Boxes and borders"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":3,"column":1,"length":13},"equals":"> Line styles"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/demo-menu/03-crossings-scene.png"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":37},"equals":"Demos > Boxes and borders > Crossings"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":4,"column":1,"length":11},"equals":"> Crossings"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":4,"column":1,"length":19},"equals":"> Boxes and borders"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":5},"equals":"Demos"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":4,"column":1,"length":19},"equals":"> Boxes and borders"}
+{"command":"click","at":{"target":"grid_cell","grid":"Demo menu","row":5,"column":10}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Drawing"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Demo menu","row":6,"column":10}}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/demo-menu/04-drawing-hover.png"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":6,"column":1,"length":8},"equals":"> Shapes"}
+{"command":"click","at":{"target":"grid_cell","grid":"Demo menu","row":6,"column":10}}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/demo-menu/05-shapes-scene.png"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Shapes demo text","row":0,"length":11},"equals":"Shapes demo"}
+{"command":"mouse_move","x":456,"y":76}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":6,"column":1,"length":8},"equals":"> Shapes"}
+{"command":"quit"}
