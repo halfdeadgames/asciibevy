@@ -24,7 +24,7 @@ const ENTRY_WIDTH: usize = 64;
 const TEXT_COLUMN: u32 = 2;
 const ENTRY_COLUMN: u32 = 1;
 const TITLE_ROW: u32 = 1;
-const TITLE_DIVIDER_ROW: u32 = 2;
+const TITLE_DIVIDER_ROW: i32 = 2;
 const FIRST_ENTRY_ROW: u32 = 3;
 /// Rows that are not entries: top line, title, divider, blank, help, and bottom line.
 const NON_ENTRY_ROWS: u32 = 6;
@@ -95,10 +95,12 @@ pub enum DemoScene {
     LinesAndDistances,
     /// Circles, diamonds, and squares.
     Shapes,
+    /// Shapes cut off at the grid's edges, and ovals fitted in rectangles.
+    OffEdgeAndOvals,
 }
 
 impl DemoScene {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -111,6 +113,7 @@ impl DemoScene {
         Self::EighthBlockBars,
         Self::LinesAndDistances,
         Self::Shapes,
+        Self::OffEdgeAndOvals,
     ];
 }
 
@@ -309,6 +312,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Eighth-block bars", DemoScene::EighthBlockBars),
                 scene("Lines and distances", DemoScene::LinesAndDistances),
                 scene("Shapes", DemoScene::Shapes),
+                scene("Off-edge shapes and ovals", DemoScene::OffEdgeAndOvals),
             ],
         },
     ],

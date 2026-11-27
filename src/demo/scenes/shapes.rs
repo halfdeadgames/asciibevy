@@ -27,9 +27,9 @@ const SHAPE_GLYPH: char = '█';
 const RADIUS_SMALL: f32 = 2.0;
 const RADIUS_LARGE: f32 = 4.0;
 const ROUND_CELL_ASPECT: f32 = 1.0;
-const PAIR_CENTER_ROW: u32 = 4;
+const PAIR_CENTER_ROW: i32 = 4;
 const PAIR_LABEL_ROW: u32 = 1;
-const CENTER_ROW: u32 = 6;
+const CENTER_ROW: i32 = 6;
 const LABEL_ROW: u32 = 1;
 const CIRCLE_COLOR: Color = Color::srgb(0.4, 0.9, 1.0);
 const CORRECTED_COLOR: Color = Color::srgb(0.5, 1.0, 0.5);
@@ -115,7 +115,7 @@ fn aspect_examples(corrected_aspect: f32) -> [ShapeExample; 2] {
             label_column: 0,
             label_row: PAIR_LABEL_ROW,
             shape: CenteredShape::circle(
-                UVec2::new(2, PAIR_CENTER_ROW),
+                IVec2::new(2, PAIR_CENTER_ROW),
                 RADIUS_SMALL,
                 ROUND_CELL_ASPECT,
             ),
@@ -127,7 +127,7 @@ fn aspect_examples(corrected_aspect: f32) -> [ShapeExample; 2] {
             label_column: 12,
             label_row: PAIR_LABEL_ROW,
             shape: CenteredShape::circle(
-                UVec2::new(16, PAIR_CENTER_ROW),
+                IVec2::new(16, PAIR_CENTER_ROW),
                 RADIUS_SMALL,
                 corrected_aspect,
             ),
@@ -141,7 +141,7 @@ fn aspect_examples(corrected_aspect: f32) -> [ShapeExample; 2] {
 fn measure_examples(aspect: f32) -> [ShapeExample; 3] {
     let large = |center_column, measure| {
         CenteredShape::new(
-            UVec2::new(center_column, CENTER_ROW),
+            IVec2::new(center_column, CENTER_ROW),
             RADIUS_LARGE,
             aspect,
             measure,

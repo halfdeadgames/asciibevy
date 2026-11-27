@@ -57,7 +57,7 @@ pub use font::{GlyphFonts, GridFont};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
 pub use line::{DistanceMeasure, LineSteps, line_cells};
-pub use shape::{CenteredShape, ShapeFill};
+pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};
 
 /// A startup schedule that runs once, before every other startup schedule and before the first
 /// state transition. The fonts load here, so grids spawned in `OnEnter` of the initial state, or

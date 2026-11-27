@@ -129,6 +129,7 @@ fn draw_arm(
     style: LineStyle,
     foreground: Color,
 ) {
+    let (left, top) = (left.cast_signed(), top.cast_signed());
     let (x, y) = (left + 1, top + 1);
     match direction {
         Direction::Up => {

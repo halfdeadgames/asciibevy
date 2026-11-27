@@ -54,7 +54,7 @@ fn draw_style_boxes(grid: &mut GridCanvas, text: &mut TextLayer) {
     for (index, (name, style)) in (0u32..).zip(styles) {
         let column = index * STYLE_BOX_PITCH;
         grid.draw_box(
-            CellRectangle::new(column, 1, STYLE_BOX_WIDTH, 4),
+            CellRectangle::new(column.cast_signed(), 1, STYLE_BOX_WIDTH, 4),
             style,
             BOX_FOREGROUND,
             Color::BLACK,
@@ -65,7 +65,7 @@ fn draw_style_boxes(grid: &mut GridCanvas, text: &mut TextLayer) {
 
 fn draw_divider_box(grid: &mut GridCanvas, text: &mut TextLayer) {
     text.label(DIVIDER_BOX_COLUMN, 0, "Box with divider");
-    let single = CellRectangle::new(DIVIDER_BOX_COLUMN, 1, 10, 5);
+    let single = CellRectangle::new(DIVIDER_BOX_COLUMN.cast_signed(), 1, 10, 5);
     grid.draw_box(single, LineStyle::Single, BOX_FOREGROUND, Color::BLACK);
     grid.draw_horizontal_line(
         single.x,

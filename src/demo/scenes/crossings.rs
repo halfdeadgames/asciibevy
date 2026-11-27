@@ -59,8 +59,9 @@ impl Junction {
         horizontal: LineStyle,
         vertical: LineStyle,
     ) {
-        let middle_column = left + SAMPLE_WIDTH / 2;
-        let middle_row = top + SAMPLE_HEIGHT / 2;
+        let (left, top) = (left.cast_signed(), top.cast_signed());
+        let middle_column = left + (SAMPLE_WIDTH / 2).cast_signed();
+        let middle_row = top + (SAMPLE_HEIGHT / 2).cast_signed();
         let draw_through_horizontal = |grid: &mut GridCanvas| {
             draw_scene_horizontal_line(grid, left, middle_row, SAMPLE_WIDTH, horizontal);
         };

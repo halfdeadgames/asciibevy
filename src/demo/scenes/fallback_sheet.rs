@@ -68,7 +68,7 @@ fn build_fallback_demo() -> GridCanvas {
 /// Single box with a double line across and down: every glyph is in the sheet itself.
 fn draw_sheet_crossing(grid: &mut GridCanvas) {
     label(grid, 0, FALLBACK_BOX_ROW - 1, "Single and double");
-    let frame = CellRectangle::new(0, FALLBACK_BOX_ROW, 16, FALLBACK_BOX_HEIGHT);
+    let frame = CellRectangle::new(0, FALLBACK_BOX_ROW.cast_signed(), 16, FALLBACK_BOX_HEIGHT);
     grid.draw_box(frame, LineStyle::Single, BOX_FOREGROUND, Color::BLACK);
     grid.draw_horizontal_line(
         frame.x,
@@ -91,14 +91,14 @@ fn draw_sheet_crossing(grid: &mut GridCanvas) {
 /// Heavy lines are not in code page 437, so every glyph here comes from Saiksistt.
 fn draw_borrowed_heavy_box(grid: &mut GridCanvas) {
     label(grid, 18, FALLBACK_BOX_ROW - 1, "Heavy, borrowed");
-    let frame = CellRectangle::new(18, FALLBACK_BOX_ROW, 14, FALLBACK_BOX_HEIGHT);
+    let frame = CellRectangle::new(18, FALLBACK_BOX_ROW.cast_signed(), 14, FALLBACK_BOX_HEIGHT);
     grid.draw_box(frame, LineStyle::Heavy, BOX_FOREGROUND, Color::BLACK);
 }
 
 /// A double box split by heavy and single lines, like the mixed borders scene's custom joins.
 fn draw_custom_joins(grid: &mut GridCanvas) {
     label(grid, 34, FALLBACK_BOX_ROW - 1, "Custom joins");
-    let frame = CellRectangle::new(34, FALLBACK_BOX_ROW, 14, FALLBACK_BOX_HEIGHT);
+    let frame = CellRectangle::new(34, FALLBACK_BOX_ROW.cast_signed(), 14, FALLBACK_BOX_HEIGHT);
     grid.draw_box(frame, LineStyle::Double, BOX_FOREGROUND, Color::BLACK);
     grid.draw_horizontal_line(
         frame.x,
@@ -126,20 +126,26 @@ fn draw_custom_joins(grid: &mut GridCanvas) {
 
 fn draw_rounded_box(grid: &mut GridCanvas) {
     label(grid, 0, FALLBACK_SECOND_ROW - 1, "Rounded corners");
-    let frame = CellRectangle::new(0, FALLBACK_SECOND_ROW, 14, FALLBACK_BOX_HEIGHT);
+    let frame = CellRectangle::new(
+        0,
+        FALLBACK_SECOND_ROW.cast_signed(),
+        14,
+        FALLBACK_BOX_HEIGHT,
+    );
     grid.draw_box(frame, LineStyle::Rounded, BOX_FOREGROUND, Color::BLACK);
 }
 
 fn draw_bars(grid: &mut GridCanvas) {
     label(grid, 16, FALLBACK_SECOND_ROW - 1, "Eighth-block bars");
+    let first_bar_row = FALLBACK_SECOND_ROW.cast_signed();
     let bars = [
         (
-            CellRectangle::new(16, FALLBACK_SECOND_ROW, 20, 1),
+            CellRectangle::new(16, first_bar_row, 20, 1),
             BarDirection::LeftToRight,
             0.55,
         ),
         (
-            CellRectangle::new(16, FALLBACK_SECOND_ROW + 1, 20, 1),
+            CellRectangle::new(16, first_bar_row + 1, 20, 1),
             BarDirection::RightToLeft,
             0.3,
         ),

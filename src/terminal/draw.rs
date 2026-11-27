@@ -12,6 +12,8 @@
 //! glyph these helpers draw, the custom junction formula, and all of its code points, for anyone
 //! restyling a font.
 
+use std::ops::Range;
+
 use bevy::{
     color::{LinearRgba, Mix, Srgba},
     prelude::*,
@@ -20,18 +22,20 @@ use bevy::{
 use super::{
     grid::{Cell, GridCanvas, GridWriterItem},
     line::{LineSteps, line_cells},
-    shape::{CenteredShape, ShapeFill, shape_cells_within},
+    shape::{CellShape, ShapeFill, shape_cells_within},
 };
 
 /// A rectangle of cells with its top-left corner at `x`, `y`.
 ///
-/// Parts outside a grid are clipped when drawing, so any size is allowed.
+/// The corner may lie left of or above a grid (negative values). Parts outside a grid are clipped
+/// when drawing, so any position and size is allowed, up to the full `i32` range for the corner
+/// and `u32::MAX` for the size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellRectangle {
     /// Column of the left edge.
-    pub x: u32,
+    pub x: i32,
     /// Row of the top edge.
-    pub y: u32,
+    pub y: i32,
     /// Width in cells.
     pub width: u32,
     /// Height in cells.
@@ -40,7 +44,7 @@ pub struct CellRectangle {
 
 impl CellRectangle {
     /// Creates a rectangle from its top-left corner and size.
-    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+    pub const fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
         Self {
             x,
             y,
@@ -49,13 +53,56 @@ impl CellRectangle {
         }
     }
 
-    fn end_x(self) -> u32 {
-        self.x.saturating_add(self.width)
+    /// The column of the rightmost cell, one left of `x` for a width of 0. Computed in `i64`, so
+    /// it never overflows.
+    pub(super) fn last_column(self) -> i64 {
+        i64::from(self.x) + i64::from(self.width) - 1
     }
 
-    fn end_y(self) -> u32 {
-        self.y.saturating_add(self.height)
+    /// The row of the bottom cell, one above `y` for a height of 0.
+    pub(super) fn last_row(self) -> i64 {
+        i64::from(self.y) + i64::from(self.height) - 1
     }
+
+    /// The rectangle with the given inclusive edges. Edges beyond the `i32` range are clamped, and
+    /// the size saturates at `u32::MAX`. A last edge before the first gives size 0.
+    pub(super) fn from_inclusive_edges(
+        first_column: i64,
+        first_row: i64,
+        last_column: i64,
+        last_row: i64,
+    ) -> Self {
+        let (x, width) = span_between(first_column, last_column);
+        let (y, height) = span_between(first_row, last_row);
+        Self::new(x, y, width, height)
+    }
+}
+
+/// The start and length of the cells from `first` to `last`, both included.
+fn span_between(first: i64, last: i64) -> (i32, u32) {
+    let first = first.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+    let last = last.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+    (clamp_to_i32(first), clamp_to_u32(last - first + 1))
+}
+
+pub(super) fn clamp_to_i32(value: i64) -> i32 {
+    value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+fn clamp_to_u32(value: i64) -> u32 {
+    value.clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// The grid coordinates in `first..end` that lie on a grid `limit` cells long. Empty when none do.
+fn visible_range(first: i64, end: i64, limit: u32) -> Range<u32> {
+    clamp_to_u32(first)..clamp_to_u32(end.min(i64::from(limit)))
+}
+
+/// `position` as a grid coordinate, or `None` when it lies outside a grid `limit` cells long.
+fn position_on_grid(position: i64, limit: u32) -> Option<u32> {
+    u32::try_from(position)
+        .ok()
+        .filter(|&inside| inside < limit)
 }
 
 /// The look of a drawn line.
@@ -103,7 +150,8 @@ impl BarDirection {
 /// A grid that cells can be read from and written to, plus drawing helpers built on that.
 ///
 /// Implemented for [`GridCanvas`] and for the item of [`GridWriter`](super::GridWriter) queries.
-/// The drawing methods clip at the grid edges and never panic for any rectangle size.
+/// The drawing methods take signed positions, clip at all four grid edges, and never panic for any
+/// position or size.
 pub trait DrawTarget {
     /// Width in cells.
     fn width(&self) -> u32;
@@ -117,7 +165,8 @@ pub trait DrawTarget {
     /// Replaces the cell at `x`, `y`. Returns `false` and changes nothing outside the grid.
     fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool;
 
-    /// Sets every cell of `rectangle` to `cell`. Parts outside the grid are skipped.
+    /// Sets every cell of `rectangle` to `cell`. Parts outside the grid, including parts left of
+    /// or above it, are skipped.
     fn fill_rectangle(&mut self, rectangle: CellRectangle, cell: Cell) {
         for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
             self.set(x, y, cell);
@@ -128,7 +177,7 @@ pub trait DrawTarget {
     ///
     /// Foreground and background are mixed toward black in linear RGB (`LinearRgba`), so the
     /// result is a physically even fade. `amount` is clamped to `0.0..=1.0`: 0.0 changes nothing,
-    /// 1.0 gives black. Parts outside the grid are skipped. `Srgba` and `LinearRgba` colors keep
+    /// 1.0 gives black. Parts outside the grid (on any side) are skipped. `Srgba` and `LinearRgba` colors keep
     /// their variant, other variants become `LinearRgba`, and a color that does not change is
     /// left exactly as it was.
     fn dim_rectangle(&mut self, rectangle: CellRectangle, amount: f32) {
@@ -149,8 +198,10 @@ pub trait DrawTarget {
     /// as long as the rectangle is wide (horizontal directions) or tall (vertical directions),
     /// and every row or column across its thickness gets the same cells. Any `fill` above 0.0
     /// shows at least one eighth, and the bar is completely full only when `fill` is 1.0 or more.
-    /// Filled parts use `filled` and the rest uses `empty`. Parts outside the grid are skipped,
-    /// and a rectangle with width or height 0 draws nothing.
+    /// Filled parts use `filled` and the rest uses `empty`. Parts outside the grid (on any side)
+    /// are skipped, and a rectangle with width or height 0 draws nothing. Each cell's fill is
+    /// worked out along the whole bar, so a bar that starts left of or above the grid shows the
+    /// same cells (including the partial one) as it would unclipped.
     fn draw_bar(
         &mut self,
         rectangle: CellRectangle,
@@ -176,36 +227,26 @@ pub trait DrawTarget {
     ///
     /// `steps` picks 8-connected or 4-connected lines, see [`LineSteps`]. The cells are exactly
     /// those of [`line_cells`], and the line looks the same drawn in either direction. Cells
-    /// replace what was there (no box-glyph merging). Cells outside the grid are skipped, and the
-    /// walk stops as soon as the line has gone past the right or bottom edge, since it cannot
-    /// come back. A line that starts far outside the grid jumps straight to its first cell inside
-    /// it, so the cost is proportional to the visible part plus a logarithmic search, whatever
-    /// the endpoints are.
-    fn draw_line(&mut self, start: UVec2, end: UVec2, steps: LineSteps, cell: Cell) {
-        let width = self.width();
-        let height = self.height();
-        let moves_right = end.x >= start.x;
-        let moves_down = end.y >= start.y;
+    /// replace what was there (no box-glyph merging). Either endpoint may lie outside the grid on
+    /// any side. Only the cells inside the grid are drawn, and the walk jumps straight to the
+    /// first of them and ends after the last, so the cost is proportional to the visible part
+    /// plus a logarithmic search, whatever the endpoints are.
+    fn draw_line(&mut self, start: IVec2, end: IVec2, steps: LineSteps, cell: Cell) {
         let mut cells = line_cells(start, end, steps);
-        cells.skip_to_inside(width, height);
+        cells.skip_to_inside(self.width(), self.height());
         for position in cells {
-            let past_right_edge = moves_right && position.x >= width;
-            let past_bottom_edge = moves_down && position.y >= height;
-            if past_right_edge || past_bottom_edge {
-                break;
-            }
-            self.set(position.x, position.y, cell);
+            self.set(position.x.cast_unsigned(), position.y.cast_unsigned(), cell);
         }
     }
 
     /// Draws `shape` with `cell`, solid or as a ring depending on `fill`.
     ///
     /// The cells are those of `shape_cells`, and replace what was there (no box-glyph merging).
-    /// Only the part of the shape's bounding box that overlaps the
-    /// grid is visited, so a huge or infinite radius costs no more than the grid's size.
-    fn draw_shape(&mut self, shape: CenteredShape, fill: ShapeFill, cell: Cell) {
+    /// Only the part of the shape's [`bounds`](CellShape::bounds) that overlaps the grid is
+    /// visited, so a huge or infinite radius costs no more than the grid's size.
+    fn draw_shape<S: CellShape>(&mut self, shape: S, fill: ShapeFill, cell: Cell) {
         for position in shape_cells_within(shape, fill, self.width(), self.height()) {
-            self.set(position.x, position.y, cell);
+            self.set(position.x.cast_unsigned(), position.y.cast_unsigned(), cell);
         }
     }
 
@@ -214,11 +255,13 @@ pub trait DrawTarget {
     /// Merges into box-drawing glyphs already in the cells, and replaces anything else.
     ///
     /// A line that runs past the right edge is cut off like a window: its last visible cell is
-    /// drawn as an interior cell with a full arm toward the edge, not as a line end.
+    /// drawn as an interior cell with a full arm toward the edge, not as a line end. A line that
+    /// starts left of the grid is cut the same way: its first visible cell is an interior cell
+    /// with a full arm toward the left edge. A line above or below the grid draws nothing.
     fn draw_horizontal_line(
         &mut self,
-        x: u32,
-        y: u32,
+        x: i32,
+        y: i32,
         length: u32,
         style: LineStyle,
         foreground: Color,
@@ -243,11 +286,13 @@ pub trait DrawTarget {
     /// Merges into box-drawing glyphs already in the cells, and replaces anything else.
     ///
     /// A line that runs past the bottom edge is cut off like a window: its last visible cell is
-    /// drawn as an interior cell with a full arm toward the edge, not as a line end.
+    /// drawn as an interior cell with a full arm toward the edge, not as a line end. A line that
+    /// starts above the grid is cut the same way: its first visible cell is an interior cell with
+    /// a full arm toward the top edge. A line left or right of the grid draws nothing.
     fn draw_vertical_line(
         &mut self,
-        x: u32,
-        y: u32,
+        x: i32,
+        y: i32,
         length: u32,
         style: LineStyle,
         foreground: Color,
@@ -273,8 +318,8 @@ pub trait DrawTarget {
     /// rectangle with width or height 0 draws nothing. Lines already in the cells merge into
     /// junctions.
     ///
-    /// A box that extends past the right or bottom edge is cut off like a window: corners outside
-    /// the grid are not drawn, and the last visible cell along a clipped side is drawn as a
+    /// A box that extends past any edge of the grid is cut off like a window: corners outside the
+    /// grid are not drawn, and the visible cell along a clipped side nearest the cut is drawn as a
     /// straight interior piece with a full arm toward the edge.
     fn draw_box(
         &mut self,
@@ -365,8 +410,8 @@ fn visible_cells(
     width: u32,
     height: u32,
 ) -> impl Iterator<Item = (u32, u32)> {
-    let columns = rectangle.x..rectangle.end_x().min(width);
-    (rectangle.y..rectangle.end_y().min(height))
+    let columns = visible_range(i64::from(rectangle.x), rectangle.last_column() + 1, width);
+    visible_range(i64::from(rectangle.y), rectangle.last_row() + 1, height)
         .flat_map(move |y| columns.clone().map(move |x| (x, y)))
 }
 
@@ -390,21 +435,25 @@ fn filled_eighths(fill: f32, total_eighths: u64) -> u64 {
     scaled.clamp(1, total_eighths - 1)
 }
 
-/// Zero-based distance in cells from the edge the bar starts at.
+/// Zero-based distance in cells from the edge the bar starts at, counted along the whole bar
+/// whether or not its start is on the grid.
 ///
 /// `x` and `y` must lie inside `rectangle`.
-fn position_along_bar(rectangle: CellRectangle, direction: BarDirection, x: u32, y: u32) -> u32 {
-    match direction {
-        BarDirection::LeftToRight => x - rectangle.x,
-        BarDirection::RightToLeft => rectangle.width - 1 - (x - rectangle.x),
-        BarDirection::TopToBottom => y - rectangle.y,
-        BarDirection::BottomToTop => rectangle.height - 1 - (y - rectangle.y),
-    }
+fn position_along_bar(rectangle: CellRectangle, direction: BarDirection, x: u32, y: u32) -> u64 {
+    let from_left = i64::from(x) - i64::from(rectangle.x);
+    let from_top = i64::from(y) - i64::from(rectangle.y);
+    let distance = match direction {
+        BarDirection::LeftToRight => from_left,
+        BarDirection::RightToLeft => i64::from(rectangle.width) - 1 - from_left,
+        BarDirection::TopToBottom => from_top,
+        BarDirection::BottomToTop => i64::from(rectangle.height) - 1 - from_top,
+    };
+    distance.unsigned_abs()
 }
 
 /// How many eighths (0 to 8) of the cell at `position` are filled.
-fn eighths_in_cell(filled_total: u64, position: u32) -> u8 {
-    let before = u64::from(position) * EIGHTHS_PER_CELL;
+fn eighths_in_cell(filled_total: u64, position: u64) -> u8 {
+    let before = position * EIGHTHS_PER_CELL;
     filled_total.saturating_sub(before).min(EIGHTHS_PER_CELL) as u8
 }
 
@@ -854,23 +903,30 @@ impl Contribution {
     }
 }
 
+/// Draws a line of `length` cells from `x`, `y`. Offsets count from the line's own start, so a
+/// line cut off at the left or top edge shows interior pieces there, not a line end.
 fn draw_line_on<T: DrawTarget + ?Sized>(
     target: &mut T,
-    x: u32,
-    y: u32,
+    x: i32,
+    y: i32,
     length: u32,
     axis: Axis,
     paint: LinePaint,
 ) {
     let weight = paint.style.weight();
-    let cells_to_edge = match axis {
-        Axis::Horizontal => target.width().saturating_sub(x),
-        Axis::Vertical => target.height().saturating_sub(y),
+    let (start, fixed, limit, fixed_limit) = match axis {
+        Axis::Horizontal => (x, y, target.width(), target.height()),
+        Axis::Vertical => (y, x, target.height(), target.width()),
     };
-    for offset in 0..length.min(cells_to_edge) {
+    let Some(fixed_position) = position_on_grid(i64::from(fixed), fixed_limit) else {
+        return;
+    };
+    let end = i64::from(start) + i64::from(length);
+    for moving_position in visible_range(i64::from(start), end, limit) {
+        let offset = clamp_to_u32(i64::from(moving_position) - i64::from(start));
         let (cell_x, cell_y) = match axis {
-            Axis::Horizontal => (x + offset, y),
-            Axis::Vertical => (x, y + offset),
+            Axis::Horizontal => (moving_position, fixed_position),
+            Axis::Vertical => (fixed_position, moving_position),
         };
         let contribution = Contribution::for_line_cell(axis, offset, length, weight);
         draw_line_cell(target, cell_x, cell_y, contribution, paint);
@@ -910,54 +966,54 @@ fn draw_box_on<T: DrawTarget + ?Sized>(
     }
     let horizontal_weight = top_and_bottom_paint.style.weight();
     let vertical_weight = side_paint.style.weight();
-    let right = rectangle.x.saturating_add(rectangle.width - 1);
-    let bottom = rectangle.y.saturating_add(rectangle.height - 1);
+    let (width, height) = (target.width(), target.height());
+    let left = i64::from(rectangle.x);
+    let top = i64::from(rectangle.y);
+    let right = rectangle.last_column();
+    let bottom = rectangle.last_row();
     let across = Contribution::same(Arms::along(
         Axis::Horizontal,
         horizontal_weight,
         horizontal_weight,
     ));
-    for column in rectangle.x.saturating_add(1)..right.min(target.width()) {
-        draw_line_cell(target, column, rectangle.y, across, top_and_bottom_paint);
-        draw_line_cell(target, column, bottom, across, top_and_bottom_paint);
+    let edge_rows = [
+        position_on_grid(top, height),
+        position_on_grid(bottom, height),
+    ];
+    for column in visible_range(left + 1, right, width) {
+        for row in edge_rows.into_iter().flatten() {
+            draw_line_cell(target, column, row, across, top_and_bottom_paint);
+        }
     }
     let down = Contribution::same(Arms::along(
         Axis::Vertical,
         vertical_weight,
         vertical_weight,
     ));
-    for row in rectangle.y.saturating_add(1)..bottom.min(target.height()) {
-        draw_line_cell(target, rectangle.x, row, down, side_paint);
-        draw_line_cell(target, right, row, down, side_paint);
+    let edge_columns = [
+        position_on_grid(left, width),
+        position_on_grid(right, width),
+    ];
+    for row in visible_range(top + 1, bottom, height) {
+        for column in edge_columns.into_iter().flatten() {
+            draw_line_cell(target, column, row, down, side_paint);
+        }
     }
     let (horizontal, vertical) = (horizontal_weight, vertical_weight);
     let corners = [
-        (
-            rectangle.x,
-            rectangle.y,
-            Arms::new(Empty, vertical, Empty, horizontal),
-        ),
-        (
-            right,
-            rectangle.y,
-            Arms::new(Empty, vertical, horizontal, Empty),
-        ),
-        (
-            rectangle.x,
-            bottom,
-            Arms::new(vertical, Empty, Empty, horizontal),
-        ),
+        (left, top, Arms::new(Empty, vertical, Empty, horizontal)),
+        (right, top, Arms::new(Empty, vertical, horizontal, Empty)),
+        (left, bottom, Arms::new(vertical, Empty, Empty, horizontal)),
         (right, bottom, Arms::new(vertical, Empty, horizontal, Empty)),
     ];
     let corner_paint = corner_paint(top_and_bottom_paint, side_paint);
     for (corner_x, corner_y, arms) in corners {
-        draw_line_cell(
-            target,
-            corner_x,
-            corner_y,
-            Contribution::same(arms),
-            corner_paint,
-        );
+        if let (Some(column), Some(row)) = (
+            position_on_grid(corner_x, width),
+            position_on_grid(corner_y, height),
+        ) {
+            draw_line_cell(target, column, row, Contribution::same(arms), corner_paint);
+        }
     }
 }
 
@@ -1049,15 +1105,15 @@ mod tests {
 
     fn horizontal_line_with(
         canvas: &mut GridCanvas,
-        x: u32,
-        y: u32,
+        x: i32,
+        y: i32,
         length: u32,
         style: LineStyle,
     ) {
         canvas.draw_horizontal_line(x, y, length, style, Color::WHITE, Color::BLACK);
     }
 
-    fn vertical_line_with(canvas: &mut GridCanvas, x: u32, y: u32, length: u32, style: LineStyle) {
+    fn vertical_line_with(canvas: &mut GridCanvas, x: i32, y: i32, length: u32, style: LineStyle) {
         canvas.draw_vertical_line(x, y, length, style, Color::WHITE, Color::BLACK);
     }
 
@@ -1406,9 +1462,9 @@ mod tests {
     fn fill_rectangle_outside_or_huge_never_panics() {
         let mut canvas = blank_canvas(4, 3);
         canvas.fill_rectangle(CellRectangle::new(10, 10, 3, 3), marked_cell('x'));
-        canvas.fill_rectangle(CellRectangle::new(u32::MAX - 1, 0, 5, 5), marked_cell('x'));
+        canvas.fill_rectangle(CellRectangle::new(i32::MAX - 1, 0, 5, 5), marked_cell('x'));
         canvas.fill_rectangle(
-            CellRectangle::new(0, u32::MAX, u32::MAX, u32::MAX),
+            CellRectangle::new(0, i32::MAX, u32::MAX, u32::MAX),
             marked_cell('x'),
         );
         canvas.fill_rectangle(CellRectangle::new(0, 0, 0, 5), marked_cell('x'));
@@ -1423,11 +1479,11 @@ mod tests {
     #[test]
     fn lines_and_boxes_clip_without_panicking() {
         let mut canvas = blank_canvas(4, 3);
-        horizontal_line_with(&mut canvas, u32::MAX - 1, 0, 10, LineStyle::Single);
-        vertical_line_with(&mut canvas, 0, u32::MAX, u32::MAX, LineStyle::Single);
+        horizontal_line_with(&mut canvas, i32::MAX - 1, 0, 10, LineStyle::Single);
+        vertical_line_with(&mut canvas, 0, i32::MAX, u32::MAX, LineStyle::Single);
         draw_box_with(
             &mut canvas,
-            CellRectangle::new(u32::MAX, u32::MAX, u32::MAX, 9),
+            CellRectangle::new(i32::MAX, i32::MAX, u32::MAX, 9),
             LineStyle::Heavy,
         );
         assert_eq!(all_rows(&canvas), ["    ", "    ", "    "]);
@@ -1518,7 +1574,7 @@ mod tests {
         let mut canvas = blank_canvas(4, 3);
         for rectangle in [
             CellRectangle::new(2, 1, 10, 10),
-            CellRectangle::new(u32::MAX, u32::MAX, u32::MAX, 9),
+            CellRectangle::new(i32::MAX, i32::MAX, u32::MAX, 9),
             CellRectangle::new(0, 0, 0, 3),
         ] {
             canvas.draw_box_with_side_styles(
@@ -1589,7 +1645,7 @@ mod tests {
         canvas.dim_rectangle(CellRectangle::new(2, 1, u32::MAX, u32::MAX), 1.0);
         canvas.dim_rectangle(CellRectangle::new(50, 50, 4, 4), 1.0);
         canvas.dim_rectangle(
-            CellRectangle::new(u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+            CellRectangle::new(i32::MAX, i32::MAX, u32::MAX, u32::MAX),
             1.0,
         );
         let untouched = colored_canvas();
@@ -1706,6 +1762,116 @@ mod tests {
             LineStyle::Single,
         );
         assert_eq!(all_rows(&canvas), ["┌───", "│   ", "└───"]);
+    }
+
+    #[test]
+    fn a_horizontal_line_starting_left_of_the_grid_is_cut_like_a_window() {
+        let mut canvas = blank_canvas(3, 1);
+        canvas.set(0, 0, marked_cell('│'));
+        horizontal_line_with(&mut canvas, -3, 0, 5, LineStyle::Single);
+        // Offset 3 is interior (a full cross), and offset 4 is the real line end.
+        assert_eq!(row_text(&canvas, 0), "┼─ ");
+        let mut from_the_edge = blank_canvas(3, 1);
+        from_the_edge.set(0, 0, marked_cell('│'));
+        horizontal_line_with(&mut from_the_edge, 0, 0, 2, LineStyle::Single);
+        assert_eq!(row_text(&from_the_edge, 0), "├─ ");
+    }
+
+    #[test]
+    fn a_vertical_line_starting_above_the_grid_is_cut_like_a_window() {
+        let mut canvas = blank_canvas(1, 3);
+        canvas.set(0, 0, marked_cell('─'));
+        vertical_line_with(&mut canvas, 0, -3, 5, LineStyle::Single);
+        assert_eq!(all_rows(&canvas), ["┼", "│", " "]);
+    }
+
+    #[test]
+    fn lines_fully_outside_on_the_left_or_top_draw_nothing() {
+        let mut canvas = blank_canvas(4, 3);
+        horizontal_line_with(&mut canvas, -10, 0, 10, LineStyle::Single);
+        horizontal_line_with(&mut canvas, 0, -1, 4, LineStyle::Single);
+        vertical_line_with(&mut canvas, 0, -10, 10, LineStyle::Single);
+        vertical_line_with(&mut canvas, -1, 0, 3, LineStyle::Single);
+        assert_eq!(all_rows(&canvas), ["    ", "    ", "    "]);
+    }
+
+    #[test]
+    fn lines_from_the_smallest_position_cover_the_grid_without_walking_billions() {
+        let mut canvas = blank_canvas(4, 3);
+        horizontal_line_with(&mut canvas, i32::MIN, 1, u32::MAX, LineStyle::Double);
+        vertical_line_with(&mut canvas, 2, i32::MIN, u32::MAX, LineStyle::Double);
+        assert_eq!(all_rows(&canvas), ["  ║ ", "══╬═", "  ║ "]);
+    }
+
+    #[test]
+    fn a_box_extending_past_the_left_and_top_edges_keeps_only_its_visible_parts() {
+        let mut canvas = blank_canvas(6, 5);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(-2, -1, 5, 4),
+            LineStyle::Single,
+        );
+        assert_eq!(
+            all_rows(&canvas),
+            ["  │   ", "  │   ", "──┘   ", "      ", "      "]
+        );
+        let mut above = blank_canvas(5, 3);
+        draw_box_with(
+            &mut above,
+            CellRectangle::new(1, -2, 3, 4),
+            LineStyle::Single,
+        );
+        assert_eq!(all_rows(&above), [" │ │ ", " └─┘ ", "     "]);
+    }
+
+    #[test]
+    fn a_box_around_the_whole_grid_draws_nothing() {
+        let mut canvas = blank_canvas(4, 3);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX),
+            LineStyle::Single,
+        );
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(-1, -1, 6, 5),
+            LineStyle::Single,
+        );
+        assert_eq!(all_rows(&canvas), ["    ", "    ", "    "]);
+    }
+
+    #[test]
+    fn thin_boxes_starting_off_the_grid_clip_as_lines() {
+        let mut canvas = blank_canvas(4, 2);
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(-2, 0, 6, 1),
+            LineStyle::Single,
+        );
+        draw_box_with(
+            &mut canvas,
+            CellRectangle::new(3, -3, 1, 5),
+            LineStyle::Single,
+        );
+        assert_eq!(all_rows(&canvas), ["───┼", "   │"]);
+    }
+
+    #[test]
+    fn fill_and_dim_rectangles_clip_at_negative_positions() {
+        let mut canvas = blank_canvas(4, 3);
+        canvas.fill_rectangle(CellRectangle::new(-2, -1, 4, 3), marked_cell('x'));
+        assert_eq!(all_rows(&canvas), ["xx  ", "xx  ", "    "]);
+        canvas.fill_rectangle(
+            CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX),
+            marked_cell('y'),
+        );
+        assert_eq!(all_rows(&canvas), ["yyyy", "yyyy", "yyyy"]);
+        let mut colored = colored_canvas();
+        colored.dim_rectangle(CellRectangle::new(-1, -1, 2, 2), 1.0);
+        let untouched = colored_canvas();
+        assert_ne!(colored.get(0, 0), untouched.get(0, 0));
+        assert_eq!(colored.get(1, 0), untouched.get(1, 0));
+        assert_eq!(colored.get(0, 1), untouched.get(0, 1));
     }
 
     const BAR_FILLED: Color = Color::srgb(0.0, 1.0, 0.0);
@@ -1884,6 +2050,59 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_starting_left_of_the_grid_keeps_the_partial_cell_where_the_whole_bar_puts_it() {
+        // 6 cells at 0.7 fill 34 of 48 eighths: three full cells, then 10 more eighths, so
+        // positions 3 is full, position 4 holds 2 eighths, and position 5 is empty.
+        let canvas = bar_on(
+            4,
+            1,
+            CellRectangle::new(-3, 0, 6, 1),
+            BarDirection::LeftToRight,
+            0.7,
+        );
+        assert_eq!(row_text(&canvas, 0), "█▎  ");
+    }
+
+    #[test]
+    fn a_bar_starting_above_the_grid_keeps_the_partial_cell_where_the_whole_bar_puts_it() {
+        let canvas = bar_on(
+            1,
+            3,
+            CellRectangle::new(0, -2, 1, 6),
+            BarDirection::TopToBottom,
+            0.7,
+        );
+        assert_eq!(all_rows(&canvas), ["█", "█", "▆"]);
+        assert_eq!(
+            canvas.get(0, 2),
+            Some(&Cell::new('▆', BAR_EMPTY, BAR_FILLED))
+        );
+    }
+
+    #[test]
+    fn a_right_to_left_bar_clipped_on_the_left_counts_from_its_right_edge() {
+        let canvas = bar_on(
+            3,
+            1,
+            CellRectangle::new(-2, 0, 6, 1),
+            BarDirection::RightToLeft,
+            0.3,
+        );
+        // 14 of 48 eighths fill from the right edge: position 0 is full and position 1 (the
+        // grid's last column) holds 6, so the two columns left of it are empty.
+        assert_eq!(row_text(&canvas, 0), "  ▎");
+        let fuller = bar_on(
+            3,
+            1,
+            CellRectangle::new(-2, 0, 6, 1),
+            BarDirection::RightToLeft,
+            0.5,
+        );
+        // 24 eighths: positions 0 to 2 are full, and position 3 (the grid's x = 0) is empty.
+        assert_eq!(row_text(&fuller, 0), " ██");
+    }
+
+    #[test]
     fn a_bar_fully_off_the_grid_or_empty_or_huge_never_panics() {
         let mut canvas = blank_canvas(4, 2);
         for direction in [
@@ -1896,7 +2115,8 @@ mod tests {
                 CellRectangle::new(10, 10, 3, 3),
                 CellRectangle::new(0, 0, 0, 2),
                 CellRectangle::new(0, 0, 4, 0),
-                CellRectangle::new(u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+                CellRectangle::new(i32::MAX, i32::MAX, u32::MAX, u32::MAX),
+                CellRectangle::new(i32::MIN, i32::MIN, 5, 5),
             ] {
                 canvas.draw_bar(rectangle, direction, 0.7, BAR_FILLED, BAR_EMPTY);
             }

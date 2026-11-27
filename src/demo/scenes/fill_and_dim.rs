@@ -43,7 +43,7 @@ fn build_fill_and_dim(text: &mut TextLayer) -> GridCanvas {
     );
     text.label(DIM_COLUMN, 0, "Dimmed area");
     grid.fill_rectangle(
-        CellRectangle::new(DIM_COLUMN, 1, 9, 3),
+        CellRectangle::new(DIM_COLUMN.cast_signed(), 1, 9, 3),
         Cell::new(' ', Color::WHITE, DIM_BACKGROUND),
     );
     // No text background, so the dimmed part of the area shows behind the words.

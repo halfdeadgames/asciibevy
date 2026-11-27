@@ -204,9 +204,11 @@ impl TextLayer {
     /// words dim together with the art behind them.
     pub fn dim_rectangle(&mut self, drawing_rectangle: CellRectangle, amount: f32) {
         let text_rectangle = CellRectangle::new(
-            drawing_rectangle.x * self.column_scale,
+            drawing_rectangle
+                .x
+                .saturating_mul(self.column_scale.cast_signed()),
             drawing_rectangle.y,
-            drawing_rectangle.width * self.column_scale,
+            drawing_rectangle.width.saturating_mul(self.column_scale),
             drawing_rectangle.height,
         );
         self.canvas.dim_rectangle(text_rectangle, amount);
@@ -339,6 +341,20 @@ mod tests {
         assert_eq!(foreground_at(6), Some(Color::WHITE));
         let background = layer.canvas.get(3, 0).map(|cell| cell.background.alpha());
         assert_eq!(background, Some(0.0));
+    }
+
+    #[test]
+    fn dimming_a_huge_rectangle_does_not_overflow() {
+        let overlay_font = OverlayFont {
+            font: GridFont::SAIKSISTT_8X16,
+            column_scale: 2,
+        };
+        let mut layer = TextLayer::new(&overlay_font, 4, 1);
+        layer.write(0, 0, "abcdefgh", Color::WHITE, Color::NONE);
+        layer.dim_rectangle(CellRectangle::new(-5, 0, 3_000_000_000, 1), 0.5);
+        let foreground_at = |column| layer.canvas.get(column, 0).map(|cell| cell.foreground);
+        assert_ne!(foreground_at(0), Some(Color::WHITE));
+        assert_ne!(foreground_at(7), Some(Color::WHITE));
     }
 
     #[test]

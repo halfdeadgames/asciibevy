@@ -2,7 +2,8 @@
 //!
 //! [`line_cells`] walks the cells of a line lazily and is the base of
 //! [`DrawTarget::draw_line`](super::DrawTarget::draw_line). [`DistanceMeasure`] compares cells by
-//! the three common grid metrics.
+//! the three common grid metrics. Positions are signed, so lines and distances may lie partly or
+//! wholly outside a grid.
 
 use std::ops::Range;
 
@@ -30,7 +31,7 @@ pub enum LineSteps {
 #[derive(Clone, Debug)]
 pub struct LineCells {
     /// The endpoint the line is computed from: the lexicographically smaller one by (x, y).
-    canonical_start: UVec2,
+    canonical_start: IVec2,
     /// Whether `y` grows while walking from `canonical_start` to the other endpoint.
     ascending: bool,
     steps: LineSteps,
@@ -45,13 +46,13 @@ pub struct LineCells {
 /// Walks the cells of the line from `start` to `end`, both endpoints included.
 ///
 /// `start == end` gives exactly one cell. The cells of `line_cells(a, b, steps)` are the same as
-/// those of `line_cells(b, a, steps)`, in reverse order. Works for any `u32` endpoints, including
-/// 0 and `u32::MAX`, without overflow or panic. Every cell is computed from its index, so
+/// those of `line_cells(b, a, steps)`, in reverse order. Works for any `i32` endpoints, including
+/// `i32::MIN` and `i32::MAX`, without overflow or panic. Every cell is computed from its index, so
 /// walking costs nothing up front and `.rev()` is as cheap as walking forward.
-pub fn line_cells(start: UVec2, end: UVec2, steps: LineSteps) -> LineCells {
+pub fn line_cells(start: IVec2, end: IVec2, steps: LineSteps) -> LineCells {
     let reversed = (start.x, start.y) > (end.x, end.y);
     let (canonical_start, canonical_end) = if reversed { (end, start) } else { (start, end) };
-    let horizontal_distance = u64::from(canonical_end.x - canonical_start.x);
+    let horizontal_distance = u64::from(canonical_end.x.abs_diff(canonical_start.x));
     let vertical_distance = u64::from(canonical_start.y.abs_diff(canonical_end.y));
     let total = match steps {
         LineSteps::WithDiagonals => horizontal_distance.max(vertical_distance) + 1,
@@ -71,7 +72,7 @@ pub fn line_cells(start: UVec2, end: UVec2, steps: LineSteps) -> LineCells {
 
 impl LineCells {
     /// The cell at `output_index` counted from the caller's start.
-    fn cell_at(&self, output_index: u64) -> UVec2 {
+    fn cell_at(&self, output_index: u64) -> IVec2 {
         let path_index = if self.reversed {
             self.total - 1 - output_index
         } else {
@@ -85,44 +86,60 @@ impl LineCells {
                 side_offsets(self.horizontal_distance, self.vertical_distance, path_index)
             }
         };
-        let x = u64::from(self.canonical_start.x) + across;
-        let start_y = u64::from(self.canonical_start.y);
+        let x = i64::from(self.canonical_start.x) + across.cast_signed();
+        let start_y = i64::from(self.canonical_start.y);
         let y = if self.ascending {
-            start_y + down
+            start_y + down.cast_signed()
         } else {
-            start_y - down
+            start_y - down.cast_signed()
         };
-        // The offsets never pass the other endpoint, so both coordinates fit in `u32`.
-        UVec2::new(x as u32, y as u32)
+        // The offsets never pass the other endpoint, so both coordinates fit in `i32`.
+        IVec2::new(x as i32, y as i32)
     }
 
-    /// Skips the leading cells that lie beyond the right or bottom edge of a `width` by `height`
-    /// grid, for a line that walks toward the grid from there.
+    /// Narrows the remaining cells to those inside a `width` by `height` grid.
     ///
-    /// Along the walk each coordinate only moves one way, so "coordinate below the limit" holds
-    /// on one contiguous run of indices. For a coordinate that shrinks, a binary search finds the
-    /// first index of that run. When the run is empty on either axis, no cells remain.
+    /// Along the walk each coordinate only moves one way, so "coordinate inside the grid" holds
+    /// on one contiguous run of indices per axis, and the cells inside the grid are the overlap
+    /// of the two runs. Binary searches find the ends of each run, so the cost does not depend on
+    /// how far the line reaches outside the grid. When there is no overlap, no cells remain.
     pub(super) fn skip_to_inside(&mut self, width: u32, height: u32) {
-        let horizontal_shrinks = self.reversed && self.horizontal_distance > 0;
-        let vertical_shrinks = self.vertical_distance > 0 && self.ascending == self.reversed;
-        let mut first = self.remaining.start;
-        if horizontal_shrinks {
-            first = first.max(self.first_index_below(width, |cell| cell.x));
-        }
-        if vertical_shrinks {
-            first = first.max(self.first_index_below(height, |cell| cell.y));
-        }
-        self.remaining.start = first.min(self.remaining.end);
+        let columns = self.indices_inside(width, |cell| cell.x, !self.reversed);
+        let rows = self.indices_inside(height, |cell| cell.y, self.ascending != self.reversed);
+        let first = self.remaining.start.max(columns.start).max(rows.start);
+        let end = self.remaining.end.min(columns.end).min(rows.end);
+        self.remaining = first.min(end)..end;
     }
 
-    /// The first remaining index whose coordinate is below `limit`, or the end of the remaining
-    /// range when there is none. The coordinate must not grow along the walk.
-    fn first_index_below(&self, limit: u32, coordinate: impl Fn(UVec2) -> u32) -> u64 {
+    /// The run of remaining indices whose coordinate lies in `0..limit`. `grows` tells whether
+    /// the coordinate moves up along the walk (a constant coordinate counts as growing).
+    fn indices_inside(
+        &self,
+        limit: u32,
+        coordinate: impl Fn(IVec2) -> i32,
+        grows: bool,
+    ) -> Range<u64> {
+        let limit = i64::from(limit);
+        let value = |index: u64| i64::from(coordinate(self.cell_at(index)));
+        if grows {
+            let first = self.first_index_where(|index| value(index) >= 0);
+            let end = self.first_index_where(|index| value(index) >= limit);
+            first..end
+        } else {
+            let first = self.first_index_where(|index| value(index) < limit);
+            let end = self.first_index_where(|index| value(index) < 0);
+            first..end
+        }
+    }
+
+    /// The first remaining index for which `predicate` holds, or the end of the remaining range
+    /// when there is none. The predicate must be false before it is true along the walk.
+    fn first_index_where(&self, predicate: impl Fn(u64) -> bool) -> u64 {
         let mut low = self.remaining.start;
         let mut high = self.remaining.end;
         while low < high {
             let middle = low + (high - low) / 2;
-            if coordinate(self.cell_at(middle)) < limit {
+            if predicate(middle) {
                 high = middle;
             } else {
                 low = middle + 1;
@@ -133,9 +150,9 @@ impl LineCells {
 }
 
 impl Iterator for LineCells {
-    type Item = UVec2;
+    type Item = IVec2;
 
-    fn next(&mut self) -> Option<UVec2> {
+    fn next(&mut self) -> Option<IVec2> {
         let index = self.remaining.next()?;
         Some(self.cell_at(index))
     }
@@ -147,7 +164,7 @@ impl Iterator for LineCells {
 }
 
 impl DoubleEndedIterator for LineCells {
-    fn next_back(&mut self) -> Option<UVec2> {
+    fn next_back(&mut self) -> Option<IVec2> {
         let index = self.remaining.next_back()?;
         Some(self.cell_at(index))
     }
@@ -238,15 +255,16 @@ impl DistanceMeasure {
     /// The distance between cells `first` and `second` under this measure.
     ///
     /// Symmetric, and 0.0 for equal cells. Differences are computed without overflow for any
-    /// `u32` coordinates and converted to `f32` last.
-    pub fn between(self, first: UVec2, second: UVec2) -> f32 {
+    /// `i32` coordinates (including `i32::MIN` and `i32::MAX`) and converted to `f32` last.
+    pub fn between(self, first: IVec2, second: IVec2) -> f32 {
         let horizontal = f64::from(first.x.abs_diff(second.x));
         let vertical = f64::from(first.y.abs_diff(second.y));
         self.of_differences(horizontal, vertical) as f32
     }
 
     /// The distance for non-negative horizontal and vertical differences. Shared with
-    /// [`CenteredShape`](super::CenteredShape) so that distances and shapes agree.
+    /// [`CenteredShape`](super::CenteredShape) and [`FittedShape`](super::FittedShape) so that
+    /// distances and shapes agree.
     pub(super) fn of_differences(self, horizontal: f64, vertical: f64) -> f64 {
         match self {
             Self::Euclidean => horizontal.hypot(vertical),
@@ -268,17 +286,17 @@ mod tests {
 
     const BOTH_STEPS: [LineSteps; 2] = [LineSteps::WithDiagonals, LineSteps::SidesOnly];
 
-    fn walk(start: (u32, u32), end: (u32, u32), steps: LineSteps) -> Vec<(u32, u32)> {
+    fn walk(start: (i32, i32), end: (i32, i32), steps: LineSteps) -> Vec<(i32, i32)> {
         line_cells(
-            UVec2::new(start.0, start.1),
-            UVec2::new(end.0, end.1),
+            IVec2::new(start.0, start.1),
+            IVec2::new(end.0, end.1),
             steps,
         )
         .map(|cell| (cell.x, cell.y))
         .collect()
     }
 
-    fn reversed_copy(cells: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    fn reversed_copy(cells: &[(i32, i32)]) -> Vec<(i32, i32)> {
         cells.iter().rev().copied().collect()
     }
 
@@ -382,10 +400,32 @@ mod tests {
             assert_eq!(walk((7, 9), (7, 9), steps), [(7, 9)]);
             assert_eq!(walk((0, 0), (0, 0), steps), [(0, 0)]);
             assert_eq!(
-                walk((u32::MAX, u32::MAX), (u32::MAX, u32::MAX), steps),
-                [(u32::MAX, u32::MAX)]
+                walk((i32::MAX, i32::MAX), (i32::MAX, i32::MAX), steps),
+                [(i32::MAX, i32::MAX)]
             );
+            assert_eq!(
+                walk((i32::MIN, i32::MIN), (i32::MIN, i32::MIN), steps),
+                [(i32::MIN, i32::MIN)]
+            );
+            assert_eq!(walk((-4, -9), (-4, -9), steps), [(-4, -9)]);
         }
+    }
+
+    #[test]
+    fn lines_through_negative_positions_follow_the_same_rules() {
+        let steps = LineSteps::WithDiagonals;
+        assert_eq!(
+            walk((-2, -1), (3, 1), steps),
+            [(-2, -1), (-1, -1), (0, 0), (1, 0), (2, 1), (3, 1)]
+        );
+        assert_eq!(
+            walk((-3, -3), (0, 0), steps),
+            [(-3, -3), (-2, -2), (-1, -1), (0, 0)]
+        );
+        assert_eq!(
+            walk((0, -2), (-5, -2), LineSteps::SidesOnly),
+            [(0, -2), (-1, -2), (-2, -2), (-3, -2), (-4, -2), (-5, -2)]
+        );
     }
 
     #[test]
@@ -411,10 +451,10 @@ mod tests {
 
     #[test]
     fn line_lengths_match_the_step_style() {
-        for start_x in 0..6u32 {
-            for start_y in 0..6u32 {
-                for end_x in 0..6u32 {
-                    for end_y in 0..6u32 {
+        for start_x in -3..3i32 {
+            for start_y in -3..3i32 {
+                for end_x in -3..3i32 {
+                    for end_y in -3..3i32 {
                         let start = (start_x, start_y);
                         let end = (end_x, end_y);
                         let horizontal = start_x.abs_diff(end_x) as usize;
@@ -435,10 +475,10 @@ mod tests {
 
     #[test]
     fn steps_move_by_one_cell_and_sides_only_never_moves_diagonally() {
-        for start_x in 0..6u32 {
-            for start_y in 0..6u32 {
-                for end_x in 0..6u32 {
-                    for end_y in 0..6u32 {
+        for start_x in -3..3i32 {
+            for start_y in -3..3i32 {
+                for end_x in -3..3i32 {
+                    for end_y in -3..3i32 {
                         let start = (start_x, start_y);
                         let end = (end_x, end_y);
                         for pair in walk(start, end, LineSteps::SidesOnly).windows(2) {
@@ -461,10 +501,10 @@ mod tests {
     #[test]
     fn reversing_the_endpoints_gives_the_same_cells_reversed() {
         for steps in BOTH_STEPS {
-            for start_x in 0..7u32 {
-                for start_y in 0..7u32 {
-                    for end_x in 0..7u32 {
-                        for end_y in 0..7u32 {
+            for start_x in -3..4i32 {
+                for start_y in -3..4i32 {
+                    for end_x in -3..4i32 {
+                        for end_y in -3..4i32 {
                             let start = (start_x, start_y);
                             let end = (end_x, end_y);
                             assert_eq!(
@@ -483,7 +523,7 @@ mod tests {
     fn walking_from_the_back_matches_reversing_the_forward_walk() {
         for steps in BOTH_STEPS {
             let forward = walk((1, 7), (9, 2), steps);
-            let backward: Vec<(u32, u32)> = line_cells(UVec2::new(1, 7), UVec2::new(9, 2), steps)
+            let backward: Vec<(i32, i32)> = line_cells(IVec2::new(1, 7), IVec2::new(9, 2), steps)
                 .rev()
                 .map(|cell| (cell.x, cell.y))
                 .collect();
@@ -493,38 +533,70 @@ mod tests {
 
     #[test]
     fn huge_endpoints_do_not_overflow_or_panic() {
-        let corner = UVec2::new(u32::MAX, u32::MAX);
-        let diagonal_start: Vec<UVec2> = line_cells(UVec2::ZERO, corner, LineSteps::WithDiagonals)
+        let corner = IVec2::MAX;
+        let diagonal_start: Vec<IVec2> = line_cells(IVec2::ZERO, corner, LineSteps::WithDiagonals)
             .take(3)
             .collect();
         assert_eq!(
             diagonal_start,
-            [UVec2::new(0, 0), UVec2::new(1, 1), UVec2::new(2, 2)]
+            [IVec2::new(0, 0), IVec2::new(1, 1), IVec2::new(2, 2)]
         );
-        let sides_start: Vec<UVec2> = line_cells(UVec2::ZERO, corner, LineSteps::SidesOnly)
+        let sides_start: Vec<IVec2> = line_cells(IVec2::ZERO, corner, LineSteps::SidesOnly)
             .take(3)
             .collect();
         assert_eq!(
             sides_start,
-            [UVec2::new(0, 0), UVec2::new(1, 0), UVec2::new(1, 1)]
+            [IVec2::new(0, 0), IVec2::new(1, 0), IVec2::new(1, 1)]
         );
         for steps in BOTH_STEPS {
             assert_eq!(
-                line_cells(UVec2::ZERO, corner, steps).next_back(),
+                line_cells(IVec2::ZERO, corner, steps).next_back(),
                 Some(corner)
             );
-            assert_eq!(line_cells(corner, UVec2::ZERO, steps).next(), Some(corner));
-            let anti_diagonal = line_cells(UVec2::new(0, u32::MAX), UVec2::new(u32::MAX, 0), steps)
+            assert_eq!(line_cells(corner, IVec2::ZERO, steps).next(), Some(corner));
+            let anti_diagonal = line_cells(IVec2::new(0, i32::MAX), IVec2::new(i32::MAX, 0), steps)
                 .take(2)
                 .count();
             assert_eq!(anti_diagonal, 2);
-            let mut long_horizontal = line_cells(UVec2::ZERO, UVec2::new(u32::MAX, 0), steps);
-            assert_eq!(long_horizontal.next_back(), Some(UVec2::new(u32::MAX, 0)));
+            let mut long_horizontal = line_cells(IVec2::ZERO, IVec2::new(i32::MAX, 0), steps);
+            assert_eq!(long_horizontal.next_back(), Some(IVec2::new(i32::MAX, 0)));
             assert_eq!(
                 long_horizontal.next_back(),
-                Some(UVec2::new(u32::MAX - 1, 0))
+                Some(IVec2::new(i32::MAX - 1, 0))
             );
         }
+    }
+
+    #[test]
+    fn lines_across_the_whole_signed_range_do_not_overflow_or_panic() {
+        let (smallest, largest) = (IVec2::MIN, IVec2::MAX);
+        for steps in BOTH_STEPS {
+            assert_eq!(line_cells(smallest, largest, steps).next(), Some(smallest));
+            assert_eq!(
+                line_cells(smallest, largest, steps).next_back(),
+                Some(largest)
+            );
+            assert_eq!(line_cells(largest, smallest, steps).next(), Some(largest));
+            assert_eq!(
+                line_cells(largest, smallest, steps).next_back(),
+                Some(smallest)
+            );
+            let across = IVec2::new(i32::MIN, 0);
+            let mut long_horizontal = line_cells(across, IVec2::new(i32::MAX, 0), steps);
+            assert_eq!(long_horizontal.next(), Some(across));
+            assert_eq!(long_horizontal.next_back(), Some(IVec2::new(i32::MAX, 0)));
+        }
+        let middle: Vec<IVec2> = line_cells(smallest, largest, LineSteps::WithDiagonals)
+            .skip(1)
+            .take(2)
+            .collect();
+        assert_eq!(
+            middle,
+            [
+                IVec2::new(i32::MIN + 1, i32::MIN + 1),
+                IVec2::new(i32::MIN + 2, i32::MIN + 2)
+            ]
+        );
     }
 
     fn blank_canvas(width: u32, height: u32) -> GridCanvas {
@@ -551,8 +623,8 @@ mod tests {
     fn draw_line_writes_every_line_cell_into_the_canvas() {
         let mut canvas = blank_canvas(6, 3);
         canvas.draw_line(
-            UVec2::new(0, 0),
-            UVec2::new(5, 2),
+            IVec2::new(0, 0),
+            IVec2::new(5, 2),
             LineSteps::WithDiagonals,
             star(),
         );
@@ -565,8 +637,8 @@ mod tests {
     fn draw_line_overwrites_what_is_already_in_the_cells() {
         let mut canvas = GridCanvas::new(3, 1, Cell::new('─', Color::WHITE, Color::BLACK));
         canvas.draw_line(
-            UVec2::new(0, 0),
-            UVec2::new(2, 0),
+            IVec2::new(0, 0),
+            IVec2::new(2, 0),
             LineSteps::SidesOnly,
             star(),
         );
@@ -577,16 +649,16 @@ mod tests {
     fn draw_line_clips_lines_that_leave_or_enter_the_grid() {
         let mut leaving = blank_canvas(4, 3);
         leaving.draw_line(
-            UVec2::new(2, 1),
-            UVec2::new(9, 1),
+            IVec2::new(2, 1),
+            IVec2::new(9, 1),
             LineSteps::SidesOnly,
             star(),
         );
         assert_eq!(row_text(&leaving, 1), "  **");
         let mut diagonal = blank_canvas(4, 3);
         diagonal.draw_line(
-            UVec2::new(0, 0),
-            UVec2::new(7, 7),
+            IVec2::new(0, 0),
+            IVec2::new(7, 7),
             LineSteps::WithDiagonals,
             star(),
         );
@@ -595,8 +667,8 @@ mod tests {
         assert_eq!(row_text(&diagonal, 2), "  * ");
         let mut entering = blank_canvas(4, 3);
         entering.draw_line(
-            UVec2::new(7, 1),
-            UVec2::new(0, 1),
+            IVec2::new(7, 1),
+            IVec2::new(0, 1),
             LineSteps::WithDiagonals,
             star(),
         );
@@ -607,10 +679,10 @@ mod tests {
     fn draw_line_fully_outside_the_grid_draws_nothing() {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(4, 3);
-            canvas.draw_line(UVec2::new(10, 10), UVec2::new(20, 20), steps, star());
-            canvas.draw_line(UVec2::new(0, 5), UVec2::new(5, 5), steps, star());
-            canvas.draw_line(UVec2::new(5, 0), UVec2::new(5, 9), steps, star());
-            canvas.draw_line(UVec2::MAX, UVec2::MAX, steps, star());
+            canvas.draw_line(IVec2::new(10, 10), IVec2::new(20, 20), steps, star());
+            canvas.draw_line(IVec2::new(0, 5), IVec2::new(5, 5), steps, star());
+            canvas.draw_line(IVec2::new(5, 0), IVec2::new(5, 9), steps, star());
+            canvas.draw_line(IVec2::MAX, IVec2::MAX, steps, star());
             assert_eq!(count_stars(&canvas), 0);
         }
     }
@@ -618,15 +690,15 @@ mod tests {
     #[test]
     fn draw_line_with_huge_endpoints_stops_once_it_leaves_the_grid() {
         let mut with_diagonals = blank_canvas(10, 10);
-        with_diagonals.draw_line(UVec2::ZERO, UVec2::MAX, LineSteps::WithDiagonals, star());
+        with_diagonals.draw_line(IVec2::ZERO, IVec2::MAX, LineSteps::WithDiagonals, star());
         assert_eq!(count_stars(&with_diagonals), 10);
         let mut sides_only = blank_canvas(10, 10);
-        sides_only.draw_line(UVec2::ZERO, UVec2::MAX, LineSteps::SidesOnly, star());
+        sides_only.draw_line(IVec2::ZERO, IVec2::MAX, LineSteps::SidesOnly, star());
         assert_eq!(count_stars(&sides_only), 19);
         let mut across = blank_canvas(10, 10);
         across.draw_line(
-            UVec2::new(0, 3),
-            UVec2::new(u32::MAX, 3),
+            IVec2::new(0, 3),
+            IVec2::new(i32::MAX, 3),
             LineSteps::WithDiagonals,
             star(),
         );
@@ -646,9 +718,9 @@ mod tests {
             .run_system_once(|mut writers: Query<GridWriter>| {
                 for mut writer in &mut writers {
                     let steps = LineSteps::SidesOnly;
-                    writer.draw_line(UVec2::new(1, 1), UVec2::new(3, 1), steps, star());
-                    writer.draw_line(UVec2::new(1, 1), UVec2::new(3, 1), steps, star());
-                    writer.draw_line(UVec2::new(20, 20), UVec2::new(30, 30), steps, star());
+                    writer.draw_line(IVec2::new(1, 1), IVec2::new(3, 1), steps, star());
+                    writer.draw_line(IVec2::new(1, 1), IVec2::new(3, 1), steps, star());
+                    writer.draw_line(IVec2::new(20, 20), IVec2::new(30, 30), steps, star());
                 }
             })
             .expect("system runs");
@@ -658,12 +730,13 @@ mod tests {
         assert_eq!(dirty.pending(), &PendingCells::Indices(vec![9, 10, 11]));
     }
 
-    fn assert_draws_only_the_cells_inside(start: UVec2, end: UVec2, steps: LineSteps) {
+    fn assert_draws_only_the_cells_inside(start: IVec2, end: IVec2, steps: LineSteps) {
         let mut canvas = blank_canvas(10, 10);
         canvas.draw_line(start, end, steps, star());
         let mut expected = blank_canvas(10, 10);
         for cell in line_cells(start, end, steps) {
-            expected.set(cell.x, cell.y, star());
+            // A negative coordinate becomes a huge `u32`, which `set` rejects as off the grid.
+            expected.set(cell.x.cast_unsigned(), cell.y.cast_unsigned(), star());
         }
         for y in 0..10 {
             assert_eq!(
@@ -677,21 +750,21 @@ mod tests {
     #[test]
     fn draw_line_from_far_right_and_below_matches_filtering_the_whole_line() {
         for steps in BOTH_STEPS {
-            assert_draws_only_the_cells_inside(UVec2::new(1000, 700), UVec2::ZERO, steps);
-            assert_draws_only_the_cells_inside(UVec2::new(1000, 3), UVec2::new(2, 8), steps);
-            assert_draws_only_the_cells_inside(UVec2::new(40, 900), UVec2::new(7, 1), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(1000, 700), IVec2::ZERO, steps);
+            assert_draws_only_the_cells_inside(IVec2::new(1000, 3), IVec2::new(2, 8), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(40, 900), IVec2::new(7, 1), steps);
         }
     }
 
     #[test]
     fn draw_line_entering_from_the_left_only_the_top_only_or_both() {
         for steps in BOTH_STEPS {
-            assert_draws_only_the_cells_inside(UVec2::new(0, 5), UVec2::new(500, 2), steps);
-            assert_draws_only_the_cells_inside(UVec2::new(4, 0), UVec2::new(6, 400), steps);
-            assert_draws_only_the_cells_inside(UVec2::ZERO, UVec2::new(300, 200), steps);
-            assert_draws_only_the_cells_inside(UVec2::new(500, 2), UVec2::new(0, 5), steps);
-            assert_draws_only_the_cells_inside(UVec2::new(6, 400), UVec2::new(4, 0), steps);
-            assert_draws_only_the_cells_inside(UVec2::new(300, 200), UVec2::ZERO, steps);
+            assert_draws_only_the_cells_inside(IVec2::new(0, 5), IVec2::new(500, 2), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(4, 0), IVec2::new(6, 400), steps);
+            assert_draws_only_the_cells_inside(IVec2::ZERO, IVec2::new(300, 200), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(500, 2), IVec2::new(0, 5), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(6, 400), IVec2::new(4, 0), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(300, 200), IVec2::ZERO, steps);
         }
     }
 
@@ -699,7 +772,7 @@ mod tests {
     fn draw_line_from_the_largest_corner_finishes_and_reaches_the_origin_cell() {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
-            canvas.draw_line(UVec2::MAX, UVec2::ZERO, steps, star());
+            canvas.draw_line(IVec2::MAX, IVec2::ZERO, steps, star());
             assert_eq!(canvas.get(0, 0).map(|cell| cell.glyph), Some('*'));
             let expected_count = match steps {
                 LineSteps::WithDiagonals => 10,
@@ -713,17 +786,17 @@ mod tests {
     fn draw_line_passing_beside_the_grid_draws_nothing() {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
-            canvas.draw_line(UVec2::new(1000, 20), UVec2::new(0, 12), steps, star());
-            canvas.draw_line(UVec2::new(20, 1000), UVec2::new(12, 0), steps, star());
-            canvas.draw_line(UVec2::new(1000, 1000), UVec2::new(11, 11), steps, star());
+            canvas.draw_line(IVec2::new(1000, 20), IVec2::new(0, 12), steps, star());
+            canvas.draw_line(IVec2::new(20, 1000), IVec2::new(12, 0), steps, star());
+            canvas.draw_line(IVec2::new(1000, 1000), IVec2::new(11, 11), steps, star());
             assert_eq!(count_stars(&canvas), 0, "{steps:?}");
         }
     }
 
     #[test]
     fn distances_have_the_known_values() {
-        let origin = UVec2::new(0, 0);
-        let target = UVec2::new(3, 4);
+        let origin = IVec2::new(0, 0);
+        let target = IVec2::new(3, 4);
         assert_close(DistanceMeasure::Euclidean.between(origin, target), 5.0);
         assert_close(DistanceMeasure::Manhattan.between(origin, target), 7.0);
         assert_close(DistanceMeasure::Chebyshev.between(origin, target), 4.0);
@@ -736,8 +809,8 @@ mod tests {
             DistanceMeasure::Manhattan,
             DistanceMeasure::Chebyshev,
         ];
-        let first = UVec2::new(10, 2);
-        let second = UVec2::new(4, 9);
+        let first = IVec2::new(10, 2);
+        let second = IVec2::new(4, 9);
         for measure in measures {
             assert_close(
                 measure.between(first, second),
@@ -749,13 +822,130 @@ mod tests {
 
     #[test]
     fn distances_survive_the_largest_coordinates() {
-        let corner = UVec2::MAX;
-        let euclidean = DistanceMeasure::Euclidean.between(UVec2::ZERO, corner);
-        assert!(euclidean.is_finite() && euclidean > 6.0e9);
-        let manhattan = DistanceMeasure::Manhattan.between(UVec2::ZERO, corner);
-        assert!(manhattan.is_finite() && manhattan > 8.5e9);
-        let chebyshev = DistanceMeasure::Chebyshev.between(corner, UVec2::ZERO);
-        assert!((chebyshev - 4_294_967_295.0).abs() <= 256.0);
+        let corner = IVec2::MAX;
+        let euclidean = DistanceMeasure::Euclidean.between(IVec2::ZERO, corner);
+        assert!(euclidean.is_finite() && euclidean > 3.0e9);
+        let manhattan = DistanceMeasure::Manhattan.between(IVec2::ZERO, corner);
+        assert!(manhattan.is_finite() && manhattan > 4.2e9);
+        let chebyshev = DistanceMeasure::Chebyshev.between(corner, IVec2::ZERO);
+        assert!((chebyshev - 2_147_483_647.0).abs() <= 256.0);
         assert_close(DistanceMeasure::Manhattan.between(corner, corner), 0.0);
+        assert_close(
+            DistanceMeasure::Manhattan.between(IVec2::MIN, IVec2::MIN),
+            0.0,
+        );
+    }
+
+    #[test]
+    fn distances_span_the_whole_signed_range_without_overflow() {
+        let (smallest, largest) = (IVec2::MIN, IVec2::MAX);
+        let euclidean = DistanceMeasure::Euclidean.between(smallest, largest);
+        assert!(euclidean.is_finite() && euclidean > 6.0e9);
+        let manhattan = DistanceMeasure::Manhattan.between(largest, smallest);
+        assert!(manhattan.is_finite() && manhattan > 8.5e9);
+        let chebyshev = DistanceMeasure::Chebyshev.between(smallest, largest);
+        assert!((chebyshev - 4_294_967_295.0).abs() <= 256.0);
+    }
+
+    #[test]
+    fn distances_between_negative_cells_use_the_differences() {
+        let first = IVec2::new(-3, -4);
+        let second = IVec2::new(0, 0);
+        assert_close(DistanceMeasure::Euclidean.between(first, second), 5.0);
+        assert_close(DistanceMeasure::Manhattan.between(second, first), 7.0);
+        assert_close(DistanceMeasure::Chebyshev.between(first, second), 4.0);
+        let across_zero = DistanceMeasure::Manhattan.between(IVec2::new(-2, 5), IVec2::new(3, -1));
+        assert_close(across_zero, 11.0);
+    }
+
+    #[test]
+    fn draw_line_from_the_smallest_corner_runs_fast_and_draws_the_visible_cells() {
+        for steps in BOTH_STEPS {
+            let mut canvas = blank_canvas(10, 10);
+            canvas.draw_line(IVec2::MIN, IVec2::new(9, 9), steps, star());
+            assert_eq!(canvas.get(9, 9).map(|cell| cell.glyph), Some('*'));
+            let expected_count = match steps {
+                LineSteps::WithDiagonals => 10,
+                LineSteps::SidesOnly => 19,
+            };
+            assert_eq!(count_stars(&canvas), expected_count, "{steps:?}");
+        }
+        let mut across = blank_canvas(10, 10);
+        across.draw_line(
+            IVec2::new(i32::MIN, 3),
+            IVec2::new(i32::MAX, 3),
+            LineSteps::SidesOnly,
+            star(),
+        );
+        assert_eq!(row_text(&across, 3), "**********");
+        assert_eq!(count_stars(&across), 10);
+        let mut down = blank_canvas(10, 10);
+        down.draw_line(
+            IVec2::new(4, i32::MIN),
+            IVec2::new(4, i32::MAX),
+            LineSteps::WithDiagonals,
+            star(),
+        );
+        assert_eq!(count_stars(&down), 10);
+    }
+
+    #[test]
+    fn draw_line_across_the_whole_signed_range_draws_only_the_cells_on_the_grid() {
+        let mut through_the_corner = blank_canvas(10, 10);
+        through_the_corner.draw_line(IVec2::MIN, IVec2::MAX, LineSteps::WithDiagonals, star());
+        assert_eq!(count_stars(&through_the_corner), 10);
+        let mut above = blank_canvas(10, 10);
+        above.draw_line(
+            IVec2::new(i32::MIN, -100),
+            IVec2::new(i32::MAX, -100),
+            LineSteps::SidesOnly,
+            star(),
+        );
+        assert_eq!(count_stars(&above), 0);
+    }
+
+    #[test]
+    fn draw_line_starting_left_of_or_above_the_grid_matches_filtering_the_whole_line() {
+        for steps in BOTH_STEPS {
+            assert_draws_only_the_cells_inside(IVec2::new(-20, -3), IVec2::new(15, 12), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(-500, 4), IVec2::new(9, 6), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(3, -400), IVec2::new(5, 9), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(-30, -30), IVec2::new(30, 30), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(15, 12), IVec2::new(-20, -3), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(9, 6), IVec2::new(-500, 4), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(5, 9), IVec2::new(3, -400), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(30, -30), IVec2::new(-30, 30), steps);
+            assert_draws_only_the_cells_inside(IVec2::new(-30, 30), IVec2::new(30, -30), steps);
+        }
+    }
+
+    #[test]
+    fn draw_line_with_negative_endpoints_is_the_same_both_ways() {
+        for steps in BOTH_STEPS {
+            let mut forward = blank_canvas(10, 10);
+            forward.draw_line(IVec2::new(-12, -7), IVec2::new(8, 9), steps, star());
+            let mut backward = blank_canvas(10, 10);
+            backward.draw_line(IVec2::new(8, 9), IVec2::new(-12, -7), steps, star());
+            for y in 0..10 {
+                assert_eq!(
+                    row_text(&forward, y),
+                    row_text(&backward, y),
+                    "{steps:?} {y}"
+                );
+            }
+            assert!(count_stars(&forward) > 0);
+        }
+    }
+
+    #[test]
+    fn draw_line_passing_beside_the_grid_on_the_left_or_top_draws_nothing() {
+        for steps in BOTH_STEPS {
+            let mut canvas = blank_canvas(10, 10);
+            canvas.draw_line(IVec2::new(-20, 3), IVec2::new(-1, 3), steps, star());
+            canvas.draw_line(IVec2::new(3, -20), IVec2::new(3, -1), steps, star());
+            canvas.draw_line(IVec2::new(-1000, -1000), IVec2::new(-11, 5), steps, star());
+            canvas.draw_line(IVec2::new(-5, -1000), IVec2::new(500, -1), steps, star());
+            assert_eq!(count_stars(&canvas), 0, "{steps:?}");
+        }
     }
 }

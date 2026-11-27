@@ -76,7 +76,8 @@ fn draw_frame_and_divider_table(grid: &mut GridCanvas, text: &mut TextLayer) {
         text.label(0, y + BOX_HEIGHT / 2, &format!("{row_name} frame"));
         for (column_index, (_, divider)) in (0u32..).zip(JUNCTION_STYLES) {
             let x = TABLE_LABEL_WIDTH + column_index * TABLE_COLUMN_PITCH;
-            let rectangle = CellRectangle::new(x, y, BOX_WIDTH, BOX_HEIGHT);
+            let rectangle =
+                CellRectangle::new(x.cast_signed(), y.cast_signed(), BOX_WIDTH, BOX_HEIGHT);
             draw_divided_box(grid, rectangle, frame, divider);
         }
     }
@@ -92,13 +93,13 @@ fn draw_divided_box(
     draw_scene_horizontal_line(
         grid,
         rectangle.x,
-        rectangle.y + rectangle.height / 2,
+        rectangle.y + (rectangle.height / 2).cast_signed(),
         rectangle.width,
         divider,
     );
     draw_scene_vertical_line(
         grid,
-        rectangle.x + rectangle.width / 2,
+        rectangle.x + (rectangle.width / 2).cast_signed(),
         rectangle.y,
         rectangle.height,
         divider,
@@ -109,7 +110,7 @@ fn draw_divided_box(
 /// custom junction glyphs can draw.
 fn draw_custom_joins(grid: &mut GridCanvas, text: &mut TextLayer) {
     text.label(CUSTOM_JOINS_COLUMN, 0, "Custom joins");
-    let frame = CellRectangle::new(CUSTOM_JOINS_COLUMN, 1, CUSTOM_JOINS_WIDTH, 7);
+    let frame = CellRectangle::new(CUSTOM_JOINS_COLUMN.cast_signed(), 1, CUSTOM_JOINS_WIDTH, 7);
     draw_scene_box(grid, frame, LineStyle::Double);
     draw_scene_horizontal_line(grid, frame.x, frame.y + 3, frame.width, LineStyle::Heavy);
     let vertical_lines = [
@@ -125,7 +126,11 @@ fn draw_mixed_corners(grid: &mut GridCanvas, text: &mut TextLayer) {
     text.label(0, CORNERS_LABEL_ROW, "Mixed corners");
     for (name, rectangle, top_and_bottom, sides) in mixed_corner_boxes() {
         draw_mixed_corner_box(grid, rectangle, top_and_bottom, sides);
-        text.label(rectangle.x, rectangle.y + BOX_HEIGHT, &name);
+        text.label(
+            rectangle.x.cast_unsigned(),
+            rectangle.y.cast_unsigned() + BOX_HEIGHT,
+            &name,
+        );
     }
 }
 
@@ -146,8 +151,8 @@ fn mixed_corner_boxes() -> impl Iterator<Item = (String, CellRectangle, LineStyl
                 sides_name.to_lowercase()
             );
             let rectangle = CellRectangle::new(
-                column * CORNERS_COLUMN_PITCH,
-                CORNERS_FIRST_ROW + band * CORNERS_ROW_PITCH,
+                (column * CORNERS_COLUMN_PITCH).cast_signed(),
+                (CORNERS_FIRST_ROW + band * CORNERS_ROW_PITCH).cast_signed(),
                 BOX_WIDTH,
                 BOX_HEIGHT,
             );
@@ -208,14 +213,10 @@ mod tests {
         let boxes: Vec<_> = mixed_corner_boxes().collect();
         assert_eq!(boxes.len(), 6);
         for (name, rectangle, _, _) in boxes {
-            let right = rectangle.x + rectangle.width - 1;
-            let bottom = rectangle.y + rectangle.height - 1;
-            for (x, y) in [
-                (rectangle.x, rectangle.y),
-                (right, rectangle.y),
-                (rectangle.x, bottom),
-                (right, bottom),
-            ] {
+            let (left, top) = (rectangle.x.cast_unsigned(), rectangle.y.cast_unsigned());
+            let right = left + rectangle.width - 1;
+            let bottom = top + rectangle.height - 1;
+            for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
                 let glyph = grid.get(x, y).map(|cell| cell.glyph);
                 assert!(
                     glyph.is_some_and(is_corner_glyph),

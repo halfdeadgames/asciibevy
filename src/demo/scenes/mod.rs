@@ -10,6 +10,7 @@ mod junction_gallery;
 mod line_styles;
 mod lines_and_distances;
 mod mixed_borders;
+mod off_edge_and_ovals;
 mod shapes;
 mod test_card;
 
@@ -27,15 +28,15 @@ const JUNCTION_STYLES: [(&str, LineStyle); 3] = [
 
 fn draw_scene_horizontal_line(
     grid: &mut GridCanvas,
-    x: u32,
-    y: u32,
+    x: i32,
+    y: i32,
     length: u32,
     style: LineStyle,
 ) {
     grid.draw_horizontal_line(x, y, length, style, BOX_FOREGROUND, Color::BLACK);
 }
 
-fn draw_scene_vertical_line(grid: &mut GridCanvas, x: u32, y: u32, length: u32, style: LineStyle) {
+fn draw_scene_vertical_line(grid: &mut GridCanvas, x: i32, y: i32, length: u32, style: LineStyle) {
     grid.draw_vertical_line(x, y, length, style, BOX_FOREGROUND, Color::BLACK);
 }
 
@@ -59,5 +60,6 @@ impl Plugin for ScenesPlugin {
         eighth_block_bars::register(app);
         lines_and_distances::register(app);
         shapes::register(app);
+        off_edge_and_ovals::register(app);
     }
 }

@@ -10,9 +10,9 @@ use crate::{
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LinesAndDistances);
 const COLUMNS: u32 = 64;
 const ROWS: u32 = 18;
-const FAN_CENTER_ROW: u32 = 8;
-const DIAGONALS_CENTER: UVec2 = UVec2::new(12, FAN_CENTER_ROW);
-const SIDES_CENTER: UVec2 = UVec2::new(40, FAN_CENTER_ROW);
+const FAN_CENTER_ROW: i32 = 8;
+const DIAGONALS_CENTER: IVec2 = IVec2::new(12, FAN_CENTER_ROW);
+const SIDES_CENTER: IVec2 = IVec2::new(40, FAN_CENTER_ROW);
 const DIAGONALS_COLOR: Color = Color::srgb(0.4, 0.9, 1.0);
 const SIDES_COLOR: Color = Color::srgb(1.0, 0.7, 0.3);
 const CENTER_COLOR: Color = Color::srgb(1.0, 1.0, 0.4);
@@ -29,8 +29,8 @@ const FAN_OFFSETS: [IVec2; 8] = [
     IVec2::new(12, -4),
     IVec2::new(-3, 6),
 ];
-const DISTANCE_MARKER_A: UVec2 = UVec2::new(57, 4);
-const DISTANCE_MARKER_B: UVec2 = UVec2::new(60, 8);
+const DISTANCE_MARKER_A: IVec2 = IVec2::new(57, 4);
+const DISTANCE_MARKER_B: IVec2 = IVec2::new(60, 8);
 const DISTANCE_TEXT_COLUMN: u32 = 55;
 const DISTANCE_TEXT_FIRST_ROW: u32 = 10;
 
@@ -70,15 +70,14 @@ fn build_lines_demo(text: &mut TextLayer) -> GridCanvas {
 }
 
 /// Lines from `center` to every endpoint of [`FAN_OFFSETS`], then a marker on the center.
-fn draw_line_fan(grid: &mut GridCanvas, center: UVec2, steps: LineSteps, color: Color) {
+fn draw_line_fan(grid: &mut GridCanvas, center: IVec2, steps: LineSteps, color: Color) {
     let line_cell = Cell::new('*', color, Color::BLACK);
     for offset in FAN_OFFSETS {
-        let endpoint = (center.as_ivec2() + offset).as_uvec2();
-        grid.draw_line(center, endpoint, steps, line_cell);
+        grid.draw_line(center, center + offset, steps, line_cell);
     }
     grid.set(
-        center.x,
-        center.y,
+        center.x.cast_unsigned(),
+        center.y.cast_unsigned(),
         Cell::new('@', CENTER_COLOR, Color::BLACK),
     );
 }
@@ -88,12 +87,16 @@ fn draw_distances_panel(grid: &mut GridCanvas, text: &mut TextLayer) {
     text.label(DISTANCE_TEXT_COLUMN, 1, "Distances");
     let path_cell = Cell::new('.', MARKER_COLOR, Color::BLACK);
     for position in line_cells(DISTANCE_MARKER_A, DISTANCE_MARKER_B, LineSteps::SidesOnly) {
-        grid.set(position.x, position.y, path_cell);
+        grid.set(
+            position.x.cast_unsigned(),
+            position.y.cast_unsigned(),
+            path_cell,
+        );
     }
     for (marker, glyph) in [(DISTANCE_MARKER_A, 'A'), (DISTANCE_MARKER_B, 'B')] {
         grid.set(
-            marker.x,
-            marker.y,
+            marker.x.cast_unsigned(),
+            marker.y.cast_unsigned(),
             Cell::new(glyph, MARKER_COLOR, Color::BLACK),
         );
     }
