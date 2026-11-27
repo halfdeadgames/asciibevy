@@ -8,7 +8,7 @@
 //! with no glyph and no background, are not hit either, so the layer below shows through.
 
 use bevy::{
-    ecs::{reflect::ReflectComponent, system::SystemParam},
+    ecs::{query::QuerySingleError, reflect::ReflectComponent, system::SystemParam},
     picking::{
         backend::HitData,
         pointer::{PointerId, PointerLocation},
@@ -250,7 +250,12 @@ fn write_readout_rows(
     mut text_layers: Query<GridWriter, With<PointerPickingText>>,
 ) -> Result {
     for readout in rows.read() {
-        let mut text_layer = text_layers.single_mut()?;
+        let mut text_layer = match text_layers.single_mut() {
+            Ok(text_layer) => text_layer,
+            // The scene is gone for a frame during a savestate load or a state change.
+            Err(QuerySingleError::NoEntities(_)) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
         let line = readout_line(&readout.text, text_layer.width());
         text_layer.write_text(0, readout.row, &line, Color::WHITE, Color::BLACK);
     }
@@ -281,8 +286,9 @@ fn show_helper_readout(
     names: Query<&Name>,
     mut rows: MessageWriter<ReadoutRow>,
 ) -> Result {
-    let stack = stacks.single()?;
-    let ignored_layer = ignored_layers.single()?;
+    let (Ok(stack), Ok(ignored_layer)) = (stacks.single(), ignored_layers.single()) else {
+        return Ok(());
+    };
     let position = latest_pointer_position(&pointers);
     let hit = position.and_then(|point| pointer.topmost_layer_at(stack, point));
     let hit_with_name = hit
