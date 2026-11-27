@@ -10,6 +10,8 @@
 //! recorded for, and [`decide_upload`] only has to wait for such a texture. Each upload records the
 //! size of the texture it targets for that comparison.
 
+use std::collections::HashMap;
+
 use bevy::{
     prelude::*,
     render::{
@@ -226,8 +228,8 @@ fn apply_glyph_uploads(
     mut queued: ResMut<QueuedGlyphUploads>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     render_queue: Res<RenderQueue>,
-    mut gave_up_logged: Local<bool>,
 ) {
+    let mut dropped_writes_by_image: HashMap<AssetId<Image>, u32> = HashMap::new();
     queued.0.retain_mut(|waiting| {
         let upload = &waiting.upload;
         let gpu_image = gpu_images.get(upload.image);
@@ -240,12 +242,7 @@ fn apply_glyph_uploads(
             // Apply without an image cannot happen, and waiting is the safe answer.
             (UploadDecision::Apply | UploadDecision::Keep, _) => {
                 if waited_too_long(waiting.frames_waited) {
-                    if !std::mem::replace(&mut *gave_up_logged, true) {
-                        warn!(
-                            "a glyph write waited {MAXIMUM_WAITING_FRAMES} frames for its atlas \
-                             texture and was dropped; further drops are not logged"
-                        );
-                    }
+                    *dropped_writes_by_image.entry(upload.image).or_default() += 1;
                     return false;
                 }
                 waiting.frames_waited += 1;
@@ -253,6 +250,16 @@ fn apply_glyph_uploads(
             }
         }
     });
+    warn_about_dropped_writes(&dropped_writes_by_image);
+}
+
+/// Every drop is logged, because nothing writes a dropped glyph again: its spot stays blank.
+fn warn_about_dropped_writes(dropped_writes_by_image: &HashMap<AssetId<Image>, u32>) {
+    for (image, dropped_count) in dropped_writes_by_image {
+        warn!(
+            "{dropped_count} glyph writes for atlas image {image:?} waited              {MAXIMUM_WAITING_FRAMES} frames for a large enough texture and were dropped; those              glyphs stay blank"
+        );
+    }
 }
 
 fn write_glyph(render_queue: &RenderQueue, gpu_image: &GpuImage, upload: &GlyphUpload) {
