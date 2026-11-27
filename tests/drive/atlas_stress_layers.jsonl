@@ -20,6 +20,13 @@
 {"command": "wait_frames", "frames": 3}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+88A2 to U+945B"}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 2, "length": 54}, "equals": "Atlas: 18014 of 32768 glyphs, 2 layers, 33554432 bytes"}
+{"command": "wait_frames", "frames": 2}
+{"command": "expect", "check": "atlas_stats", "arguments": {"font": "atlas-noise-16x16", "field": "layers"}, "equals": 2}
+{"command": "expect", "check": "atlas_stats", "arguments": {"font": "atlas-noise-16x16", "field": "glyphs"}, "equals": 18014}
+{"command": "expect", "check": "atlas_stats", "arguments": {"font": "atlas-noise-16x16", "field": "gpu_matches"}, "equals": true}
+{"command": "expect", "check": "atlas_stats", "arguments": {"font": "atlas-noise-16x16", "field": "waiting_writes"}, "equals": 0}
+{"command": "expect", "check": "atlas_stats", "arguments": {"font": "atlas-noise-16x16", "field": "dropped_writes"}, "equals": 0}
+{"command": "expect", "check": "atlas_stats", "arguments": {"font": "atlas-noise-16x16"}}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 3, "length": 14}, "equals": "Atlas full: no"}
 {"command": "screenshot", "path": "screenshots/atlas-stress/layers-noise.png"}
 {"command": "key_tap", "key": "Tab"}

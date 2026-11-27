@@ -13,6 +13,14 @@
 //! lists a grid stack's layers bottom first, each as `name z=<world z> visible|hidden`. The z and
 //! visibility come from the drawing child that the renderer really sorts and draws.
 //!
+//! `{"command":"expect","check":"atlas_stats","arguments":{"font":"atlas-noise-16x16","field":"gpu_matches"},"equals":true}`
+//! reads one field of a font's glyph atlas. Without `field` the whole object is returned: `glyphs`,
+//! `capacity`, `columns`, `rows_per_layer`, `layers`, `resizes`, `texture`, `gpu_texture`,
+//! `waiting_writes`, `dropped_writes`, and `gpu_matches`. `waiting_writes` counts glyph writes
+//! recorded and not yet on the GPU, in either world; `dropped_writes` counts writes the render
+//! world gave up on. The render numbers are one frame old, and without a render app `gpu_texture`
+//! is null and the render-world parts of `waiting_writes` and `dropped_writes` are 0.
+//!
 //! `{"command":"click","at":{"target":"grid_cell","grid":"Demo menu","row":6,"column":3}}` clicks
 //! the screen center of that cell.
 
@@ -24,7 +32,10 @@ use bevy_input_driver::InputDriverAppExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::terminal::{GlyphFonts, GridFont, GridStack, TerminalGrid};
+use crate::terminal::{
+    FontAtlas, FontAtlases, GlyphFonts, GridFont, GridStack, RenderedAtlasStates, TerminalGrid,
+    TextureSize,
+};
 
 /// Registers the grid text check and BRP method with the input driver.
 pub struct DriveChecksPlugin;
@@ -37,8 +48,163 @@ impl Plugin for DriveChecksPlugin {
             .add_driver_check("loaded_fonts", loaded_fonts_check)
             .add_driver_remote_method("game/loaded_fonts", loaded_fonts_method)
             .add_driver_check("stack_layers", stack_layers_check)
-            .add_driver_remote_method("game/stack_layers", stack_layers_method);
+            .add_driver_remote_method("game/stack_layers", stack_layers_method)
+            .add_driver_check("atlas_stats", atlas_stats_check)
+            .add_driver_remote_method("game/atlas_stats", atlas_stats_method);
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AtlasStatsArguments {
+    font: String,
+    field: Option<String>,
+}
+
+/// The field names of an atlas stats object, in the order they are listed in errors.
+const ATLAS_STATS_FIELDS: [&str; 11] = [
+    "glyphs",
+    "capacity",
+    "columns",
+    "rows_per_layer",
+    "layers",
+    "resizes",
+    "texture",
+    "gpu_texture",
+    "waiting_writes",
+    "dropped_writes",
+    "gpu_matches",
+];
+
+/// The numbers of one font's atlas, as the main world and the render world see them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AtlasStats {
+    glyphs: u32,
+    capacity: u32,
+    columns: u32,
+    rows_per_layer: u32,
+    layers: u32,
+    resizes: u32,
+    texture: TextureSize,
+    gpu_texture: Option<TextureSize>,
+    /// Glyph writes recorded in either world and not yet on the GPU.
+    waiting_writes: u32,
+    /// Glyph writes the render world gave up on.
+    dropped_writes: u32,
+}
+
+impl AtlasStats {
+    /// Whether the GPU holds the texture the atlas should have, no write is still waiting, and
+    /// none was dropped.
+    fn gpu_matches(&self) -> bool {
+        self.gpu_texture == Some(self.texture)
+            && self.waiting_writes == 0
+            && self.dropped_writes == 0
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "glyphs": self.glyphs,
+            "capacity": self.capacity,
+            "columns": self.columns,
+            "rows_per_layer": self.rows_per_layer,
+            "layers": self.layers,
+            "resizes": self.resizes,
+            "texture": texture_json(Some(self.texture)),
+            "gpu_texture": texture_json(self.gpu_texture),
+            "waiting_writes": self.waiting_writes,
+            "dropped_writes": self.dropped_writes,
+            "gpu_matches": self.gpu_matches(),
+        })
+    }
+
+    /// One field's value, or the whole object when `field` is `None`.
+    fn select(&self, field: Option<&str>) -> Result<Value, String> {
+        let object = self.to_json();
+        let Some(field) = field else {
+            return Ok(object);
+        };
+        object.get(field).cloned().ok_or_else(|| {
+            format!(
+                "unknown field \"{field}\"; fields are: {}",
+                ATLAS_STATS_FIELDS.join(", ")
+            )
+        })
+    }
+}
+
+fn texture_json(size: Option<TextureSize>) -> Value {
+    size.map_or(
+        Value::Null,
+        |size| json!({"width": size.width, "height": size.height, "layers": size.layers}),
+    )
+}
+
+fn atlas_stats_of(atlas: &FontAtlas, rendered: Option<&RenderedAtlasStates>) -> AtlasStats {
+    let layout = atlas.layout();
+    let state = rendered.and_then(|states| states.get(atlas.image().id()));
+    AtlasStats {
+        glyphs: atlas.glyph_count(),
+        capacity: atlas.glyph_capacity(),
+        columns: layout.columns(),
+        rows_per_layer: layout.rows_per_layer(),
+        layers: layout.layer_count(),
+        resizes: atlas.resize_count(),
+        texture: TextureSize::of_layout(layout),
+        gpu_texture: state.and_then(|state| state.texture),
+        waiting_writes: atlas
+            .pending_upload_count()
+            .saturating_add(state.map_or(0, |state| state.waiting_writes)),
+        dropped_writes: state.map_or(0, |state| state.dropped_writes),
+    }
+}
+
+fn sorted_atlas_fonts(font_atlases: &FontAtlases) -> Vec<&str> {
+    let mut names: Vec<&str> = font_atlases.iter().map(|(font, _)| font.name()).collect();
+    names.sort_unstable();
+    names
+}
+
+/// One atlas statistic of the named font, or the whole object without `field`.
+fn atlas_stats_check(
+    In(arguments): In<Value>,
+    font_atlases: Res<FontAtlases>,
+    rendered: Option<Res<RenderedAtlasStates>>,
+) -> Result<Value, String> {
+    let arguments: AtlasStatsArguments = serde_json::from_value(arguments).map_err(|problem| {
+        format!("bad arguments ({problem}); expected {{\"font\", \"field\"?}}")
+    })?;
+    let (_, atlas) = font_atlases
+        .iter()
+        .find(|(font, _)| font.name() == arguments.font)
+        .ok_or_else(|| {
+            format!(
+                "font \"{}\" has no atlas; fonts with an atlas are: {}",
+                arguments.font,
+                sorted_atlas_fonts(&font_atlases).join(", ")
+            )
+        })?;
+    atlas_stats_of(atlas, rendered.as_deref()).select(arguments.field.as_deref())
+}
+
+/// Every atlas as its stats object plus a `font` name, sorted by font name.
+fn atlas_stats_method(
+    In(_parameters): In<Option<Value>>,
+    font_atlases: Res<FontAtlases>,
+    rendered: Option<Res<RenderedAtlasStates>>,
+) -> BrpResult {
+    let mut entries: Vec<(&str, Value)> = font_atlases
+        .iter()
+        .map(|(font, atlas)| {
+            let mut object = atlas_stats_of(atlas, rendered.as_deref()).to_json();
+            object["font"] = json!(font.name());
+            (font.name(), object)
+        })
+        .collect();
+    entries.sort_unstable_by(|first, second| first.0.cmp(second.0));
+    Ok(Value::Array(
+        entries.into_iter().map(|(_, entry)| entry).collect(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -343,4 +509,79 @@ fn grid_as_json(grid: &TerminalGrid, name: Option<&str>) -> Result<Value, BrpErr
         "height": grid.height(),
         "rows": rows,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn size(width: u32, height: u32, layers: u32) -> TextureSize {
+        TextureSize {
+            width,
+            height,
+            layers,
+        }
+    }
+
+    fn stats(gpu_texture: Option<TextureSize>, waiting_writes: u32) -> AtlasStats {
+        stats_with_drops(gpu_texture, waiting_writes, 0)
+    }
+
+    fn stats_with_drops(
+        gpu_texture: Option<TextureSize>,
+        waiting_writes: u32,
+        dropped_writes: u32,
+    ) -> AtlasStats {
+        AtlasStats {
+            glyphs: 5,
+            capacity: 8,
+            columns: 4,
+            rows_per_layer: 2,
+            layers: 1,
+            resizes: 1,
+            texture: size(8, 4, 1),
+            gpu_texture,
+            waiting_writes,
+            dropped_writes,
+        }
+    }
+
+    #[test]
+    fn the_gpu_matches_only_with_the_same_texture_and_no_waiting_writes() {
+        assert!(stats(Some(size(8, 4, 1)), 0).gpu_matches());
+        assert!(!stats(Some(size(8, 4, 1)), 1).gpu_matches());
+        assert!(!stats(Some(size(8, 2, 1)), 0).gpu_matches());
+        assert!(!stats(None, 0).gpu_matches());
+        assert!(!stats_with_drops(Some(size(8, 4, 1)), 0, 1).gpu_matches());
+    }
+
+    #[test]
+    fn a_field_selects_one_value() {
+        let selected = stats(None, 0).select(Some("layers"));
+        assert_eq!(selected, Ok(json!(1)));
+        let selected = stats(None, 0).select(Some("gpu_texture"));
+        assert_eq!(selected, Ok(Value::Null));
+        let selected = stats(Some(size(8, 4, 1)), 0).select(Some("gpu_matches"));
+        assert_eq!(selected, Ok(json!(true)));
+    }
+
+    #[test]
+    fn no_field_returns_every_named_field() {
+        let object = stats(None, 2).select(None).unwrap();
+        for field in ATLAS_STATS_FIELDS {
+            assert!(object.get(field).is_some(), "missing {field}");
+        }
+        assert_eq!(object.as_object().unwrap().len(), ATLAS_STATS_FIELDS.len());
+        assert_eq!(
+            object["texture"],
+            json!({"width": 8, "height": 4, "layers": 1})
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_lists_the_valid_ones() {
+        let problem = stats(None, 0).select(Some("glyph")).unwrap_err();
+        assert!(problem.contains("unknown field \"glyph\""));
+        assert!(problem.contains("rows_per_layer"));
+    }
 }

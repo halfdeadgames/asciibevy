@@ -70,8 +70,12 @@ use bevy::{
 };
 use bevy_save_state::SaveStateAppExt;
 
+#[cfg(feature = "input_driver")]
+pub(crate) use atlas_upload::{RenderedAtlasStates, TextureSize};
 pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
 pub use font::{GlyphFonts, GridFont};
+#[cfg(feature = "input_driver")]
+pub(crate) use font_atlas::FontAtlas;
 pub(crate) use font_atlas::FontAtlases;
 pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};

@@ -118,6 +118,90 @@ struct QueuedUpload {
 #[derive(Resource, Default)]
 struct QueuedGlyphUploads(Vec<QueuedUpload>);
 
+/// What the render world holds for one atlas image.
+#[cfg(feature = "input_driver")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RenderedAtlasState {
+    /// The size of the prepared GPU texture, or `None` when it is not prepared yet.
+    pub(crate) texture: Option<TextureSize>,
+    /// The glyph writes queued in the render world for the image and not yet on the GPU.
+    pub(crate) waiting_writes: u32,
+    /// The running count of glyph writes for the image that the render world gave up on.
+    pub(crate) dropped_writes: u32,
+}
+
+/// The running count of dropped glyph writes per atlas image, for the `atlas_stats` driver check.
+///
+/// Counts only the drops of `apply_glyph_uploads` (writes that waited too long for a texture).
+#[cfg(feature = "input_driver")]
+#[derive(Resource, Default)]
+struct DroppedGlyphWrites(HashMap<AssetId<Image>, u32>);
+
+/// The render world's view of every atlas image, for the `atlas_stats` driver check.
+///
+/// Replaced every frame by the extract step, so the numbers are one frame old. It is missing when
+/// there is no render app (headless runs).
+#[cfg(feature = "input_driver")]
+#[derive(Resource, Debug, Default)]
+pub(crate) struct RenderedAtlasStates(HashMap<AssetId<Image>, RenderedAtlasState>);
+
+#[cfg(feature = "input_driver")]
+impl RenderedAtlasStates {
+    /// The state of `image`, or `None` when no atlas uses that image.
+    pub(crate) fn get(&self, image: AssetId<Image>) -> Option<&RenderedAtlasState> {
+        self.0.get(&image)
+    }
+}
+
+/// The state of each of `images`, given the waiting writes and a lookup of prepared texture sizes.
+#[cfg(feature = "input_driver")]
+fn collect_rendered_states(
+    images: impl IntoIterator<Item = AssetId<Image>>,
+    queued: &[QueuedUpload],
+    dropped_totals: &HashMap<AssetId<Image>, u32>,
+    prepared_size: impl Fn(AssetId<Image>) -> Option<TextureSize>,
+) -> HashMap<AssetId<Image>, RenderedAtlasState> {
+    images
+        .into_iter()
+        .map(|image| {
+            let waiting_writes = queued
+                .iter()
+                .filter(|waiting| waiting.upload.image == image)
+                .count();
+            let state = RenderedAtlasState {
+                texture: prepared_size(image),
+                waiting_writes: u32::try_from(waiting_writes).unwrap_or(u32::MAX),
+                dropped_writes: dropped_totals.get(&image).copied().unwrap_or(0),
+            };
+            (image, state)
+        })
+        .collect()
+}
+
+/// Copies the render world's view of each atlas image into the main world.
+///
+/// The queue and the prepared textures are read as they were at the end of the previous render, so
+/// the numbers are one frame old.
+#[cfg(feature = "input_driver")]
+fn publish_rendered_atlas_states(
+    mut main_world: ResMut<MainWorld>,
+    queued: Res<QueuedGlyphUploads>,
+    dropped_totals: Res<DroppedGlyphWrites>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+) -> Result {
+    let font_atlases = main_world
+        .get_resource::<FontAtlases>()
+        .ok_or(FontAtlasesMissing)?;
+    let states = collect_rendered_states(
+        font_atlases.iter().map(|(_, atlas)| atlas.image().id()),
+        &queued.0,
+        &dropped_totals.0,
+        |image| gpu_images.get(image).map(gpu_texture_size),
+    );
+    main_world.insert_resource(RenderedAtlasStates(states));
+    Ok(())
+}
+
 /// Why the extract step could not collect uploads.
 #[derive(Debug)]
 struct FontAtlasesMissing;
@@ -165,6 +249,13 @@ impl Plugin for GlyphUploadPlugin {
                         .after(prepare_assets::<GpuImage>)
                         .before(prepare_erased_assets::<MeshMaterial2d<GridMaterial>>),
                 ),
+            );
+        #[cfg(feature = "input_driver")]
+        app.sub_app_mut(RenderApp)
+            .init_resource::<DroppedGlyphWrites>()
+            .add_systems(
+                ExtractSchedule,
+                publish_rendered_atlas_states.after(extract_glyph_uploads),
             );
         app.init_resource::<FontAtlases>()
             .world_mut()
@@ -271,6 +362,7 @@ fn apply_glyph_uploads(
     mut queued: ResMut<QueuedGlyphUploads>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     render_queue: Res<RenderQueue>,
+    #[cfg(feature = "input_driver")] mut dropped_totals: ResMut<DroppedGlyphWrites>,
 ) {
     let mut dropped_writes_by_image: HashMap<AssetId<Image>, u32> = HashMap::new();
     queued.0.retain_mut(|waiting| {
@@ -294,6 +386,10 @@ fn apply_glyph_uploads(
         }
     });
     warn_about_dropped_writes(&dropped_writes_by_image);
+    #[cfg(feature = "input_driver")]
+    for (image, dropped_count) in &dropped_writes_by_image {
+        *dropped_totals.0.entry(*image).or_default() += dropped_count;
+    }
 }
 
 /// Every drop is logged, because nothing writes a dropped glyph again: its spot stays blank.
@@ -416,6 +512,40 @@ mod tests {
         assert_eq!(dropped, HashMap::from([(removed, 2)]));
         assert_eq!(queued.len(), 1);
         assert_eq!(queued[0].upload.image, not_prepared_yet);
+    }
+
+    #[cfg(feature = "input_driver")]
+    #[test]
+    fn rendered_states_count_waiting_writes_per_image_and_report_prepared_sizes() {
+        let prepared = image_id(1);
+        let not_prepared_yet = image_id(2);
+        let queued = vec![
+            queued_write(not_prepared_yet),
+            queued_write(prepared),
+            queued_write(not_prepared_yet),
+        ];
+        let dropped = HashMap::from([(not_prepared_yet, 3)]);
+        let states =
+            collect_rendered_states([prepared, not_prepared_yet], &queued, &dropped, |image| {
+                (image == prepared).then_some(size(32, 16, 1))
+            });
+        assert_eq!(
+            states[&prepared],
+            RenderedAtlasState {
+                texture: Some(size(32, 16, 1)),
+                waiting_writes: 1,
+                dropped_writes: 0
+            }
+        );
+        assert_eq!(
+            states[&not_prepared_yet],
+            RenderedAtlasState {
+                texture: None,
+                waiting_writes: 2,
+                dropped_writes: 3
+            }
+        );
+        assert_eq!(states.len(), 2);
     }
 
     #[test]

@@ -212,6 +212,18 @@ impl FontAtlas {
         capacity_of(&self.sent_layout)
     }
 
+    /// How many times the atlas texture was replaced by a bigger one.
+    #[cfg(feature = "input_driver")]
+    pub(crate) const fn resize_count(&self) -> u32 {
+        self.resize_count
+    }
+
+    /// The glyph writes recorded in the main world that the extract step has not taken yet.
+    #[cfg(feature = "input_driver")]
+    pub(crate) fn pending_upload_count(&self) -> u32 {
+        u32::try_from(self.pending_uploads.len()).unwrap_or(u32::MAX)
+    }
+
     /// The glyphs added so far.
     pub(crate) fn glyph_count(&self) -> u32 {
         self.atlas.glyph_count()
@@ -421,6 +433,12 @@ impl FontAtlases {
     /// The atlas of `font`, or `None` if the font failed to load.
     pub(crate) fn get_mut(&mut self, font: &GridFont) -> Option<&mut FontAtlas> {
         self.atlases.get_mut(font)
+    }
+
+    /// Every font that has an atlas, with that atlas, in no particular order.
+    #[cfg(feature = "input_driver")]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&GridFont, &FontAtlas)> {
+        self.atlases.iter()
     }
 
     /// Every pending glyph write of every font, emptying the lists.
