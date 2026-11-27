@@ -8,16 +8,20 @@
 mod menu;
 mod scenes;
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
 use bevy_save_state::{SaveStateAppExt, Saved};
 use menu::{DemoScene, DemoScreen, MenuPlugin};
 
-use crate::terminal::{Cell, GridCanvas, GridFont, TerminalGrid};
+use crate::terminal::{
+    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, TerminalGrid,
+};
 
 /// Top-left corner of a scene's own grids: just below the scene header.
 pub const SCENE_TOP_LEFT: Vec3 = Vec3::new(-632.0, 336.0, 0.0);
+/// The font converted scenes draw their art in; their words go on a half-width text grid.
+pub const DRAWING_FONT: GridFont = GridFont::SAIKSISTT_16X16;
 /// Line color shared by the box and line scenes.
 pub const BOX_FOREGROUND: Color = Color::srgb(0.6, 0.9, 1.0);
 /// Filled part of the eighth-block bars.
@@ -94,16 +98,150 @@ fn despawn_screen_content(mut commands: Commands, content: Query<Entity, With<De
     }
 }
 
+/// The font a scene writes its words in, and how many of its columns span one drawing column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayFont {
+    /// The font of the text grid.
+    pub font: GridFont,
+    /// Text columns per drawing column: 2 for a half-width font, 1 for the fallback.
+    pub column_scale: u32,
+}
+
+impl OverlayFont {
+    /// Finds the text font for `drawing_font`: a loaded font of the same cell height and half the
+    /// cell width, or `drawing_font` itself when there is none.
+    ///
+    /// # Errors
+    /// Returns [`DemoError::FontNotLoaded`] when `drawing_font` is not loaded.
+    pub fn resolve(fonts: &GlyphFonts, drawing_font: &GridFont) -> Result<Self, DemoError> {
+        let drawing_size = fonts
+            .get(drawing_font)
+            .ok_or_else(|| DemoError::FontNotLoaded(drawing_font.clone()))?
+            .cell_size();
+        let candidates = fonts
+            .iter()
+            .map(|(font, loaded)| (font, loaded.cell_size()));
+        Ok(match pick_half_width_font(drawing_size, candidates) {
+            Some(font) => Self {
+                font: font.clone(),
+                column_scale: HALF_WIDTH_COLUMN_SCALE,
+            },
+            None => {
+                warn!(
+                    "no half-width text font for {}; labels use the drawing font and may be cut off",
+                    drawing_font.name()
+                );
+                Self {
+                    font: drawing_font.clone(),
+                    column_scale: 1,
+                }
+            }
+        })
+    }
+}
+
+/// Text columns per drawing column when the text font is half as wide as the drawing font.
+const HALF_WIDTH_COLUMN_SCALE: u32 = 2;
+/// Height of the text grid above its drawing grid, so alpha sorting draws the text last.
+const TEXT_LAYER_Z: f32 = 1.0;
+
+/// The font among `candidates` with the drawing font's cell height and exactly half its width.
+/// Several matches resolve to the lowest name, so the choice does not depend on map order.
+fn pick_half_width_font<'a>(
+    drawing_size: UVec2,
+    candidates: impl IntoIterator<Item = (&'a GridFont, UVec2)>,
+) -> Option<&'a GridFont> {
+    candidates
+        .into_iter()
+        .filter(|(_, size)| {
+            size.y == drawing_size.y && size.x * HALF_WIDTH_COLUMN_SCALE == drawing_size.x
+        })
+        .map(|(font, _)| font)
+        .min_by(|first, second| first.name().cmp(second.name()))
+}
+
+/// The see-through text canvas laid over a scene's drawing grid.
+#[derive(Debug)]
+pub struct TextLayer {
+    canvas: GridCanvas,
+    font: GridFont,
+    column_scale: u32,
+}
+
+impl TextLayer {
+    /// A canvas covering `drawing_columns` by `rows` cells of the drawing grid. Empty cells have no
+    /// background, so the art shows through.
+    pub fn new(overlay_font: &OverlayFont, drawing_columns: u32, rows: u32) -> Self {
+        let empty = Cell::new(' ', Color::WHITE, Color::NONE);
+        Self {
+            canvas: GridCanvas::new(drawing_columns * overlay_font.column_scale, rows, empty),
+            font: overlay_font.font.clone(),
+            column_scale: overlay_font.column_scale,
+        }
+    }
+
+    /// Writes white text on black starting at the text column that lies over `drawing_column`.
+    pub fn label(&mut self, drawing_column: u32, row: u32, text: &str) {
+        self.write(drawing_column, row, text, Color::WHITE, Color::BLACK);
+    }
+
+    /// Writes text with its own colors starting at the text column over `drawing_column`. A
+    /// background of `Color::NONE` lets the art behind the text show.
+    pub fn write(
+        &mut self,
+        drawing_column: u32,
+        row: u32,
+        text: &str,
+        foreground: Color,
+        background: Color,
+    ) {
+        let column = drawing_column * self.column_scale;
+        self.canvas
+            .write_text(column, row, text, foreground, background);
+    }
+
+    /// Darkens the text cells over `drawing_rectangle` (in drawing-grid cells) by `amount`, so
+    /// words dim together with the art behind them.
+    pub fn dim_rectangle(&mut self, drawing_rectangle: CellRectangle, amount: f32) {
+        let text_rectangle = CellRectangle::new(
+            drawing_rectangle.x * self.column_scale,
+            drawing_rectangle.y,
+            drawing_rectangle.width * self.column_scale,
+            drawing_rectangle.height,
+        );
+        self.canvas.dim_rectangle(text_rectangle, amount);
+    }
+}
+
+/// Spawns a scene's drawing grid and, laid exactly over it, its text grid named
+/// "`name` text".
+pub fn spawn_grid_pair(
+    mut commands: Commands,
+    name: &'static str,
+    drawing_font: GridFont,
+    drawing: GridCanvas,
+    text: TextLayer,
+) {
+    spawn_grid(&mut commands, name, drawing, drawing_font, SCENE_TOP_LEFT);
+    spawn_grid(
+        &mut commands,
+        format!("{name} text"),
+        text.canvas,
+        text.font,
+        SCENE_TOP_LEFT + Vec3::new(0.0, 0.0, TEXT_LAYER_Z),
+    );
+}
+
 /// Spawns a grid owned by the current screen, with its top-left corner at `top_left`.
 pub fn spawn_grid<'a>(
     commands: &'a mut Commands,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     canvas: GridCanvas,
     font: GridFont,
     top_left: Vec3,
 ) -> EntityCommands<'a> {
     commands.spawn((
-        Name::new(name),
+        Name::new(name.into()),
         TerminalGrid::from(canvas),
         font,
         Transform::from_translation(top_left),
@@ -125,4 +263,93 @@ pub fn put_cell(grid: &mut GridCanvas, x: u32, y: u32, cell: Cell) -> Result<(),
 /// Writes white text on black at `x`, `y`.
 pub fn label(grid: &mut GridCanvas, x: u32, y: u32, text: &str) {
     grid.write_text(x, y, text, Color::WHITE, Color::BLACK);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sizes() -> Vec<(GridFont, UVec2)> {
+        vec![
+            (GridFont::SAIKSISTT_8X8, UVec2::new(8, 8)),
+            (GridFont::SAIKSISTT_8X16, UVec2::new(8, 16)),
+            (GridFont::SAIKSISTT_16X16, UVec2::new(16, 16)),
+            (GridFont::SAIKSISTT_16X32, UVec2::new(16, 32)),
+        ]
+    }
+
+    fn pick(drawing_size: UVec2, candidates: &[(GridFont, UVec2)]) -> Option<&GridFont> {
+        pick_half_width_font(
+            drawing_size,
+            candidates.iter().map(|(font, size)| (font, *size)),
+        )
+    }
+
+    #[test]
+    fn half_width_font_has_the_same_height_and_half_the_width() {
+        let candidates = sizes();
+        assert_eq!(
+            pick(UVec2::new(16, 16), &candidates),
+            Some(&GridFont::SAIKSISTT_8X16)
+        );
+        assert_eq!(
+            pick(UVec2::new(16, 32), &candidates),
+            None,
+            "no 8x32 font exists"
+        );
+    }
+
+    #[test]
+    fn several_matches_resolve_to_the_lowest_name() {
+        let mut candidates = sizes();
+        candidates.push((GridFont::named("aaa"), UVec2::new(8, 16)));
+        candidates.reverse();
+        assert_eq!(
+            pick(UVec2::new(16, 16), &candidates).map(GridFont::name),
+            Some("aaa")
+        );
+    }
+
+    #[test]
+    fn labels_land_over_the_scaled_column() {
+        let overlay_font = OverlayFont {
+            font: GridFont::SAIKSISTT_8X16,
+            column_scale: 2,
+        };
+        let mut layer = TextLayer::new(&overlay_font, 10, 3);
+        assert_eq!(layer.canvas.width(), 20);
+        layer.label(3, 1, "Hi");
+        assert_eq!(layer.canvas.get(6, 1).map(|cell| cell.glyph), Some('H'));
+        assert_eq!(layer.canvas.get(7, 1).map(|cell| cell.glyph), Some('i'));
+    }
+
+    #[test]
+    fn dimming_covers_the_scaled_columns_only() {
+        let overlay_font = OverlayFont {
+            font: GridFont::SAIKSISTT_8X16,
+            column_scale: 2,
+        };
+        let mut layer = TextLayer::new(&overlay_font, 4, 1);
+        layer.write(0, 0, "abcdefgh", Color::WHITE, Color::NONE);
+        layer.dim_rectangle(CellRectangle::new(1, 0, 2, 1), 0.5);
+        let foreground_at = |column| layer.canvas.get(column, 0).map(|cell| cell.foreground);
+        assert_eq!(foreground_at(1), Some(Color::WHITE));
+        assert_ne!(foreground_at(2), Some(Color::WHITE));
+        assert_ne!(foreground_at(5), Some(Color::WHITE));
+        assert_eq!(foreground_at(6), Some(Color::WHITE));
+        let background = layer.canvas.get(3, 0).map(|cell| cell.background.alpha());
+        assert_eq!(background, Some(0.0));
+    }
+
+    #[test]
+    fn empty_text_cells_are_see_through() {
+        let overlay_font = OverlayFont {
+            font: GridFont::SAIKSISTT_16X16,
+            column_scale: 1,
+        };
+        let layer = TextLayer::new(&overlay_font, 4, 2);
+        assert_eq!(layer.canvas.width(), 4);
+        let background = layer.canvas.get(0, 0).map(|cell| cell.background);
+        assert_eq!(background, Some(Color::NONE));
+    }
 }

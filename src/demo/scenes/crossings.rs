@@ -4,19 +4,19 @@ use bevy::prelude::*;
 
 use super::{JUNCTION_STYLES, draw_scene_horizontal_line, draw_scene_vertical_line};
 use crate::{
-    demo::{DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
-    terminal::{Cell, GridCanvas, GridFont, LineStyle},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    terminal::{Cell, GlyphFonts, GridCanvas, LineStyle},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::Crossings);
 const SAMPLE_WIDTH: u32 = 5;
 const SAMPLE_HEIGHT: u32 = 3;
-const SAMPLE_COLUMN_PITCH: u32 = 12;
+const SAMPLE_COLUMN_PITCH: u32 = 6;
 const SAMPLE_ROW_PITCH: u32 = 4;
-const FIRST_SAMPLE_COLUMN: u32 = 28;
+// Room for the longest row label, "Heavy across, double down" (13 drawing columns).
+const FIRST_SAMPLE_COLUMN: u32 = 14;
 const HEADER_ROW: u32 = 2;
 const FIRST_SAMPLE_ROW: u32 = 3;
-// Wide enough for the longest column header ("Tee right" and "Tee left" are wider than a sample).
 const COLUMNS: u32 = FIRST_SAMPLE_COLUMN + 5 * SAMPLE_COLUMN_PITCH;
 const ROWS: u32 = FIRST_SAMPLE_ROW + 8 * SAMPLE_ROW_PITCH + SAMPLE_HEIGHT;
 const TITLE: &str = "Crossings and tees: every pair of Single, Double, and Heavy";
@@ -97,20 +97,24 @@ pub fn register(app: &mut App) {
     app.add_systems(OnEnter(SCREEN), spawn_crossings);
 }
 
-fn spawn_crossings(mut commands: Commands) {
-    spawn_grid(
-        &mut commands,
+fn spawn_crossings(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
+    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let drawing = build_crossings(&mut text);
+    spawn_grid_pair(
+        commands.reborrow(),
         "Crossings",
-        build_crossings(),
-        GridFont::SAIKSISTT_8X16,
-        SCENE_TOP_LEFT,
+        DRAWING_FONT,
+        drawing,
+        text,
     );
+    Ok(())
 }
 
-fn build_crossings() -> GridCanvas {
+fn build_crossings(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    label(&mut grid, 0, 0, TITLE);
-    draw_headers(&mut grid);
+    text.label(0, 0, TITLE);
+    draw_headers(text);
     let pairs = JUNCTION_STYLES.into_iter().flat_map(|horizontal| {
         JUNCTION_STYLES
             .into_iter()
@@ -120,19 +124,19 @@ fn build_crossings() -> GridCanvas {
         (0u32..).zip(pairs)
     {
         let top = FIRST_SAMPLE_ROW + row_index * SAMPLE_ROW_PITCH;
-        let text = format!(
+        let row_label = format!(
             "{horizontal_name} across, {} down",
             vertical_name.to_lowercase()
         );
-        label(&mut grid, 0, top + 1, &text);
+        text.label(0, top + 1, &row_label);
         draw_row(&mut grid, top, horizontal, vertical);
     }
     grid
 }
 
-fn draw_headers(grid: &mut GridCanvas) {
+fn draw_headers(text: &mut TextLayer) {
     for (column, junction) in sample_columns().zip(Junction::ALL) {
-        label(grid, column, HEADER_ROW, junction.header());
+        text.label(column, HEADER_ROW, junction.header());
     }
 }
 

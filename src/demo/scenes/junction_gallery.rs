@@ -5,23 +5,24 @@ use std::num::TryFromIntError;
 use bevy::prelude::*;
 
 use crate::{
-    demo::{BOX_FOREGROUND, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
-    terminal::{Cell, DrawTarget, GridCanvas, GridFont, LineStyle},
+    demo::{
+        BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer,
+        spawn_grid_pair,
+    },
+    terminal::{Cell, DrawTarget, GlyphFonts, GridCanvas, LineStyle},
 };
 
-const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::JunctionGallery);
+const STANDARD_SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::StandardJunctions);
+const CUSTOM_SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::CustomJunctions);
 const SAMPLE_SIZE: u32 = 3;
 const SAMPLE_PITCH: u32 = 4;
-const SAMPLES_PER_ROW: u32 = 33;
+const SAMPLES_PER_ROW: u32 = 19;
 const COLUMNS: u32 = (SAMPLES_PER_ROW - 1) * SAMPLE_PITCH + SAMPLE_SIZE;
-const TITLE: &str = "Junction gallery: every way light, double, and heavy lines meet in one cell";
 const STANDARD_LABEL: &str = "Standard Unicode junctions";
 const CUSTOM_LABEL: &str = "Custom private-use junctions (U+F0000 and up)";
 const CUSTOM_COLOR: Color = Color::srgb(1.0, 0.7, 0.3);
 const CUSTOM_GLYPH_FIRST: u32 = 0xF_0000;
 const CUSTOM_GLYPH_LAST: u32 = 0xF_00FF;
-/// The title row and the blank row under it.
-const TITLE_ROWS: u32 = 2;
 /// Combinations of four arms with four weights each.
 const COMBINATION_COUNT: u32 = 256;
 
@@ -145,7 +146,7 @@ fn draw_arm(
     }
 }
 
-/// One labeled block of samples.
+/// One labeled block of samples, shown as one scene.
 struct Section {
     title: &'static str,
     samples: Vec<Sample>,
@@ -157,20 +158,19 @@ impl Section {
         Ok(u32::try_from(self.samples.len())?.div_ceil(SAMPLES_PER_ROW))
     }
 
-    /// The label row plus every band of samples, each band with a blank row below.
+    /// The label row plus every band of samples, each band with a blank row below except the
+    /// last.
     fn row_count(&self) -> Result<u32, TryFromIntError> {
-        Ok(1 + self.band_count()? * SAMPLE_PITCH)
+        Ok(self.band_count()? * SAMPLE_PITCH)
     }
 
-    /// Draws the section starting at `top` and returns the row after it.
-    fn draw(&self, grid: &mut GridCanvas, top: u32) -> Result<u32, TryFromIntError> {
-        label(grid, 0, top, self.title);
+    fn draw(&self, grid: &mut GridCanvas, text: &mut TextLayer) {
+        text.label(0, 0, self.title);
         for (index, sample) in (0u32..).zip(&self.samples) {
             let left = index % SAMPLES_PER_ROW * SAMPLE_PITCH;
-            let sample_top = top + 1 + index / SAMPLES_PER_ROW * SAMPLE_PITCH;
-            sample.draw(grid, left, sample_top, self.foreground);
+            let top = 1 + index / SAMPLES_PER_ROW * SAMPLE_PITCH;
+            sample.draw(grid, left, top, self.foreground);
         }
-        Ok(top + self.row_count()?)
     }
 }
 
@@ -193,52 +193,74 @@ fn sections() -> [Section; 2] {
     ]
 }
 
-/// Registers the junction gallery scene.
-pub fn register(app: &mut App) {
-    app.add_systems(OnEnter(SCREEN), spawn_junction_gallery);
+fn standard_section() -> Section {
+    let [standard, _] = sections();
+    standard
 }
 
-fn spawn_junction_gallery(mut commands: Commands) -> Result {
-    spawn_grid(
-        &mut commands,
-        "Junction gallery",
-        build_junction_gallery(&sections())?,
-        GridFont::SAIKSISTT_8X16,
-        SCENE_TOP_LEFT,
-    );
+fn custom_section() -> Section {
+    let [_, custom] = sections();
+    custom
+}
+
+/// Registers the standard and custom junction scenes.
+pub fn register(app: &mut App) {
+    app.add_systems(OnEnter(STANDARD_SCREEN), spawn_standard_junctions)
+        .add_systems(OnEnter(CUSTOM_SCREEN), spawn_custom_junctions);
+}
+
+fn spawn_standard_junctions(commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+    spawn_section(commands, &fonts, "Standard junctions", &standard_section())
+}
+
+fn spawn_custom_junctions(commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+    spawn_section(commands, &fonts, "Custom junctions", &custom_section())
+}
+
+fn spawn_section(
+    mut commands: Commands,
+    fonts: &GlyphFonts,
+    name: &'static str,
+    section: &Section,
+) -> Result {
+    let overlay_font = OverlayFont::resolve(fonts, &DRAWING_FONT)?;
+    let mut text = TextLayer::new(&overlay_font, COLUMNS, section.row_count()?);
+    let drawing = build_section(section, &mut text)?;
+    spawn_grid_pair(commands.reborrow(), name, DRAWING_FONT, drawing, text);
     Ok(())
 }
 
-fn build_junction_gallery(sections: &[Section]) -> Result<GridCanvas, TryFromIntError> {
-    let mut rows = TITLE_ROWS;
-    for section in sections {
-        rows += section.row_count()?;
-    }
-    // The last band's blank spacing row is not drawn.
-    let mut grid = GridCanvas::new(COLUMNS, rows - 1, Cell::default());
-    label(&mut grid, 0, 0, TITLE);
-    let mut top = TITLE_ROWS;
-    for section in sections {
-        top = section.draw(&mut grid, top)?;
-    }
+fn build_section(section: &Section, text: &mut TextLayer) -> Result<GridCanvas, TryFromIntError> {
+    let mut grid = GridCanvas::new(COLUMNS, section.row_count()?, Cell::default());
+    section.draw(&mut grid, text);
     Ok(grid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::GridFont;
 
     #[test]
     fn gallery_has_255_samples_and_142_custom_ones() {
         let [standard, custom] = sections();
-        assert_eq!(standard.samples.len() + custom.samples.len(), 255);
+        assert_eq!(standard.samples.len(), 113);
         assert_eq!(custom.samples.len(), 142);
+        assert_eq!(standard.samples.len() + custom.samples.len(), 255);
     }
 
     #[test]
-    fn gallery_fits_the_space_limits() {
-        let grid = build_junction_gallery(&sections()).unwrap();
-        assert!(grid.width() <= 134, "{} columns", grid.width());
-        assert!(grid.height() <= 43, "{} rows", grid.height());
+    fn every_scene_fits_the_space_limits() {
+        let overlay_font = OverlayFont {
+            font: GridFont::SAIKSISTT_8X16,
+            column_scale: 2,
+        };
+        for section in sections() {
+            let rows = section.row_count().unwrap();
+            let mut text = TextLayer::new(&overlay_font, COLUMNS, rows);
+            let grid = build_section(&section, &mut text).unwrap();
+            assert!(grid.width() <= 79, "{} columns", grid.width());
+            assert!(grid.height() <= 43, "{} rows", grid.height());
+        }
     }
 }

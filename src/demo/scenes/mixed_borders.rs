@@ -6,8 +6,11 @@ use super::{
     JUNCTION_STYLES, draw_scene_box, draw_scene_horizontal_line, draw_scene_vertical_line,
 };
 use crate::{
-    demo::{BOX_FOREGROUND, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
-    terminal::{Cell, CellRectangle, DrawTarget, GridCanvas, GridFont, LineStyle},
+    demo::{
+        BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer,
+        spawn_grid_pair,
+    },
+    terminal::{Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, LineStyle},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::MixedBorders);
@@ -22,15 +25,17 @@ const TABLE_FIRST_ROW: u32 = 2;
 const TABLE_BOTTOM: u32 = TABLE_FIRST_ROW + 2 * TABLE_ROW_PITCH + BOX_HEIGHT;
 
 const CUSTOM_JOINS_COLUMN: u32 = 62;
+const CUSTOM_JOINS_WIDTH: u32 = 12;
 
 const CORNERS_LABEL_ROW: u32 = TABLE_BOTTOM + 1;
 const CORNERS_FIRST_ROW: u32 = CORNERS_LABEL_ROW + 1;
-const CORNERS_COLUMN_PITCH: u32 = 38;
+// Room for the longest label, "Double top and bottom, heavy sides" (17 drawing columns).
+const CORNERS_COLUMN_PITCH: u32 = 18;
 const CORNERS_ROW_PITCH: u32 = BOX_HEIGHT + 2;
 const CORNERS_PER_ROW: u32 = 3;
 const CORNER_BAND_COUNT: u32 = 2;
 
-const COLUMNS: u32 = 3 * CORNERS_COLUMN_PITCH;
+const COLUMNS: u32 = CUSTOM_JOINS_COLUMN + CUSTOM_JOINS_WIDTH;
 const ROWS: u32 = CORNERS_FIRST_ROW + CORNER_BAND_COUNT * CORNERS_ROW_PITCH - 1;
 
 /// Registers the mixed borders scene.
@@ -38,33 +43,37 @@ pub fn register(app: &mut App) {
     app.add_systems(OnEnter(SCREEN), spawn_mixed_borders);
 }
 
-fn spawn_mixed_borders(mut commands: Commands) {
-    spawn_grid(
-        &mut commands,
+fn spawn_mixed_borders(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
+    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let drawing = build_mixed_borders(&mut text);
+    spawn_grid_pair(
+        commands.reborrow(),
         "Mixed borders",
-        build_mixed_borders(),
-        GridFont::SAIKSISTT_8X16,
-        SCENE_TOP_LEFT,
+        DRAWING_FONT,
+        drawing,
+        text,
     );
+    Ok(())
 }
 
-fn build_mixed_borders() -> GridCanvas {
+fn build_mixed_borders(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    draw_frame_and_divider_table(&mut grid);
-    draw_custom_joins(&mut grid);
-    draw_mixed_corners(&mut grid);
+    draw_frame_and_divider_table(&mut grid, text);
+    draw_custom_joins(&mut grid, text);
+    draw_mixed_corners(&mut grid, text);
     grid
 }
 
-fn draw_frame_and_divider_table(grid: &mut GridCanvas) {
-    label(grid, 0, 0, "Frame and divider");
+fn draw_frame_and_divider_table(grid: &mut GridCanvas, text: &mut TextLayer) {
+    text.label(0, 0, "Frame and divider");
     for (column_index, (name, _)) in (0u32..).zip(JUNCTION_STYLES) {
         let x = TABLE_LABEL_WIDTH + column_index * TABLE_COLUMN_PITCH;
-        label(grid, x, TABLE_HEADER_ROW, &format!("{name} divider"));
+        text.label(x, TABLE_HEADER_ROW, &format!("{name} divider"));
     }
     for (row_index, (row_name, frame)) in (0u32..).zip(JUNCTION_STYLES) {
         let y = TABLE_FIRST_ROW + row_index * TABLE_ROW_PITCH;
-        label(grid, 0, y + BOX_HEIGHT / 2, &format!("{row_name} frame"));
+        text.label(0, y + BOX_HEIGHT / 2, &format!("{row_name} frame"));
         for (column_index, (_, divider)) in (0u32..).zip(JUNCTION_STYLES) {
             let x = TABLE_LABEL_WIDTH + column_index * TABLE_COLUMN_PITCH;
             let rectangle = CellRectangle::new(x, y, BOX_WIDTH, BOX_HEIGHT);
@@ -98,9 +107,9 @@ fn draw_divided_box(
 
 /// A double box split by heavy lines, so heavy meets double at four tees that only the fonts'
 /// custom junction glyphs can draw.
-fn draw_custom_joins(grid: &mut GridCanvas) {
-    label(grid, CUSTOM_JOINS_COLUMN, 0, "Custom joins");
-    let frame = CellRectangle::new(CUSTOM_JOINS_COLUMN, 1, 12, 7);
+fn draw_custom_joins(grid: &mut GridCanvas, text: &mut TextLayer) {
+    text.label(CUSTOM_JOINS_COLUMN, 0, "Custom joins");
+    let frame = CellRectangle::new(CUSTOM_JOINS_COLUMN, 1, CUSTOM_JOINS_WIDTH, 7);
     draw_scene_box(grid, frame, LineStyle::Double);
     draw_scene_horizontal_line(grid, frame.x, frame.y + 3, frame.width, LineStyle::Heavy);
     let vertical_lines = [
@@ -112,11 +121,11 @@ fn draw_custom_joins(grid: &mut GridCanvas) {
     }
 }
 
-fn draw_mixed_corners(grid: &mut GridCanvas) {
-    label(grid, 0, CORNERS_LABEL_ROW, "Mixed corners");
+fn draw_mixed_corners(grid: &mut GridCanvas, text: &mut TextLayer) {
+    text.label(0, CORNERS_LABEL_ROW, "Mixed corners");
     for (name, rectangle, top_and_bottom, sides) in mixed_corner_boxes() {
         draw_mixed_corner_box(grid, rectangle, top_and_bottom, sides);
-        label(grid, rectangle.x, rectangle.y + BOX_HEIGHT, &name);
+        text.label(rectangle.x, rectangle.y + BOX_HEIGHT, &name);
     }
 }
 
@@ -166,6 +175,7 @@ fn draw_mixed_corner_box(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::GridFont;
 
     const PLAIN_CORNERS: &str = "┌┍┎┏┐┑┒┓└┕┖┗┘┙┚┛╒╓╔╕╖╗╘╙╚╛╜╝";
     const CUSTOM_FIRST: u32 = 0xF_0000;
@@ -189,7 +199,12 @@ mod tests {
     #[test]
     fn every_mixed_corner_is_a_corner_glyph() {
         let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-        draw_mixed_corners(&mut grid);
+        let overlay_font = OverlayFont {
+            font: GridFont::SAIKSISTT_8X16,
+            column_scale: 2,
+        };
+        let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+        draw_mixed_corners(&mut grid, &mut text);
         let boxes: Vec<_> = mixed_corner_boxes().collect();
         assert_eq!(boxes.len(), 6);
         for (name, rectangle, _, _) in boxes {

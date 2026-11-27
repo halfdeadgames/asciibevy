@@ -3,13 +3,14 @@
 use bevy::prelude::*;
 
 use crate::{
-    demo::{DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
-    terminal::{Cell, CellRectangle, DrawTarget, GridCanvas, GridFont},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    terminal::{Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FillAndDim);
-const COLUMNS: u32 = 35;
+const COLUMNS: u32 = 18;
 const ROWS: u32 = 4;
+const DIM_COLUMN: u32 = 9;
 const FILL_FOREGROUND: Color = Color::srgb(0.4, 0.8, 0.4);
 const FILL_BACKGROUND: Color = Color::srgb(0.05, 0.2, 0.05);
 const DIM_BACKGROUND: Color = Color::srgb(0.8, 0.3, 0.2);
@@ -19,29 +20,42 @@ pub fn register(app: &mut App) {
     app.add_systems(OnEnter(SCREEN), spawn_fill_and_dim);
 }
 
-fn spawn_fill_and_dim(mut commands: Commands) {
-    spawn_grid(
-        &mut commands,
+fn spawn_fill_and_dim(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
+    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let drawing = build_fill_and_dim(&mut text);
+    spawn_grid_pair(
+        commands.reborrow(),
         "Fill and dim",
-        build_fill_and_dim(),
-        GridFont::SAIKSISTT_8X16,
-        SCENE_TOP_LEFT,
+        DRAWING_FONT,
+        drawing,
+        text,
     );
+    Ok(())
 }
 
-fn build_fill_and_dim() -> GridCanvas {
+fn build_fill_and_dim(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    label(&mut grid, 0, 0, "Filled rectangle");
+    text.label(0, 0, "Filled rectangle");
     grid.fill_rectangle(
-        CellRectangle::new(0, 1, 16, 3),
+        CellRectangle::new(0, 1, 8, 3),
         Cell::new('▒', FILL_FOREGROUND, FILL_BACKGROUND),
     );
-    label(&mut grid, 18, 0, "Dimmed area");
+    text.label(DIM_COLUMN, 0, "Dimmed area");
     grid.fill_rectangle(
-        CellRectangle::new(18, 1, 17, 3),
+        CellRectangle::new(DIM_COLUMN, 1, 9, 3),
         Cell::new(' ', Color::WHITE, DIM_BACKGROUND),
     );
-    grid.write_text(18, 2, "Bright and dimmed", Color::WHITE, DIM_BACKGROUND);
-    grid.dim_rectangle(CellRectangle::new(25, 1, 10, 3), 0.6);
+    // No text background, so the dimmed part of the area shows behind the words.
+    text.write(
+        DIM_COLUMN,
+        2,
+        "Bright and dimmed",
+        Color::WHITE,
+        Color::NONE,
+    );
+    let dimmed_area = CellRectangle::new(12, 1, 6, 3);
+    grid.dim_rectangle(dimmed_area, 0.6);
+    text.dim_rectangle(dimmed_area, 0.6);
     grid
 }

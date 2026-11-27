@@ -3,12 +3,12 @@
 use bevy::prelude::*;
 
 use crate::{
-    demo::{DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
-    terminal::{Cell, DistanceMeasure, DrawTarget, GridCanvas, GridFont, LineSteps, line_cells},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    terminal::{Cell, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas, LineSteps, line_cells},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LinesAndDistances);
-const COLUMNS: u32 = 80;
+const COLUMNS: u32 = 64;
 const ROWS: u32 = 18;
 const FAN_CENTER_ROW: u32 = 8;
 const DIAGONALS_CENTER: UVec2 = UVec2::new(12, FAN_CENTER_ROW);
@@ -39,26 +39,25 @@ pub fn register(app: &mut App) {
     app.add_systems(OnEnter(SCREEN), spawn_lines_demo);
 }
 
-fn spawn_lines_demo(mut commands: Commands) {
-    spawn_grid(
-        &mut commands,
+fn spawn_lines_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
+    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let drawing = build_lines_demo(&mut text);
+    spawn_grid_pair(
+        commands.reborrow(),
         "Lines demo",
-        build_lines_demo(),
-        GridFont::SAIKSISTT_8X16,
-        SCENE_TOP_LEFT,
+        DRAWING_FONT,
+        drawing,
+        text,
     );
+    Ok(())
 }
 
-fn build_lines_demo() -> GridCanvas {
+fn build_lines_demo(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    label(
-        &mut grid,
-        0,
-        0,
-        "Lines demo: line_cells, draw_line, and distances",
-    );
-    label(&mut grid, 0, 1, "With diagonals");
-    label(&mut grid, 28, 1, "Sides only");
+    text.label(0, 0, "Lines demo: line_cells, draw_line, and distances");
+    text.label(0, 1, "With diagonals");
+    text.label(28, 1, "Sides only");
     draw_line_fan(
         &mut grid,
         DIAGONALS_CENTER,
@@ -66,7 +65,7 @@ fn build_lines_demo() -> GridCanvas {
         DIAGONALS_COLOR,
     );
     draw_line_fan(&mut grid, SIDES_CENTER, LineSteps::SidesOnly, SIDES_COLOR);
-    draw_distances_panel(&mut grid);
+    draw_distances_panel(&mut grid, text);
     grid
 }
 
@@ -85,8 +84,8 @@ fn draw_line_fan(grid: &mut GridCanvas, center: UVec2, steps: LineSteps, color: 
 }
 
 /// Two marked cells and their distance under every [`DistanceMeasure`].
-fn draw_distances_panel(grid: &mut GridCanvas) {
-    label(grid, DISTANCE_TEXT_COLUMN, 1, "Distances");
+fn draw_distances_panel(grid: &mut GridCanvas, text: &mut TextLayer) {
+    text.label(DISTANCE_TEXT_COLUMN, 1, "Distances");
     let path_cell = Cell::new('.', MARKER_COLOR, Color::BLACK);
     for position in line_cells(DISTANCE_MARKER_A, DISTANCE_MARKER_B, LineSteps::SidesOnly) {
         grid.set(position.x, position.y, path_cell);
@@ -105,8 +104,7 @@ fn draw_distances_panel(grid: &mut GridCanvas) {
     ];
     for (row, (name, measure, decimals)) in (DISTANCE_TEXT_FIRST_ROW..).zip(measures) {
         let value = measure.between(DISTANCE_MARKER_A, DISTANCE_MARKER_B);
-        label(
-            grid,
+        text.label(
             DISTANCE_TEXT_COLUMN,
             row,
             &format!("{name} {value:.decimals$}"),

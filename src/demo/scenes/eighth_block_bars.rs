@@ -3,12 +3,15 @@
 use bevy::prelude::*;
 
 use crate::{
-    demo::{BAR_EMPTY, BAR_FILLED, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
-    terminal::{BarDirection, Cell, CellRectangle, DrawTarget, GridCanvas, GridFont},
+    demo::{
+        BAR_EMPTY, BAR_FILLED, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer,
+        spawn_grid_pair,
+    },
+    terminal::{BarDirection, Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::EighthBlockBars);
-const COLUMNS: u32 = 32;
+const COLUMNS: u32 = 17;
 const ROWS: u32 = 10;
 
 /// Registers the eighth-block bars scene.
@@ -16,48 +19,52 @@ pub fn register(app: &mut App) {
     app.add_systems(OnEnter(SCREEN), spawn_bars);
 }
 
-fn spawn_bars(mut commands: Commands) {
-    spawn_grid(
-        &mut commands,
+fn spawn_bars(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
+    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let drawing = build_bars(&mut text);
+    spawn_grid_pair(
+        commands.reborrow(),
         "Eighth-block bars",
-        build_bars(),
-        GridFont::SAIKSISTT_8X16,
-        SCENE_TOP_LEFT,
+        DRAWING_FONT,
+        drawing,
+        text,
     );
+    Ok(())
 }
 
-fn build_bars() -> GridCanvas {
+fn build_bars(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    label(&mut grid, 0, 0, "Eighth-block bars");
+    text.label(0, 0, "Eighth-block bars");
     let bars = [
         (
-            CellRectangle::new(0, 1, 12, 1),
+            CellRectangle::new(0, 1, 6, 1),
             BarDirection::LeftToRight,
             0.3,
-            (13, 1, "Left to right 0.3"),
+            (7, 1, "Left to right 0.3"),
         ),
         (
-            CellRectangle::new(0, 2, 12, 1),
+            CellRectangle::new(0, 2, 6, 1),
             BarDirection::RightToLeft,
             0.62,
-            (13, 2, "Right to left 0.62"),
+            (7, 2, "Right to left 0.62"),
         ),
         (
             CellRectangle::new(0, 4, 1, 6),
             BarDirection::BottomToTop,
             0.45,
-            (2, 4, "Bottom up 0.45"),
+            (1, 4, "Bottom up 0.45"),
         ),
         (
-            CellRectangle::new(17, 4, 1, 6),
+            CellRectangle::new(9, 4, 1, 6),
             BarDirection::TopToBottom,
             0.8,
-            (19, 4, "Top down 0.8"),
+            (10, 4, "Top down 0.8"),
         ),
     ];
-    for (rectangle, direction, fill, (label_x, label_y, text)) in bars {
+    for (rectangle, direction, fill, (label_column, label_row, label_text)) in bars {
         grid.draw_bar(rectangle, direction, fill, BAR_FILLED, BAR_EMPTY);
-        label(&mut grid, label_x, label_y, text);
+        text.label(label_column, label_row, label_text);
     }
     grid
 }

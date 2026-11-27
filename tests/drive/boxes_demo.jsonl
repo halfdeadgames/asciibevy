@@ -5,57 +5,88 @@
 {"cmd": "wait_frames", "frames": 3}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Scene header", "row": 0, "column": 1, "length": 39}, "equals": "Demos > Boxes and borders > Line styles"}
 {"cmd": "screenshot", "path": "screenshots/boxes/line-styles.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 0, "length": 52}, "equals": "One box per LineStyle:              Box with divider"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 1, "length": 56}, "equals": "┌──────┐ ╔══════╗ ┏━━━━━━┓ ╭──────╮ ┌──────────────────┐"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 3, "length": 56}, "equals": "│      │ ║      ║ ┃      ┃ │      │ ├──────────────────┤"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 5, "length": 56}, "equals": "Single   Double   Heavy    Rounded  └──────────────────┘"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 1, "length": 30}, "equals": "┌──┐ ╔══╗ ┏━━┓ ╭──╮ ┌────────┐"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 2, "length": 30}, "equals": "│  │ ║  ║ ┃  ┃ │  │ │        │"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 3, "length": 30}, "equals": "│  │ ║  ║ ┃  ┃ │  │ ├────────┤"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 4, "length": 30}, "equals": "└──┘ ╚══╝ ┗━━┛ ╰──╯ │        │"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles", "row": 5, "length": 30}, "equals": "                    └────────┘"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles text", "row": 0, "length": 56}, "equals": "One box per LineStyle:                  Box with divider"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Line styles text", "row": 5, "length": 37}, "equals": "Single    Double    Heavy     Rounded"}
 {"cmd": "key_tap", "key": "Escape"}
 {"cmd": "key_tap", "key": "ArrowDown"}
 {"cmd": "key_tap", "key": "Enter"}
 {"cmd": "wait_frames", "frames": 3}
 {"cmd": "screenshot", "path": "screenshots/boxes/crossings.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 0, "length": 59}, "equals": "Crossings and tees: every pair of Single, Double, and Heavy"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 2, "length": 84}, "equals": "                            Cross       Tee down    Tee up      Tee right   Tee left"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 4, "length": 79}, "equals": "Single across, single down  ──┼──       ──┬──       ──┴──         ├──       ──┤"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 8, "length": 79}, "equals": "Single across, double down  ──╫──       ──╥──       ──╨──         ╟──       ──╢"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 12, "length": 79}, "equals": "Single across, heavy down   ──╂──       ──┰──       ──┸──         ┠──       ──┨"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 16, "length": 79}, "equals": "Double across, single down  ══╪══       ══╤══       ══╧══         ╞══       ══╡"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 20, "length": 79}, "equals": "Double across, double down  ══╬══       ══╦══       ══╩══         ╠══       ══╣"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 24, "length": 79}, "equals": "Double across, heavy down   ══󰃺══       ══󰀺══       ══󰃊══         󰃲══       ══󰃸"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 28, "length": 79}, "equals": "Heavy across, single down   ━━┿━━       ━━┯━━       ━━┷━━         ┝━━       ━━┥"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 32, "length": 79}, "equals": "Heavy across, double down   ━━󰂯━━       ━━󰀯━━       ━━󰂏━━         󰂣━━       ━━󰂬"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 36, "length": 79}, "equals": "Heavy across, heavy down    ━━╋━━       ━━┳━━       ━━┻━━         ┣━━       ━━┫"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 3, "length": 41}, "equals": "                │           │     │     │"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 5, "length": 41}, "equals": "                │     │           │     │"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 9, "length": 41}, "equals": "                ║     ║           ║     ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 12, "length": 41}, "equals": "              ──╂── ──┰── ──┸──   ┠── ──┨"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 15, "length": 41}, "equals": "                │           │     │     │"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 19, "length": 41}, "equals": "                ║           ║     ║     ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 21, "length": 41}, "equals": "                ║     ║           ║     ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 25, "length": 41}, "equals": "                ┃     ┃           ┃     ┃"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 28, "length": 41}, "equals": "              ━━┿━━ ━━┯━━ ━━┷━━   ┝━━ ━━┥"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 31, "length": 41}, "equals": "                ║           ║     ║     ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 35, "length": 41}, "equals": "                ┃           ┃     ┃     ┃"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings", "row": 37, "length": 41}, "equals": "                ┃     ┃           ┃     ┃"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 0, "length": 59}, "equals": "Crossings and tees: every pair of Single, Double, and Heavy"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 2, "length": 84}, "equals": "                            Cross       Tee down    Tee up      Tee right   Tee left"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 4, "length": 26}, "equals": "Single across, single down"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 8, "length": 26}, "equals": "Single across, double down"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 12, "length": 25}, "equals": "Single across, heavy down"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 16, "length": 26}, "equals": "Double across, single down"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 20, "length": 26}, "equals": "Double across, double down"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 24, "length": 25}, "equals": "Double across, heavy down"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 28, "length": 25}, "equals": "Heavy across, single down"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 32, "length": 25}, "equals": "Heavy across, double down"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Crossings text", "row": 36, "length": 24}, "equals": "Heavy across, heavy down"}
 {"cmd": "key_tap", "key": "Escape"}
 {"cmd": "key_tap", "key": "ArrowDown"}
 {"cmd": "key_tap", "key": "Enter"}
 {"cmd": "wait_frames", "frames": 3}
 {"cmd": "screenshot", "path": "screenshots/boxes/mixed-borders.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 0, "length": 74}, "equals": "Frame and divider                                             Custom joins"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 1, "length": 74}, "equals": "              Single divider  Double divider  Heavy divider   ╔═══╤═══󰀺══╗"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 2, "length": 74}, "equals": "              ┌─────┬────┐    ┌─────╥────┐    ┌─────┰────┐    ║   │   ┃  ║"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 4, "length": 74}, "equals": "Single frame  ├─────┼────┤    ╞═════╬════╡    ┝━━━━━╋━━━━┥    󰂣━━━┿━━━╋━━󰂬"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 6, "length": 74}, "equals": "              └─────┴────┘    └─────╨────┘    └─────┸────┘    ║   │   ┃  ║"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 8, "length": 58}, "equals": "              ╔═════╤════╗    ╔═════╦════╗    ╔═════󰀺════╗"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 10, "length": 58}, "equals": "Double frame  ╟─────┼────╢    ╠═════╬════╣    󰂣━━━━━╋━━━━󰂬"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 12, "length": 58}, "equals": "              ╚═════╧════╝    ╚═════╩════╝    ╚═════󰃊════╝"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 1, "length": 74}, "equals": "                                                              ╔═══╤═══󰀺══╗"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 4, "length": 74}, "equals": "              ├─────┼────┤    ╞═════╬════╡    ┝━━━━━╋━━━━┥    󰂣━━━┿━━━╋━━󰂬"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 7, "length": 74}, "equals": "                                                              ╚═══╧═══󰃊══╝"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 10, "length": 58}, "equals": "              ╟─────┼────╢    ╠═════╬════╣    󰂣━━━━━╋━━━━󰂬"}
 {"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 14, "length": 58}, "equals": "              ┏━━━━━┯━━━━┓    ┏━━━━━󰀯━━━━┓    ┏━━━━━┳━━━━┓"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 16, "length": 58}, "equals": "Heavy frame   ┠─────┼────┨    󰃲═════╬════󰃸    ┣━━━━━╋━━━━┫"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 18, "length": 58}, "equals": "              ┗━━━━━┷━━━━┛    ┗━━━━━󰂏━━━━┛    ┗━━━━━┻━━━━┛"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 21, "length": 88}, "equals": "╓──────────╖                          ┎──────────┒                          ╒══════════╕"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 25, "length": 88}, "equals": "╙──────────╜                          ┖──────────┚                          ╘══════════╛"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 26, "length": 111}, "equals": "Single top and bottom, double sides   Single top and bottom, heavy sides    Double top and bottom, single sides"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 28, "length": 88}, "equals": "󰀲══════════󰀸                          ┍━━━━━━━━━━┑                          󰀣━━━━━━━━━━󰀬"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 32, "length": 88}, "equals": "󰃂══════════󰃈                          ┕━━━━━━━━━━┙                          󰂃━━━━━━━━━━󰂌"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 33, "length": 110}, "equals": "Double top and bottom, heavy sides    Heavy top and bottom, single sides    Heavy top and bottom, double sides"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 16, "length": 58}, "equals": "              ┠─────┼────┨    󰃲═════╬════󰃸    ┣━━━━━╋━━━━┫"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 21, "length": 48}, "equals": "╓──────────╖      ┎──────────┒      ╒══════════╕"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 24, "length": 48}, "equals": "║          ║      ┃          ┃      │          │"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 29, "length": 48}, "equals": "┃          ┃      │          │      ║          ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders", "row": 32, "length": 48}, "equals": "󰃂══════════󰃈      ┕━━━━━━━━━━┙      󰂃━━━━━━━━━━󰂌"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders text", "row": 0, "length": 136}, "equals": "Frame and divider                                                                                                           Custom joins"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders text", "row": 1, "length": 105}, "equals": "                            Single divider                  Double divider                  Heavy divider"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders text", "row": 4, "length": 12}, "equals": "Single frame"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders text", "row": 10, "length": 12}, "equals": "Double frame"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders text", "row": 16, "length": 11}, "equals": "Heavy frame"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders text", "row": 20, "length": 13}, "equals": "Mixed corners"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders text", "row": 26, "length": 107}, "equals": "Single top and bottom, double sides Single top and bottom, heavy sides  Double top and bottom, single sides"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Mixed borders text", "row": 33, "length": 106}, "equals": "Double top and bottom, heavy sides  Heavy top and bottom, single sides  Heavy top and bottom, double sides"}
+{"cmd": "key_tap", "key": "Escape"}
+{"cmd": "key_tap", "key": "ArrowDown"}
+{"cmd": "key_tap", "key": "Enter"}
+{"cmd": "key_tap", "key": "Enter"}
+{"cmd": "wait_frames", "frames": 3}
+{"cmd": "screenshot", "path": "screenshots/boxes/standard-junctions.png"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Standard junctions", "row": 2, "length": 74}, "equals": " ╶─  ══  ╺━ ─╴  ─── ─╼━ ══  ═══ ━╸  ━╾─ ━━━  ╷   ┌─  ╒═  ┍━ ─┐  ─┬─ ─┮━ ═╕"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Standard junctions", "row": 7, "length": 74}, "equals": " │   │   │   │   ║   ║   ║   ║   ║   ║   ║   ┃   ┃   ┃   ┃   ┃   ┃   ┃   ┃"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Standard junctions", "row": 11, "length": 74}, "equals": " ┃                                                   │   │   │   │   │   │"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Standard junctions", "row": 15, "length": 58}, "equals": " │   │   │   │   │   │   ┃   ┃   ┃   ┃   ┃   ┃   ┃   ┃   ┃"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Standard junctions", "row": 19, "length": 38}, "equals": "             ║   ║   ║   ║   ║   ║   ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Standard junctions", "row": 23, "length": 70}, "equals": " │   │   │   │   │   │   │   │   │   ┃   ┃   ┃   ┃   ┃   ┃   ┃   ┃   ┃"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Standard junctions text", "row": 0, "length": 26}, "equals": "Standard Unicode junctions"}
 {"cmd": "key_tap", "key": "Escape"}
 {"cmd": "key_tap", "key": "ArrowDown"}
 {"cmd": "key_tap", "key": "Enter"}
 {"cmd": "wait_frames", "frames": 3}
-{"cmd": "screenshot", "path": "screenshots/boxes/junction-gallery.png"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Junction gallery", "row": 0, "length": 75}, "equals": "Junction gallery: every way light, double, and heavy lines meet in one cell"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Junction gallery", "row": 2, "length": 26}, "equals": "Standard Unicode junctions"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Junction gallery", "row": 4, "length": 131}, "equals": " ╶─  ══  ╺━ ─╴  ─── ─╼━ ══  ═══ ━╸  ━╾─ ━━━  ╷   ┌─  ╒═  ┍━ ─┐  ─┬─ ─┮━ ═╕  ═╤═ ━┑  ━┭─ ━┯━  ║   ╓─  ╔═ ─╖  ─╥─ ═╗  ═╦═  ╻   ┎─  ┏━"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Junction gallery", "row": 19, "length": 45}, "equals": "Custom private-use junctions (U+F0000 and up)"}
-{"cmd": "expect", "check": "grid_text", "args": {"grid": "Junction gallery", "row": 21, "length": 130}, "equals": "─󰀆═ ═󰀉─ ═󰀋━ ━󰀎═ ─󰀖═ ═󰀙─ ═󰀛━ ━󰀞═  󰀣━ ─󰀦═ ─󰀧━ ═󰀩─ ═󰀫━ ━󰀬  ━󰀭─ ━󰀮═ ━󰀯━  󰀲═ ─󰀶═ ═󰀸  ═󰀹─ ═󰀺═ ═󰀻━ ━󰀾═ ─󰁆═ ═󰁉─ ═󰁋━ ━󰁎═ ─󰁖═ ═󰁙─ ═󰁛━ ━󰁞═  󰁠"}
+{"cmd": "screenshot", "path": "screenshots/boxes/custom-junctions.png"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Custom junctions", "row": 2, "length": 75}, "equals": "─󰀆═ ═󰀉─ ═󰀋━ ━󰀎═ ─󰀖═ ═󰀙─ ═󰀛━ ━󰀞═  󰀣━ ─󰀦═ ─󰀧━ ═󰀩─ ═󰀫━ ━󰀬  ━󰀭─ ━󰀮═ ━󰀯━  󰀲═ ─󰀶═"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Custom junctions", "row": 7, "length": 74}, "equals": " ┃   ┃   ┃   ┃   ┃                   │   │   │   │   ║   ║   ║   ║   ║   ║"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Custom junctions", "row": 14, "length": 75}, "equals": "─󰂇━ ═󰂉─ ═󰂋━ ━󰂌  ━󰂍─ ━󰂎═ ━󰂏━  󰂐   󰂑─  󰂒═  󰂓━ ─󰂔  ─󰂕─ ─󰂖═ ─󰂗━ ═󰂘  ═󰂙─ ═󰂚═ ═󰂛━"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Custom junctions", "row": 19, "length": 74}, "equals": " │   │   │   │   ║   ║   ║   ║   ║   ║   ║   ║   ║   ┃   ┃   ┃   ┃   ┃   ┃"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Custom junctions", "row": 26, "length": 75}, "equals": "═󰃘  ═󰃙─ ═󰃚═ ═󰃛━ ━󰃞═  󰃠   󰃡─  󰃢═  󰃣━ ─󰃤  ─󰃥─ ─󰃦═ ─󰃧━ ═󰃨  ═󰃩─ ═󰃪═ ═󰃫━ ━󰃬  ━󰃭─"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Custom junctions", "row": 31, "length": 34}, "equals": " ║   ║   ┃   ┃   ┃   ┃   ┃   ┃   ┃"}
+{"cmd": "expect", "check": "grid_text", "args": {"grid": "Custom junctions text", "row": 0, "length": 45}, "equals": "Custom private-use junctions (U+F0000 and up)"}
 {"cmd": "wait_frames", "frames": 10}
 {"cmd": "quit"}

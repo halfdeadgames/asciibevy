@@ -54,10 +54,18 @@ pub enum DemoMenu {
     BoxesAndBorders,
     /// Drawing helper demos.
     Drawing,
+    /// The standard and custom junction galleries.
+    JunctionGallery,
 }
 
 impl DemoMenu {
-    const ALL: [Self; 4] = [Self::Top, Self::Fonts, Self::BoxesAndBorders, Self::Drawing];
+    const ALL: [Self; 5] = [
+        Self::Top,
+        Self::Fonts,
+        Self::BoxesAndBorders,
+        Self::Drawing,
+        Self::JunctionGallery,
+    ];
 }
 
 /// A scene in the demo tree.
@@ -75,8 +83,10 @@ pub enum DemoScene {
     Crossings,
     /// Boxes whose lines meet in different styles.
     MixedBorders,
-    /// Every way light, double, and heavy lines meet in one cell.
-    JunctionGallery,
+    /// The junctions Unicode has glyphs for.
+    StandardJunctions,
+    /// The junctions only the fonts' private-use glyphs can draw.
+    CustomJunctions,
     /// Filled and dimmed rectangles.
     FillAndDim,
     /// Eighth-block bars.
@@ -88,14 +98,15 @@ pub enum DemoScene {
 }
 
 impl DemoScene {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
         Self::LineStyles,
         Self::Crossings,
         Self::MixedBorders,
-        Self::JunctionGallery,
+        Self::StandardJunctions,
+        Self::CustomJunctions,
         Self::FillAndDim,
         Self::EighthBlockBars,
         Self::LinesAndDistances,
@@ -279,7 +290,15 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Line styles", DemoScene::LineStyles),
                 scene("Crossings", DemoScene::Crossings),
                 scene("Mixed borders", DemoScene::MixedBorders),
-                scene("Junction gallery", DemoScene::JunctionGallery),
+                submenu("Junction gallery", DemoMenu::JunctionGallery),
+            ],
+        },
+        MenuNode {
+            id: DemoMenu::JunctionGallery,
+            title: "Junction gallery",
+            entries: &[
+                scene("Standard junctions", DemoScene::StandardJunctions),
+                scene("Custom junctions", DemoScene::CustomJunctions),
             ],
         },
         MenuNode {
@@ -393,6 +412,7 @@ pub struct MenuSelections {
     fonts: usize,
     boxes_and_borders: usize,
     drawing: usize,
+    junction_gallery: usize,
 }
 
 impl MenuSelections {
@@ -404,6 +424,7 @@ impl MenuSelections {
             DemoMenu::Fonts => self.fonts,
             DemoMenu::BoxesAndBorders => self.boxes_and_borders,
             DemoMenu::Drawing => self.drawing,
+            DemoMenu::JunctionGallery => self.junction_gallery,
         };
         let entry_count = DEMO_TREE.menu(menu).map_or(0, |node| node.entries.len());
         stored.min(entry_count.saturating_sub(1))
@@ -415,6 +436,7 @@ impl MenuSelections {
             DemoMenu::Fonts => &mut self.fonts,
             DemoMenu::BoxesAndBorders => &mut self.boxes_and_borders,
             DemoMenu::Drawing => &mut self.drawing,
+            DemoMenu::JunctionGallery => &mut self.junction_gallery,
         };
         *slot = index;
     }

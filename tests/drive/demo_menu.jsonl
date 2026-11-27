@@ -39,7 +39,7 @@
 {"cmd":"click","x":456,"y":124}
 {"cmd":"wait_frames","frames":3}
 {"cmd":"screenshot","path":"screenshots/demo-menu/05-shapes-scene.png"}
-{"cmd":"expect","check":"grid_text","args":{"grid":"Shapes demo","row":0,"length":11},"equals":"Shapes demo"}
+{"cmd":"expect","check":"grid_text","args":{"grid":"Shapes demo text","row":0,"length":11},"equals":"Shapes demo"}
 {"cmd":"mouse_move","x":456,"y":76}
 {"cmd":"wait_frames","frames":3}
 {"cmd":"key_tap","key":"Escape"}
