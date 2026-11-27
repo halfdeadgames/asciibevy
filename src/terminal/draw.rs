@@ -366,6 +366,69 @@ pub trait DrawTarget {
         };
         draw_box_on(self, rectangle, top_and_bottom_paint, side_paint);
     }
+
+    /// Sets every cell of the grid to `fill`.
+    fn clear(&mut self, fill: Cell) {
+        for y in 0..self.height() {
+            for x in 0..self.width() {
+                self.set(x, y, fill);
+            }
+        }
+    }
+
+    /// Moves the whole grid's contents by `shift`: a positive `x` moves them right, a positive `y`
+    /// down. Cells moved past an edge are lost and the vacated cells get `fill`. Any shift is
+    /// allowed; one larger than the grid replaces every cell with `fill`.
+    ///
+    /// `shift` is the movement of the contents, not of a viewport: `scroll(IVec2::new(0, -1),
+    /// fill)` moves the text up one row, as a terminal does after a new line.
+    fn scroll(&mut self, shift: IVec2, fill: Cell) {
+        let rectangle = CellRectangle::new(0, 0, self.width(), self.height());
+        self.scroll_rectangle(rectangle, shift, fill);
+    }
+
+    /// Moves the contents of `rectangle` by `shift`, like [`scroll`](Self::scroll) but only
+    /// inside the part of `rectangle` that lies on the grid. Cells moved past the edge of that
+    /// part are lost, and vacated cells get `fill`. Cells outside the rectangle never change. A
+    /// rectangle with width or height 0, or one completely off the grid, changes nothing. `shift`
+    /// moves the contents, not a viewport: a negative `y` moves the text up.
+    fn scroll_rectangle(&mut self, rectangle: CellRectangle, shift: IVec2, fill: Cell) {
+        let (width, height) = (self.width(), self.height());
+        let columns = visible_range(i64::from(rectangle.x), rectangle.last_column() + 1, width);
+        let rows = visible_range(i64::from(rectangle.y), rectangle.last_row() + 1, height);
+        // A cell is read before it is overwritten when the walk starts on the side the contents
+        // move toward.
+        for y in walk_order(rows.clone(), shift.y > 0) {
+            let source_row = source_coordinate(y, shift.y, &rows);
+            for x in walk_order(columns.clone(), shift.x > 0) {
+                let source_column = source_coordinate(x, shift.x, &columns);
+                let moved = source_column
+                    .zip(source_row)
+                    .and_then(|(source_x, source_y)| self.get(source_x, source_y).copied());
+                self.set(x, y, moved.unwrap_or(fill));
+            }
+        }
+    }
+}
+
+/// The values of `range`, from the last to the first when `descending`.
+fn walk_order(range: Range<u32>, descending: bool) -> impl Iterator<Item = u32> {
+    let length = range.end.saturating_sub(range.start);
+    (0..length).map(move |step| {
+        if descending {
+            range.end - 1 - step
+        } else {
+            range.start + step
+        }
+    })
+}
+
+/// Where the content that ends up at `destination` came from, or `None` when that lies outside
+/// `range`.
+fn source_coordinate(destination: u32, shift: i32, range: &Range<u32>) -> Option<u32> {
+    u32::try_from(i64::from(destination) - i64::from(shift))
+        .ok()
+        .filter(|source| range.contains(source))
 }
 
 impl DrawTarget for GridCanvas {
@@ -2168,5 +2231,136 @@ mod tests {
         assert_eq!(dirty.pending(), &PendingCells::Indices(vec![2, 3, 4]));
         let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
         assert_eq!(grid.get(3, 0).map(|cell| cell.glyph), Some('─'));
+    }
+
+    const SCROLL_FILL: char = '.';
+
+    /// A 4 by 3 canvas holding `abcd`, `efgh`, and `ijkl`.
+    fn letter_canvas() -> GridCanvas {
+        let mut canvas = blank_canvas(4, 3);
+        for (y, text) in ["abcd", "efgh", "ijkl"].into_iter().enumerate() {
+            canvas.write_text(0, y as u32, text, Color::WHITE, Color::BLACK);
+        }
+        canvas
+    }
+
+    fn scrolled(shift: IVec2) -> Vec<String> {
+        let mut canvas = letter_canvas();
+        canvas.scroll(shift, marked_cell(SCROLL_FILL));
+        all_rows(&canvas)
+    }
+
+    fn rectangle_scrolled(rectangle: CellRectangle, shift: IVec2) -> Vec<String> {
+        let mut canvas = letter_canvas();
+        canvas.scroll_rectangle(rectangle, shift, marked_cell(SCROLL_FILL));
+        all_rows(&canvas)
+    }
+
+    #[test]
+    fn clear_sets_every_cell() {
+        let mut canvas = letter_canvas();
+        canvas.clear(marked_cell(SCROLL_FILL));
+        assert_eq!(all_rows(&canvas), ["....", "....", "...."]);
+        let mut empty = blank_canvas(0, 0);
+        empty.clear(marked_cell(SCROLL_FILL));
+    }
+
+    #[test]
+    fn scroll_moves_contents_in_each_direction() {
+        assert_eq!(scrolled(IVec2::new(1, 0)), [".abc", ".efg", ".ijk"]);
+        assert_eq!(scrolled(IVec2::new(-1, 0)), ["bcd.", "fgh.", "jkl."]);
+        assert_eq!(scrolled(IVec2::new(0, 1)), ["....", "abcd", "efgh"]);
+        assert_eq!(scrolled(IVec2::new(0, -1)), ["efgh", "ijkl", "...."]);
+        assert_eq!(scrolled(IVec2::new(1, 1)), ["....", ".abc", ".efg"]);
+        assert_eq!(scrolled(IVec2::new(-2, -1)), ["gh..", "kl..", "...."]);
+        assert_eq!(scrolled(IVec2::ZERO), ["abcd", "efgh", "ijkl"]);
+    }
+
+    #[test]
+    fn scroll_by_more_than_the_grid_leaves_only_the_fill() {
+        for shift in [
+            IVec2::new(4, 0),
+            IVec2::new(0, -3),
+            IVec2::new(100, 100),
+            IVec2::MIN,
+            IVec2::MAX,
+        ] {
+            assert_eq!(scrolled(shift), ["....", "....", "...."], "{shift}");
+        }
+    }
+
+    #[test]
+    fn scroll_rectangle_moves_only_the_cells_inside() {
+        assert_eq!(
+            rectangle_scrolled(CellRectangle::new(1, 1, 2, 2), IVec2::new(1, 0)),
+            ["abcd", "e.fh", "i.jl"]
+        );
+        assert_eq!(
+            rectangle_scrolled(CellRectangle::new(1, 0, 2, 3), IVec2::new(0, -1)),
+            ["afgd", "ejkh", "i..l"]
+        );
+    }
+
+    #[test]
+    fn scroll_rectangle_partly_off_the_grid_works_on_the_visible_part() {
+        assert_eq!(
+            rectangle_scrolled(CellRectangle::new(-1, -1, 3, 3), IVec2::new(1, 0)),
+            [".acd", ".egh", "ijkl"]
+        );
+        assert_eq!(
+            rectangle_scrolled(CellRectangle::new(2, 1, 100, 100), IVec2::new(-1, 0)),
+            ["abcd", "efh.", "ijl."]
+        );
+        assert_eq!(
+            rectangle_scrolled(
+                CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX),
+                IVec2::new(1, 0)
+            ),
+            [".abc", ".efg", ".ijk"]
+        );
+    }
+
+    #[test]
+    fn scroll_rectangle_without_visible_cells_changes_nothing() {
+        let unchanged = ["abcd", "efgh", "ijkl"];
+        for rectangle in [
+            CellRectangle::new(1, 1, 0, 2),
+            CellRectangle::new(1, 1, 2, 0),
+            CellRectangle::new(10, 10, 3, 3),
+            CellRectangle::new(-5, 0, 3, 3),
+            CellRectangle::new(i32::MAX, i32::MAX, u32::MAX, u32::MAX),
+        ] {
+            assert_eq!(
+                rectangle_scrolled(rectangle, IVec2::new(1, 1)),
+                unchanged,
+                "{rectangle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn writer_scroll_records_only_the_cells_that_changed() {
+        let mut world = World::new();
+        let entity = world.spawn(TerminalGrid::from(letter_canvas())).id();
+        world
+            .get_mut::<DirtyCells>(entity)
+            .expect("the require adds DirtyCells")
+            .mark_clean();
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.scroll_rectangle(
+                        CellRectangle::new(0, 0, 2, 1),
+                        IVec2::new(1, 0),
+                        marked_cell(SCROLL_FILL),
+                    );
+                }
+            })
+            .expect("system runs");
+        let dirty = world
+            .get::<DirtyCells>(entity)
+            .expect("grid has DirtyCells");
+        // Moving right walks from the right, so index 1 is written before index 0.
+        assert_eq!(dirty.pending(), &PendingCells::Indices(vec![1, 0]));
     }
 }

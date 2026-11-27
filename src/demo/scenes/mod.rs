@@ -13,6 +13,7 @@ mod line_styles;
 mod lines_and_distances;
 mod mixed_borders;
 mod off_edge_and_ovals;
+mod resize_and_scroll;
 mod shapes;
 mod test_card;
 
@@ -65,5 +66,6 @@ impl Plugin for ScenesPlugin {
         off_edge_and_ovals::register(app);
         atlas_stress::register(app);
         layer_stack::register(app);
+        resize_and_scroll::register(app);
     }
 }

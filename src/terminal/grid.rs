@@ -3,6 +3,8 @@
 //! A grid is built with [`GridCanvas`] and edited through [`GridWriter`]. [`TerminalGrid`] itself
 //! only reads, so every edit goes through code that also records which cells changed.
 
+use std::ops::Range;
+
 use bevy::{
     ecs::{query::QueryData, reflect::ReflectComponent},
     prelude::*,
@@ -140,6 +142,32 @@ impl TerminalGrid {
         })
     }
 
+    /// Changes the size to `width` by `height`, moving the old cell at `x`, `y` to
+    /// `x + shift.x`, `y + shift.y`. Old cells that land outside the new size are dropped, and
+    /// every new cell nothing moved onto gets `fill`.
+    pub(super) fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
+        let mut cells = vec![fill; width as usize * height as usize];
+        let columns = overlap_range(self.width, width, shift.x);
+        let rows = overlap_range(self.height, height, shift.y);
+        for row in rows {
+            for column in columns.clone() {
+                let new_column = shifted(column, shift.x);
+                let new_row = shifted(row, shift.y);
+                let old_index = self.index_of(column, row);
+                let new_index = new_row as usize * width as usize + new_column as usize;
+                if let (Some(&moved), Some(slot)) = (
+                    old_index.and_then(|index| self.cells.get(index)),
+                    cells.get_mut(new_index),
+                ) {
+                    *slot = moved;
+                }
+            }
+        }
+        self.width = width;
+        self.height = height;
+        self.cells = cells;
+    }
+
     /// Breaks the length invariant the way a savestate load could.
     #[cfg(test)]
     pub(super) fn truncate_cells_for_test(&mut self) {
@@ -152,6 +180,27 @@ impl TerminalGrid {
         }
         Some(y as usize * self.width as usize + x as usize)
     }
+}
+
+/// The old coordinates along one axis that stay inside a new length of `new_length` after moving
+/// by `shift`. Computed in `i64`, so no shift overflows.
+fn overlap_range(old_length: u32, new_length: u32, shift: i32) -> Range<u32> {
+    let shift = i64::from(shift);
+    let first = (-shift).clamp(0, i64::from(old_length));
+    let end = i64::from(old_length)
+        .min(i64::from(new_length) - shift)
+        .max(first);
+    clamp_to_u32(first)..clamp_to_u32(end)
+}
+
+fn clamp_to_u32(value: i64) -> u32 {
+    value.clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// `coordinate` moved by `shift`. Only called for coordinates that [`overlap_range`] returned,
+/// which land inside the new size.
+fn shifted(coordinate: u32, shift: i32) -> u32 {
+    clamp_to_u32(i64::from(coordinate) + i64::from(shift))
 }
 
 /// The one text-writing loop, shared by every type that edits cells.
@@ -227,6 +276,29 @@ impl GridCanvas {
     ) -> usize {
         self.grid.write_text(x, y, text, foreground, background)
     }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    /// Changes the size to `width` by `height`, keeping the top-left corner. Cells outside the new
+    /// size are dropped and new cells get `fill`. Any size is accepted, including 0. Every cell is
+    /// redrawn.
+    pub fn resize(&mut self, width: u32, height: u32, fill: Cell) {
+        self.grid.resize_shifted(width, height, IVec2::ZERO, fill);
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    /// Like [`resize`](Self::resize), but the old cell at `x`, `y` moves to `x + shift.x`,
+    /// `y + shift.y` in the new size: a positive `x` moves contents right, a positive `y` down.
+    /// Moved cells outside the new size are dropped, and new cells get `fill`. Growing by 2
+    /// columns at the left uses `shift` `IVec2::new(2, 0)`. Every cell is redrawn.
+    pub fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
+        self.grid.resize_shifted(width, height, shift, fill);
+    }
 }
 
 impl From<GridCanvas> for TerminalGrid {
@@ -285,6 +357,11 @@ impl DirtyCells {
     /// Forgets all pending changes, because the layers were just rebuilt from the full grid.
     pub(super) fn mark_clean(&mut self) {
         self.0 = PendingCells::Indices(Vec::new());
+    }
+
+    /// Marks every cell as changed, for edits such as a resize that move or replace them all.
+    pub(super) fn mark_all(&mut self) {
+        self.0 = PendingCells::All;
     }
 
     /// Notes that the cell at `index` changed. Past half of `cell_count`, a full redraw is
@@ -356,6 +433,30 @@ impl GridWriterItem<'_, '_> {
             self.set(column, row, cell)
         })
     }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    /// Changes the size to `width` by `height`, keeping the top-left corner. Cells outside the new
+    /// size are dropped and new cells get `fill`. Any size is accepted, including 0. Every cell is
+    /// redrawn.
+    pub fn resize(&mut self, width: u32, height: u32, fill: Cell) {
+        self.resize_shifted(width, height, IVec2::ZERO, fill);
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    /// Like [`resize`](Self::resize), but the old cell at `x`, `y` moves to `x + shift.x`,
+    /// `y + shift.y` in the new size: a positive `x` moves contents right, a positive `y` down.
+    /// Moved cells outside the new size are dropped, and new cells get `fill`. Growing by 2
+    /// columns at the left uses `shift` `IVec2::new(2, 0)`. Every cell is redrawn.
+    pub fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
+        self.grid.resize_shifted(width, height, shift, fill);
+        self.dirty_cells.mark_all();
+    }
 }
 
 #[cfg(test)]
@@ -384,6 +485,120 @@ mod tests {
             .expect("grid has DirtyCells")
             .pending()
             .clone()
+    }
+
+    const FILL_GLYPH: char = '.';
+
+    fn fill_cell() -> Cell {
+        marked_cell(FILL_GLYPH)
+    }
+
+    /// A 3 by 2 canvas holding `abc` over `def`.
+    fn letter_canvas() -> GridCanvas {
+        let mut canvas = GridCanvas::new(3, 2, Cell::default());
+        canvas.write_text(0, 0, "abc", Color::WHITE, Color::BLACK);
+        canvas.write_text(0, 1, "def", Color::WHITE, Color::BLACK);
+        canvas
+    }
+
+    fn rows_of(canvas: &GridCanvas) -> Vec<String> {
+        (0..canvas.height())
+            .map(|y| {
+                (0..canvas.width())
+                    .map(|x| canvas.get(x, y).map_or('?', |cell| cell.glyph))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn growing_keeps_the_top_left_and_fills_the_rest() {
+        let mut canvas = letter_canvas();
+        canvas.resize(4, 3, fill_cell());
+        assert_eq!(rows_of(&canvas), ["abc.", "def.", "...."]);
+        assert!(TerminalGrid::from(canvas).is_consistent());
+    }
+
+    #[test]
+    fn shrinking_drops_the_outer_cells() {
+        let mut canvas = letter_canvas();
+        canvas.resize(2, 1, fill_cell());
+        assert_eq!(rows_of(&canvas), ["ab"]);
+    }
+
+    #[test]
+    fn resizing_to_zero_leaves_an_empty_consistent_grid() {
+        for (width, height) in [(0, 0), (0, 3), (3, 0)] {
+            let mut canvas = letter_canvas();
+            canvas.resize(width, height, fill_cell());
+            assert_eq!((canvas.width(), canvas.height()), (width, height));
+            assert!(TerminalGrid::from(canvas).is_consistent());
+        }
+        let mut canvas = GridCanvas::new(0, 0, Cell::default());
+        canvas.resize(2, 1, fill_cell());
+        assert_eq!(rows_of(&canvas), [".."]);
+    }
+
+    #[test]
+    fn shifting_moves_cells_right_and_down() {
+        let mut canvas = letter_canvas();
+        canvas.resize_shifted(4, 3, IVec2::new(1, 1), fill_cell());
+        assert_eq!(rows_of(&canvas), ["....", ".abc", ".def"]);
+    }
+
+    #[test]
+    fn negative_shift_moves_cells_left_and_up_and_drops_the_overhang() {
+        let mut canvas = letter_canvas();
+        canvas.resize_shifted(3, 2, IVec2::new(-1, -1), fill_cell());
+        assert_eq!(rows_of(&canvas), ["ef.", "..."]);
+    }
+
+    #[test]
+    fn shifting_beyond_the_grid_drops_everything() {
+        for shift in [
+            IVec2::new(3, 0),
+            IVec2::new(0, -2),
+            IVec2::new(1000, 1000),
+            IVec2::MIN,
+            IVec2::MAX,
+        ] {
+            let mut canvas = letter_canvas();
+            canvas.resize_shifted(3, 2, shift, fill_cell());
+            assert_eq!(rows_of(&canvas), ["...", "..."], "{shift}");
+        }
+    }
+
+    #[test]
+    fn writer_resize_marks_every_cell_dirty() {
+        let mut world = World::new();
+        let entity = spawn_clean_grid(&mut world, 3, 2);
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.resize(2, 2, fill_cell());
+                }
+            })
+            .expect("system runs");
+        assert_eq!(pending_of(&world, entity), PendingCells::All);
+        let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
+        assert_eq!((grid.width(), grid.height()), (2, 2));
+        assert!(grid.is_consistent());
+    }
+
+    #[test]
+    fn writer_shifted_resize_marks_every_cell_dirty() {
+        let mut world = World::new();
+        let entity = spawn_clean_grid(&mut world, 3, 2);
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.resize_shifted(3, 2, IVec2::new(1, 0), fill_cell());
+                }
+            })
+            .expect("system runs");
+        assert_eq!(pending_of(&world, entity), PendingCells::All);
+        let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
+        assert_eq!(grid.get(0, 0).map(|cell| cell.glyph), Some(FILL_GLYPH));
     }
 
     #[test]

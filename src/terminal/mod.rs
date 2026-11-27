@@ -13,6 +13,16 @@
 //! A spawned [`TerminalGrid`] is read-only. Edit it with a `Query<GridWriter>`, which records the
 //! changed cells in the grid's [`DirtyCells`] so only those cells are rewritten.
 //!
+//! # Resizing, scrolling, and clearing
+//!
+//! [`GridCanvas`] and [`GridWriter`] items resize in place with `resize` (the top-left corner
+//! stays, new cells get an explicit fill) and `resize_shifted` (old cells also move by an offset).
+//! A writer resize marks every cell changed, and the drawing is rebuilt for the new size. A size
+//! of 0 is allowed. [`DrawTarget`] adds `clear`, `scroll`, and `scroll_rectangle`; they edit
+//! through `get` and `set`, so a writer keeps tracking changed cells. In every shift, a positive
+//! `x` moves contents right and a positive `y` moves them down. [`GridStackCommands::resize_layers`]
+//! resizes all layers of a stack to cover a pixel size, each in whole cells of its own font.
+//!
 //! # Fonts
 //!
 //! A [`GridFont`] is a name. The four Saiksistt fonts (`GridFont::SAIKSISTT_ALL`) are built in.
