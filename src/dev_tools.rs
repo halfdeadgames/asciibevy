@@ -7,8 +7,8 @@ const FPS_OVERLAY_TOGGLE_KEY: KeyCode = KeyCode::F10;
 const UI_DEBUG_OUTLINES_TOGGLE_KEY: KeyCode = KeyCode::F9;
 const FPS_OVERLAY_SCREEN_MARGIN: Val = Val::Px(8.0);
 
-/// Shows an on-screen FPS counter with a frame-time graph in the top right
-/// corner (F10 hides or shows it) and outlines around every UI node (F9, off
+/// Adds an on-screen FPS counter with a frame-time graph in the top right
+/// corner (hidden at start; F10 shows or hides it) and outlines around every UI node (F9, off
 /// at start). Asset hot reload comes from the `file_watcher` feature, not
 /// this plugin. With `WGPU_SETTINGS_PRIO=webgl2` set, the FPS overlay is
 /// left out, since its graph cannot run under WebGL2 limits.
@@ -28,7 +28,10 @@ impl Plugin for DevToolsPlugin {
             );
             return;
         }
-        app.add_plugins(FpsOverlayPlugin::default()).add_systems(
+        app.add_plugins(FpsOverlayPlugin {
+            config: hidden_fps_overlay_configuration(),
+        })
+        .add_systems(
             Update,
             (
                 move_fps_overlay_to_top_right,
@@ -63,8 +66,21 @@ fn move_fps_overlay_to_top_right(
     }
 }
 
+// Hidden at start so screenshots stay free of the changing FPS number; F10 shows it when
+// checking performance. Bevy's `enabled` hides only the text, so the graph is switched with it.
+fn hidden_fps_overlay_configuration() -> FpsOverlayConfig {
+    let mut configuration = FpsOverlayConfig {
+        enabled: false,
+        ..default()
+    };
+    configuration.frame_time_graph_config.enabled = false;
+    configuration
+}
+
 fn toggle_fps_overlay(mut fps_overlay_configuration: ResMut<FpsOverlayConfig>) {
-    fps_overlay_configuration.enabled = !fps_overlay_configuration.enabled;
+    let shown = !fps_overlay_configuration.enabled;
+    fps_overlay_configuration.enabled = shown;
+    fps_overlay_configuration.frame_time_graph_config.enabled = shown;
 }
 
 fn toggle_ui_debug_outlines(mut ui_debug_options: ResMut<GlobalUiDebugOptions>) {
