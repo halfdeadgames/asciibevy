@@ -7,8 +7,8 @@
 //! and colors, and a font atlas holds the glyphs, many to each array layer, so fonts fit GPUs with
 //! only 256 texture layers and 2048-pixel textures (WebGL2, phones). An atlas starts with only
 //! its font's fallback glyph and takes in each glyph the first time a grid draws it; new glyphs
-//! reach the GPU as small partial writes, and the whole texture is rebuilt only when the atlas
-//! grows.
+//! reach the GPU as small partial writes. When the atlas grows, the GPU copies the old texture
+//! into a bigger one, so growth uploads nothing.
 //!
 //! A spawned [`TerminalGrid`] is read-only. Edit it with a `Query<GridWriter>`, which records the
 //! changed cells in the grid's [`DirtyCells`] so only those cells are rewritten.
@@ -145,7 +145,7 @@ impl Plugin for TerminalPlugin {
             // and before the asset events the renderer extracts are sent.
             .add_systems(
                 PostUpdate,
-                font_atlas::rebuild_grown_atlases
+                font_atlas::resize_grown_atlases
                     .run_if(font_atlas::any_atlas_grew)
                     .before(AssetEventSystems),
             );

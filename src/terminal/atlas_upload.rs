@@ -5,23 +5,25 @@
 //! them to the render world, and a render system writes each one with `RenderQueue::write_texture`
 //! after Bevy has prepared the atlas image.
 //!
-//! A write must never be lost and never land on a texture it was not made for. Each upload records
-//! the size of the texture it targets. An atlas only ever grows, so a bigger texture is always a
-//! newer one, and [`decide_upload`] needs nothing else to choose between writing, waiting, and
-//! dropping a write whose glyph a later full rebuild already holds.
+//! Glyph spots never move and the texture only grows, and Bevy copies the old texture into a bigger
+//! one on the GPU. So a write is correct in any GPU texture at least as large as the layout it was
+//! recorded for, and [`decide_upload`] only has to wait for such a texture. Each upload records the
+//! size of the texture it targets for that comparison.
 
 use bevy::{
     prelude::*,
     render::{
         ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
-        render_asset::{RenderAssets, prepare_assets},
+        erased_render_asset::prepare_erased_assets,
+        render_asset::{ExtractedAssets, RenderAssets, prepare_assets},
         render_resource::{Extent3d, Origin3d, TexelCopyBufferLayout},
         renderer::RenderQueue,
         texture::GpuImage,
     },
+    sprite_render::MeshMaterial2d,
 };
 
-use super::{atlas::AtlasLayout, font_atlas::FontAtlases};
+use super::{atlas::AtlasLayout, font_atlas::FontAtlases, grid_material::GridMaterial};
 
 const BYTES_PER_PIXEL: u32 = 4;
 
@@ -79,26 +81,18 @@ pub(crate) struct GlyphUpload {
 /// What to do with a queued write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UploadDecision {
-    /// The texture is the one the write was made for: write it now.
+    /// The GPU texture is at least as large as the one the write was made for: write it now.
     Apply,
-    /// The texture it was made for is not on the GPU yet: try again next frame.
+    /// The texture it needs is not on the GPU yet: try again next frame.
     Keep,
-    /// The GPU texture is newer, and its rebuild already holds the glyph.
-    Drop,
 }
 
 /// Chooses what to do with a write that targets `target`, given the size of the atlas texture on
 /// the GPU (`None` when it is not prepared yet).
 pub(crate) fn decide_upload(target: TextureSize, prepared: Option<TextureSize>) -> UploadDecision {
-    let Some(prepared) = prepared else {
-        return UploadDecision::Keep;
-    };
-    if prepared == target {
-        UploadDecision::Apply
-    } else if prepared.volume() >= target.volume() {
-        UploadDecision::Drop
-    } else {
-        UploadDecision::Keep
+    match prepared {
+        Some(prepared) if prepared.volume() >= target.volume() => UploadDecision::Apply,
+        _ => UploadDecision::Keep,
     }
 }
 
@@ -153,9 +147,18 @@ impl Plugin for GlyphUploadPlugin {
             .add_systems(ExtractSchedule, extract_glyph_uploads)
             .add_systems(
                 Render,
-                apply_glyph_uploads
-                    .in_set(RenderSystems::PrepareAssets)
-                    .after(prepare_assets::<GpuImage>),
+                (
+                    skip_copies_without_a_previous_texture
+                        .in_set(RenderSystems::PrepareAssets)
+                        .before(prepare_assets::<GpuImage>),
+                    apply_glyph_uploads
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(prepare_assets::<GpuImage>),
+                    order_grid_materials_after_images
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(prepare_assets::<GpuImage>)
+                        .before(prepare_erased_assets::<MeshMaterial2d<GridMaterial>>),
+                ),
             );
         app.init_resource::<FontAtlases>()
             .world_mut()
@@ -166,7 +169,7 @@ impl Plugin for GlyphUploadPlugin {
 
 /// Moves the uploads recorded this frame out of the main world.
 ///
-/// Runs in the same extract step that sends a rebuilt atlas image, so the recorded target sizes
+/// Runs in the same extract step that sends a resized atlas image, so the recorded target sizes
 /// and the image Bevy prepares this frame come from the same moment.
 fn extract_glyph_uploads(
     mut main_world: ResMut<MainWorld>,
@@ -187,12 +190,38 @@ fn extract_glyph_uploads(
     Ok(())
 }
 
+/// Does nothing; its ordering makes Bevy prepare grid materials after images.
+///
+/// Bevy 0.20.1 leaves the two unordered. A material prepared first in the frame an atlas grows
+/// binds the old, smaller texture and keeps it, so glyphs written into the new texture never show.
+/// Recheck after Bevy upgrades.
+const fn order_grid_materials_after_images() {}
+
+/// Turns off the resize copy of an image that has no texture on the GPU yet.
+///
+/// An atlas can grow before its first texture was ever prepared. Bevy would then warn that it has
+/// nothing to copy from; nothing is lost, because a write only lands in a texture that exists.
+fn skip_copies_without_a_previous_texture(
+    mut extracted_images: ResMut<ExtractedAssets<GpuImage>>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+) {
+    for (image_id, image) in &mut extracted_images.extracted {
+        if image.copy_on_resize && gpu_images.get(*image_id).is_none() {
+            image.copy_on_resize = false;
+        }
+    }
+}
+
 fn gpu_texture_size(gpu_image: &GpuImage) -> TextureSize {
     TextureSize::of_extent(gpu_image.texture_descriptor.size)
 }
 
-/// Writes every queued glyph whose texture is on the GPU, and keeps the rest or drops stale ones
-/// as [`decide_upload`] says.
+/// Writes every queued glyph whose texture is on the GPU and keeps the rest, as
+/// [`decide_upload`] says.
+///
+/// Runs after `prepare_assets::<GpuImage>`, which submits a resize copy right away, while
+/// `RenderQueue::write_texture` is applied at the next submit. So a write never lands before the
+/// copy and is never overwritten by it.
 fn apply_glyph_uploads(
     mut queued: ResMut<QueuedGlyphUploads>,
     gpu_images: Res<RenderAssets<GpuImage>>,
@@ -208,7 +237,6 @@ fn apply_glyph_uploads(
                 write_glyph(&render_queue, gpu_image, upload);
                 false
             }
-            (UploadDecision::Drop, _) => false,
             // Apply without an image cannot happen, and waiting is the safe answer.
             (UploadDecision::Apply | UploadDecision::Keep, _) => {
                 if waited_too_long(waiting.frames_waited) {
@@ -286,14 +314,14 @@ mod tests {
     }
 
     #[test]
-    fn a_write_is_dropped_once_a_newer_texture_replaced_its_target() {
+    fn a_write_is_applied_into_a_larger_texture() {
         assert_eq!(
             decide_upload(size(32, 16, 1), Some(size(32, 32, 1))),
-            UploadDecision::Drop
+            UploadDecision::Apply
         );
         assert_eq!(
             decide_upload(size(32, 32, 1), Some(size(32, 32, 2))),
-            UploadDecision::Drop
+            UploadDecision::Apply
         );
     }
 

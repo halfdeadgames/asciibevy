@@ -200,15 +200,19 @@ impl AtlasLayout {
     }
 }
 
-/// Wraps the pixels of a growing atlas (`layout.byte_size()` bytes of RGBA8) in an array texture
-/// image, one texture layer per atlas layer.
+/// An array texture image for `layout`, one texture layer per atlas layer, with no pixel data.
+///
+/// The GPU zero-initializes the texture, so every spot starts transparent and glyphs arrive as
+/// small writes. `copy_on_resize` is off because the first image has no earlier texture to copy
+/// from; set it on an image that replaces a smaller one so the GPU copies the old texture over.
 ///
 /// The view is always `D2Array`: Bevy gives a one-layer image a plain 2D view, which would not
 /// match the shader's array binding.
-pub(crate) fn atlas_image(layout: &AtlasLayout, packed_pixels: Vec<u8>) -> Image {
+pub(crate) fn atlas_image(layout: &AtlasLayout) -> Image {
     let layer_size = layout.layer_size();
     Image {
-        data: Some(packed_pixels),
+        data: None,
+        copy_on_resize: false,
         texture_descriptor: TextureDescriptor {
             label: None,
             size: Extent3d {
@@ -220,7 +224,9 @@ pub(crate) fn atlas_image(layout: &AtlasLayout, packed_pixels: Vec<u8>) -> Image
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: TextureFormat::Rgba8UnormSrgb,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC,
             view_formats: &[],
         },
         sampler: ImageSampler::nearest(),
@@ -228,8 +234,6 @@ pub(crate) fn atlas_image(layout: &AtlasLayout, packed_pixels: Vec<u8>) -> Image
             dimension: Some(TextureViewDimension::D2Array),
             ..TextureViewDescriptor::default()
         }),
-        // The texture is rebuilt from the font's sheet copy, so the main world frees this buffer
-        // after the upload instead of holding a second copy of the atlas.
         asset_usage: RenderAssetUsages::RENDER_WORLD,
         ..Image::default()
     }
@@ -242,7 +246,15 @@ mod tests {
     #[test]
     fn one_layer_atlas_still_has_an_array_view() {
         let layout = AtlasLayout::with_dimensions(UVec2::new(2, 2), 3, 1, 1);
-        let image = atlas_image(&layout, vec![0; 3 * 2 * 2 * 4]);
+        let image = atlas_image(&layout);
+        assert!(image.data.is_none());
+        assert!(!image.copy_on_resize);
+        assert!(
+            image
+                .texture_descriptor
+                .usage
+                .contains(TextureUsages::COPY_SRC)
+        );
         let size = image.texture_descriptor.size;
         assert_eq!(size.depth_or_array_layers, 1);
         assert_eq!(UVec2::new(size.width, size.height), layout.layer_size());

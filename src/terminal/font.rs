@@ -1349,15 +1349,17 @@ mod tests {
         assert_eq!(layout.rows_per_layer(), 1);
         assert_eq!(layout.layer_count(), 1);
         assert_eq!(font_atlas.glyph_capacity(), 4);
-        let data = images
-            .get(font_atlas.image())
-            .and_then(|image| image.data.as_deref())
-            .unwrap();
-        assert_eq!(data.len() as u64, layout.byte_size());
+        let image = images.get(font_atlas.image()).unwrap();
+        assert!(image.data.is_none());
+        let mut font_atlases = FontAtlases::default();
+        font_atlases.set_recording_uploads(true);
+        font_atlases.insert(GridFont::named("test"), font_atlas);
+        let uploads = font_atlases.take_uploads();
+        assert_eq!(uploads.len(), 1);
         // The font has no '?', so slot 0 (filled with 1) is the fallback glyph at spot 0.
-        assert_eq!(data[0], 1);
-        // Spot 1, the next glyph to be added, is still empty.
-        assert_eq!(data[2 * BYTES_PER_PIXEL], 0);
+        assert_eq!(uploads[0].origin, UVec2::ZERO);
+        assert_eq!(uploads[0].pixels.len(), 2 * 2 * BYTES_PER_PIXEL);
+        assert!(uploads[0].pixels.iter().all(|&byte| byte == 1));
     }
 
     #[test]

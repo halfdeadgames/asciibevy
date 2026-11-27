@@ -60,7 +60,7 @@ pub(crate) struct AddedGlyph {
     pub(crate) glyph_index: u32,
     /// Where the glyph sits in the atlas.
     pub(crate) position: AtlasPosition,
-    /// Whether the atlas grew, so the GPU texture must be rebuilt instead of partly uploaded.
+    /// Whether the atlas grew, so the GPU texture must be resized.
     pub(crate) grew: bool,
 }
 
@@ -234,9 +234,9 @@ impl GrowingAtlas {
             .saturating_mul(u64::from(new_layout.rows_per_layer()))
             .saturating_mul(u64::from(new_layout.layer_count()));
         let new_length = usize::try_from(new_bytes).ok()?;
-        // The atlas keeps no pixels, so nothing here allocates. The texture is built later from
-        // the sheet, and a failure then could not be undone. Probing now keeps "no memory" an
-        // ordinary AtlasFull; the probe is freed at once.
+        // The texture lives on the GPU and the main world never allocates it, so this probe is
+        // only a rough guard. It keeps running out of memory an ordinary AtlasFull; the probe is
+        // freed at once.
         Vec::<u8>::new().try_reserve_exact(new_length).ok()?;
         self.layout = new_layout;
         Some(())
