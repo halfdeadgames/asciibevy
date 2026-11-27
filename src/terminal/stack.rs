@@ -523,10 +523,7 @@ mod tests {
             cells_for_pixel_size(UVec2::new(0, 8), UVec2::new(64, 64)),
             UVec2::new(0, 8)
         );
-        assert_eq!(
-            cells_for_pixel_size(UVec2::ZERO, UVec2::MAX),
-            UVec2::ZERO
-        );
+        assert_eq!(cells_for_pixel_size(UVec2::ZERO, UVec2::MAX), UVec2::ZERO);
     }
 
     #[test]

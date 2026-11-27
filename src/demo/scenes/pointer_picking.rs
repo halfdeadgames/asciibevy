@@ -46,8 +46,14 @@ const INITIAL_READOUT: [(u32, &str); 4] = [
 ];
 const FILLED_BLOCKS: [(CellRectangle, Color); 3] = [
     (CellRectangle::new(2, 2, 8, 6), Color::srgb(0.15, 0.3, 0.6)),
-    (CellRectangle::new(14, 4, 10, 8), Color::srgb(0.15, 0.5, 0.25)),
-    (CellRectangle::new(28, 2, 8, 12), Color::srgb(0.55, 0.2, 0.2)),
+    (
+        CellRectangle::new(14, 4, 10, 8),
+        Color::srgb(0.15, 0.5, 0.25),
+    ),
+    (
+        CellRectangle::new(28, 2, 8, 12),
+        Color::srgb(0.55, 0.2, 0.2),
+    ),
 ];
 const IGNORED_BLOCK: CellRectangle = CellRectangle::new(26, 3, 6, 5);
 const IGNORED_COLOR: Color = Color::srgba(0.9, 0.2, 0.8, 0.85);
@@ -165,7 +171,13 @@ fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
     }
     let width = STACK_COLUMNS * overlay_font.column_scale;
     for (row, readout) in INITIAL_READOUT {
-        text.write(0, row, &readout_line(readout, width), Color::WHITE, Color::BLACK);
+        text.write(
+            0,
+            row,
+            &readout_line(readout, width),
+            Color::WHITE,
+            Color::BLACK,
+        );
     }
     text
 }
@@ -205,7 +217,10 @@ fn ignored_text(pointer: &GridPointer, layer: Entity, position: Option<Vec2>) ->
     let Some(point) = position else {
         return "Ignored: none".to_owned();
     };
-    match (pointer.cell_at(layer, point), pointer.layer_point(layer, point)) {
+    match (
+        pointer.cell_at(layer, point),
+        pointer.layer_point(layer, point),
+    ) {
         (Some(cell), Some(pixels)) => format!(
             "Ignored: cell {},{} at {:.0},{:.0} px, pickable {}",
             cell.x,

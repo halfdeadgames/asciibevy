@@ -48,7 +48,10 @@ struct StackLayersMissing;
 
 impl fmt::Display for StackLayersMissing {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "the resize scene's stack does not have two layers")
+        write!(
+            formatter,
+            "the resize scene's stack does not have two layers"
+        )
     }
 }
 
@@ -78,13 +81,7 @@ fn spawn_resize_and_scroll(commands: Commands, fonts: Res<GlyphFonts>) -> Result
 fn spawn_scene(commands: Commands, fonts: &GlyphFonts) -> Result {
     let overlay_font = OverlayFont::resolve(fonts, &DRAWING_FONT)?;
     let text = TextLayer::new(&overlay_font, START_COLUMNS, START_ROWS);
-    spawn_grid_pair(
-        commands,
-        NAME,
-        DRAWING_FONT,
-        build_pattern()?,
-        text,
-    );
+    spawn_grid_pair(commands, NAME, DRAWING_FONT, build_pattern()?, text);
     Ok(())
 }
 
@@ -105,7 +102,12 @@ fn build_pattern() -> Result<GridCanvas, DemoError> {
             };
             let hue = ((x * 12 + y * 7) % 360) as f32;
             let background = Color::hsl(hue, 0.5, 0.25);
-            put_cell(&mut canvas, x, y, Cell::new(glyph, Color::WHITE, background))?;
+            put_cell(
+                &mut canvas,
+                x,
+                y,
+                Cell::new(glyph, Color::WHITE, background),
+            )?;
         }
     }
     Ok(canvas)

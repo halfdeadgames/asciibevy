@@ -222,14 +222,11 @@ impl ColorPalette {
     /// empty.
     pub fn nearest(&self, color: Color) -> Option<Color> {
         let target = Oklaba::from(color);
-        self.colors
-            .iter()
-            .copied()
-            .min_by(|first, second| {
-                let first_distance = Oklaba::from(*first).distance_squared(&target);
-                let second_distance = Oklaba::from(*second).distance_squared(&target);
-                first_distance.total_cmp(&second_distance)
-            })
+        self.colors.iter().copied().min_by(|first, second| {
+            let first_distance = Oklaba::from(*first).distance_squared(&target);
+            let second_distance = Oklaba::from(*second).distance_squared(&target);
+            first_distance.total_cmp(&second_distance)
+        })
     }
 }
 
@@ -420,19 +417,13 @@ mod tests {
         assert_same_oklab(gradient.sample(-1.0), blue());
         assert_same_oklab(gradient.sample(2.0), yellow());
         assert_same_oklab(gradient.sample(f32::NAN), blue());
-        assert_eq!(
-            gradient.sample(0.5),
-            blue().mix_perceptual(&yellow(), 0.5)
-        );
+        assert_eq!(gradient.sample(0.5), blue().mix_perceptual(&yellow(), 0.5));
     }
 
     #[test]
     fn stop_positions_outside_the_range_are_clamped_and_nan_stops_dropped() {
-        let gradient = OklabGradient::new([
-            (f32::NAN, Color::BLACK),
-            (-3.0, blue()),
-            (9.0, yellow()),
-        ]);
+        let gradient =
+            OklabGradient::new([(f32::NAN, Color::BLACK), (-3.0, blue()), (9.0, yellow())]);
         assert_same_oklab(gradient.sample(0.0), blue());
         assert_same_oklab(gradient.sample(1.0), yellow());
         let only_nan = OklabGradient::new([(f32::NAN, blue())]);
@@ -479,7 +470,11 @@ mod tests {
         let single = ColorPalette::from_gradient(&gradient, 1);
         assert_eq!(single.colors().len(), 1);
         assert_same_oklab(single.colors()[0], blue());
-        assert!(ColorPalette::from_gradient(&gradient, 0).colors().is_empty());
+        assert!(
+            ColorPalette::from_gradient(&gradient, 0)
+                .colors()
+                .is_empty()
+        );
     }
 
     #[test]

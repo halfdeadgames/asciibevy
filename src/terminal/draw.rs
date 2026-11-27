@@ -487,10 +487,9 @@ fn gradient_position(
             (i64::from(rectangle.width) - 1 - from_left, rectangle.width)
         }
         GradientDirection::TopToBottom => (from_top, rectangle.height),
-        GradientDirection::BottomToTop => (
-            i64::from(rectangle.height) - 1 - from_top,
-            rectangle.height,
-        ),
+        GradientDirection::BottomToTop => {
+            (i64::from(rectangle.height) - 1 - from_top, rectangle.height)
+        }
     };
     ((distance as f64 + 0.5) / f64::from(length)) as f32
 }

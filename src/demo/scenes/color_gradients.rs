@@ -6,9 +6,8 @@ use bevy::{color::Mix, prelude::*};
 use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
     terminal::{
-        Cell, CellColorPart, CellRectangle, ColorPalette, DrawTarget, GlyphFonts, GradientDirection,
-        GridCanvas, OklabGradient, PerceptualMix,
-        oklch_in_srgb_gamut,
+        Cell, CellColorPart, CellRectangle, ColorPalette, DrawTarget, GlyphFonts,
+        GradientDirection, GridCanvas, OklabGradient, PerceptualMix, oklch_in_srgb_gamut,
     },
 };
 

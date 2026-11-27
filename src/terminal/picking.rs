@@ -427,8 +427,7 @@ fn pick_grid_layers(
             let Projection::Orthographic(orthographic) = projection else {
                 continue;
             };
-            if !camera.is_active
-                || !location.is_in_viewport(camera, render_target, &primary_window)
+            if !camera.is_active || !location.is_in_viewport(camera, render_target, &primary_window)
             {
                 continue;
             }
@@ -560,7 +559,9 @@ mod tests {
     fn picked_layers(world: &mut World, point: Vec2) -> Vec<Entity> {
         world
             .run_system_once(
-                move |layers: Query<HitLayer>, stack_layers: StackLayers, fonts: Res<GlyphFonts>| {
+                move |layers: Query<HitLayer>,
+                      stack_layers: StackLayers,
+                      fonts: Res<GlyphFonts>| {
                     let camera_transform = GlobalTransform::default();
                     let view = PickingView {
                         entity: Entity::PLACEHOLDER,

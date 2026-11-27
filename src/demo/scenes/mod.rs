@@ -14,8 +14,8 @@ mod line_styles;
 mod lines_and_distances;
 mod mixed_borders;
 mod off_edge_and_ovals;
-mod resize_and_scroll;
 mod pointer_picking;
+mod resize_and_scroll;
 mod shapes;
 mod test_card;
 
