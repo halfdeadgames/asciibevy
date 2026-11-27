@@ -9,6 +9,10 @@
 //! `{"command":"expect","check":"grid_text","arguments":{"grid":"Test card","row":0,"column":0,"length":9},"equals":"Saiksistt"}`.
 //! `column` defaults to 0 and `length` to the rest of the row. Grids are found by their `Name`.
 //!
+//! `{"command":"expect","check":"stack_layers","arguments":{"stack":"Layer stack"},"equals":["Layer stack sky z=0.000000 visible","Layer stack box z=0.000977 hidden"]}`
+//! lists a grid stack's layers bottom first, each as `name z=<world z> visible|hidden`. The z and
+//! visibility come from the drawing child that the renderer really sorts and draws.
+//!
 //! `{"command":"click","at":{"target":"grid_cell","grid":"Demo menu","row":6,"column":3}}` clicks
 //! the screen center of that cell.
 
@@ -20,7 +24,7 @@ use bevy_input_driver::InputDriverAppExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::terminal::{GlyphFonts, GridFont, TerminalGrid};
+use crate::terminal::{GlyphFonts, GridFont, GridStack, TerminalGrid};
 
 /// Registers the grid text check and BRP method with the input driver.
 pub struct DriveChecksPlugin;
@@ -31,8 +35,85 @@ impl Plugin for DriveChecksPlugin {
             .add_driver_remote_method("game/grid_text", grid_text_method)
             .add_driver_target("grid_cell", grid_cell_target)
             .add_driver_check("loaded_fonts", loaded_fonts_check)
-            .add_driver_remote_method("game/loaded_fonts", loaded_fonts_method);
+            .add_driver_remote_method("game/loaded_fonts", loaded_fonts_method)
+            .add_driver_check("stack_layers", stack_layers_check)
+            .add_driver_remote_method("game/stack_layers", stack_layers_method);
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StackLayersArguments {
+    stack: String,
+}
+
+/// The layers of the named stack, bottom first, as `name z=<world z> visible|hidden` strings.
+fn stack_layers_check(
+    In(arguments): In<Value>,
+    stacks: Query<(&Name, &Children), With<GridStack>>,
+    layers: Query<(&Name, &Children), With<TerminalGrid>>,
+    drawings: Query<(&GlobalTransform, &InheritedVisibility), With<Mesh2d>>,
+) -> Result<Value, String> {
+    let arguments: StackLayersArguments = serde_json::from_value(arguments)
+        .map_err(|problem| format!("bad arguments ({problem}); expected {{\"stack\"}}"))?;
+    let mut matches = stacks
+        .iter()
+        .filter(|(name, _)| name.as_str() == arguments.stack);
+    let (Some((_, children)), None) = (matches.next(), matches.next()) else {
+        let mut names: Vec<&str> = stacks.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        return Err(format!(
+            "not exactly one stack named \"{}\"; stacks are: {}",
+            arguments.stack,
+            names.join(", ")
+        ));
+    };
+    describe_layers(children, &layers, &drawings).map(|lines| json!(lines))
+}
+
+/// Every stack as `{name, layers}`, with the layers as in the `stack_layers` check.
+fn stack_layers_method(
+    In(_parameters): In<Option<Value>>,
+    stacks: Query<(&Name, &Children), With<GridStack>>,
+    layers: Query<(&Name, &Children), With<TerminalGrid>>,
+    drawings: Query<(&GlobalTransform, &InheritedVisibility), With<Mesh2d>>,
+) -> BrpResult {
+    stacks
+        .iter()
+        .map(|(name, children)| {
+            let lines =
+                describe_layers(children, &layers, &drawings).map_err(|message| BrpError {
+                    code: error_codes::INTERNAL_ERROR,
+                    message,
+                    data: None,
+                })?;
+            Ok(json!({ "name": name.as_str(), "layers": lines }))
+        })
+        .collect::<Result<Vec<Value>, BrpError>>()
+        .map(Value::Array)
+}
+
+fn describe_layers(
+    stack_children: &Children,
+    layers: &Query<(&Name, &Children), With<TerminalGrid>>,
+    drawings: &Query<(&GlobalTransform, &InheritedVisibility), With<Mesh2d>>,
+) -> Result<Vec<String>, String> {
+    stack_children
+        .iter()
+        .filter_map(|child| layers.get(child).ok())
+        .map(|(name, layer_children)| {
+            let (transform, visibility) = layer_children
+                .iter()
+                .find_map(|child| drawings.get(child).ok())
+                .ok_or_else(|| format!("layer \"{name}\" has no drawing yet"))?;
+            let shown = if visibility.get() {
+                "visible"
+            } else {
+                "hidden"
+            };
+            Ok(format!("{name} z={:.6} {shown}", transform.translation().z))
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
