@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 
 use bevy::{
+    platform::collections::HashSet,
     prelude::*,
     render::{
         ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
@@ -150,6 +151,9 @@ impl Plugin for GlyphUploadPlugin {
             .add_systems(
                 Render,
                 (
+                    drop_writes_for_removed_images
+                        .in_set(RenderSystems::PrepareAssets)
+                        .before(prepare_assets::<GpuImage>),
                     skip_copies_without_a_previous_texture
                         .in_set(RenderSystems::PrepareAssets)
                         .before(prepare_assets::<GpuImage>),
@@ -198,6 +202,45 @@ fn extract_glyph_uploads(
 /// binds the old, smaller texture and keeps it, so glyphs written into the new texture never show.
 /// Recheck after Bevy upgrades.
 const fn order_grid_materials_after_images() {}
+
+/// Drops the queued writes of every image Bevy reports as removed this frame.
+///
+/// Bevy fills `ExtractedAssets::removed` during extraction and drains it inside
+/// `prepare_assets::<GpuImage>`, so this must run before that system. An image that is merely not
+/// prepared yet is not in the set, so its writes keep waiting.
+fn drop_writes_for_removed_images(
+    mut queued: ResMut<QueuedGlyphUploads>,
+    extracted_images: Res<ExtractedAssets<GpuImage>>,
+) {
+    let dropped_writes_by_image = drop_writes_for_images(&mut queued.0, &extracted_images.removed);
+    warn_about_writes_for_removed_images(&dropped_writes_by_image);
+}
+
+/// Removes the writes that target one of `removed_images` and counts them per image.
+fn drop_writes_for_images(
+    queued: &mut Vec<QueuedUpload>,
+    removed_images: &HashSet<AssetId<Image>>,
+) -> HashMap<AssetId<Image>, u32> {
+    let mut dropped_writes_by_image: HashMap<AssetId<Image>, u32> = HashMap::new();
+    queued.retain(|waiting| {
+        let image = waiting.upload.image;
+        if !removed_images.contains(&image) {
+            return true;
+        }
+        *dropped_writes_by_image.entry(image).or_default() += 1;
+        false
+    });
+    dropped_writes_by_image
+}
+
+/// One log line per removed image, not per write.
+fn warn_about_writes_for_removed_images(dropped_writes_by_image: &HashMap<AssetId<Image>, u32>) {
+    for (image, dropped_count) in dropped_writes_by_image {
+        warn!(
+            "{dropped_count} glyph writes for atlas image {image:?} were dropped because the image was removed"
+        );
+    }
+}
 
 /// Turns off the resize copy of an image that has no texture on the GPU yet.
 ///
@@ -338,6 +381,41 @@ mod tests {
         assert!(!waited_too_long(MAXIMUM_WAITING_FRAMES - 1));
         assert!(waited_too_long(MAXIMUM_WAITING_FRAMES));
         assert!(waited_too_long(u32::MAX));
+    }
+
+    fn image_id(number: u128) -> AssetId<Image> {
+        AssetId::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(number),
+        }
+    }
+
+    fn queued_write(image: AssetId<Image>) -> QueuedUpload {
+        QueuedUpload {
+            upload: GlyphUpload {
+                image,
+                target: size(32, 16, 1),
+                layer: 0,
+                origin: UVec2::ZERO,
+                size: UVec2::ONE,
+                pixels: vec![0; 4],
+            },
+            frames_waited: 0,
+        }
+    }
+
+    #[test]
+    fn writes_for_a_removed_image_are_dropped_and_others_are_kept() {
+        let removed = image_id(1);
+        let not_prepared_yet = image_id(2);
+        let mut queued = vec![
+            queued_write(removed),
+            queued_write(not_prepared_yet),
+            queued_write(removed),
+        ];
+        let dropped = drop_writes_for_images(&mut queued, &HashSet::from_iter([removed]));
+        assert_eq!(dropped, HashMap::from([(removed, 2)]));
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].upload.image, not_prepared_yet);
     }
 
     #[test]
