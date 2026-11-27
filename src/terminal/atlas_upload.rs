@@ -102,9 +102,24 @@ pub(crate) fn decide_upload(target: TextureSize, prepared: Option<TextureSize>) 
     }
 }
 
+/// Frames a write may wait for its texture before it is given up on, so an atlas image that never
+/// prepares cannot make the queue grow without bound.
+const MAXIMUM_WAITING_FRAMES: u32 = 600;
+
+/// Whether a write that has waited `frames_waited` frames for its texture must be dropped.
+const fn waited_too_long(frames_waited: u32) -> bool {
+    frames_waited >= MAXIMUM_WAITING_FRAMES
+}
+
+/// A write in the render world's queue and how long it has been waiting.
+struct QueuedUpload {
+    upload: GlyphUpload,
+    frames_waited: u32,
+}
+
 /// Writes waiting in the render world.
 #[derive(Resource, Default)]
-struct QueuedGlyphUploads(Vec<GlyphUpload>);
+struct QueuedGlyphUploads(Vec<QueuedUpload>);
 
 /// Why the extract step could not collect uploads.
 #[derive(Debug)]
@@ -122,11 +137,14 @@ impl std::fmt::Display for FontAtlasesMissing {
 impl std::error::Error for FontAtlasesMissing {}
 
 /// Adds the extract and write steps to the render app. Without a render app (headless runs) there
-/// is no GPU to write to, so nothing is added.
+/// is no GPU to write to, so nothing is added and no uploads are recorded.
 pub(crate) struct GlyphUploadPlugin;
 
 impl Plugin for GlyphUploadPlugin {
-    fn build(&self, app: &mut App) {
+    // The render app only exists once every plugin is built, whatever order they were added in.
+    fn build(&self, _app: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -139,6 +157,10 @@ impl Plugin for GlyphUploadPlugin {
                     .in_set(RenderSystems::PrepareAssets)
                     .after(prepare_assets::<GpuImage>),
             );
+        app.init_resource::<FontAtlases>()
+            .world_mut()
+            .resource_mut::<FontAtlases>()
+            .set_recording_uploads(true);
     }
 }
 
@@ -153,7 +175,15 @@ fn extract_glyph_uploads(
     let mut font_atlases = main_world
         .get_resource_mut::<FontAtlases>()
         .ok_or(FontAtlasesMissing)?;
-    queued.0.append(&mut font_atlases.take_uploads());
+    queued.0.extend(
+        font_atlases
+            .take_uploads()
+            .into_iter()
+            .map(|upload| QueuedUpload {
+                upload,
+                frames_waited: 0,
+            }),
+    );
     Ok(())
 }
 
@@ -167,8 +197,10 @@ fn apply_glyph_uploads(
     mut queued: ResMut<QueuedGlyphUploads>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     render_queue: Res<RenderQueue>,
+    mut gave_up_logged: Local<bool>,
 ) {
-    queued.0.retain(|upload| {
+    queued.0.retain_mut(|waiting| {
+        let upload = &waiting.upload;
         let gpu_image = gpu_images.get(upload.image);
         let decision = decide_upload(upload.target, gpu_image.map(gpu_texture_size));
         match (decision, gpu_image) {
@@ -177,8 +209,20 @@ fn apply_glyph_uploads(
                 false
             }
             (UploadDecision::Drop, _) => false,
-            // Apply without an image cannot happen, and keeping is the safe answer.
-            (UploadDecision::Apply | UploadDecision::Keep, _) => true,
+            // Apply without an image cannot happen, and waiting is the safe answer.
+            (UploadDecision::Apply | UploadDecision::Keep, _) => {
+                if waited_too_long(waiting.frames_waited) {
+                    if !std::mem::replace(&mut *gave_up_logged, true) {
+                        warn!(
+                            "a glyph write waited {MAXIMUM_WAITING_FRAMES} frames for its atlas \
+                             texture and was dropped; further drops are not logged"
+                        );
+                    }
+                    return false;
+                }
+                waiting.frames_waited += 1;
+                true
+            }
         }
     });
 }
@@ -251,6 +295,14 @@ mod tests {
             decide_upload(size(32, 32, 1), Some(size(32, 32, 2))),
             UploadDecision::Drop
         );
+    }
+
+    #[test]
+    fn a_write_gives_up_after_the_waiting_limit() {
+        assert!(!waited_too_long(0));
+        assert!(!waited_too_long(MAXIMUM_WAITING_FRAMES - 1));
+        assert!(waited_too_long(MAXIMUM_WAITING_FRAMES));
+        assert!(waited_too_long(u32::MAX));
     }
 
     #[test]

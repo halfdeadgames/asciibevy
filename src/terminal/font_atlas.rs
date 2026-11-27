@@ -45,7 +45,10 @@ pub(crate) struct FontAtlas {
     image: Handle<Image>,
     pending_uploads: Vec<GlyphUpload>,
     grew: bool,
+    // Without a render app nothing takes the writes, so recording them would only hold memory.
+    records_uploads: bool,
     full_warning_logged: bool,
+    broken_glyph_warning_logged: bool,
     rebuild_count: u32,
 }
 
@@ -101,7 +104,9 @@ impl FontAtlas {
             image,
             pending_uploads: Vec::new(),
             grew: false,
+            records_uploads: false,
             full_warning_logged: false,
+            broken_glyph_warning_logged: false,
             rebuild_count: 0,
         })
     }
@@ -131,8 +136,9 @@ impl FontAtlas {
 
     /// The atlas spot that draws `character`, adding its glyph on first use.
     ///
-    /// A character the font lacks draws the fallback glyph. When the atlas is full the fallback
-    /// spot is returned too, and one warning is logged per font.
+    /// A character the font lacks draws the fallback glyph. When the atlas is full, or the
+    /// glyph's data is broken, the fallback spot is returned too, and each cause is logged once
+    /// per font.
     pub(crate) fn spot_for_character(&mut self, font: &LoadedFont, character: char) -> u32 {
         self.spot_for_slot(font.slot_for(character))
     }
@@ -144,17 +150,32 @@ impl FontAtlas {
         match self.add_slot(slot) {
             Ok(spot) => spot,
             Err(error) => {
-                if self.should_warn_once() {
-                    warn!(
-                        "font {}: cannot add more glyphs to its atlas ({error}); it holds {} \
-                         glyphs in {} bytes, so new characters draw the fallback glyph",
-                        self.font_name,
-                        self.glyph_count(),
-                        self.atlas.byte_size()
-                    );
-                }
+                self.warn_once(&error);
+                // Remembered so later draws skip the failed add; the slot keeps drawing the
+                // fallback glyph, so no spot moves.
+                self.spot_by_slot.insert(slot, self.fallback_spot);
                 self.fallback_spot
             }
+        }
+    }
+
+    fn warn_once(&mut self, error: &AddGlyphError) {
+        if !self.should_warn_once(error) {
+            return;
+        }
+        match error {
+            AddGlyphError::AtlasFull => warn!(
+                "font {}: its atlas is full with {} glyphs in {} bytes, so new characters draw \
+                 the fallback glyph",
+                self.font_name,
+                self.glyph_count(),
+                self.atlas.byte_size()
+            ),
+            AddGlyphError::WrongPixelLength { .. } => warn!(
+                "font {}: a glyph could not be added because its pixel data is broken ({error}); \
+                 it draws the fallback glyph",
+                self.font_name
+            ),
         }
     }
 
@@ -166,7 +187,7 @@ impl FontAtlas {
             // The full rebuild holds every glyph added so far, so earlier writes are obsolete.
             self.grew = true;
             self.pending_uploads.clear();
-        } else if !self.grew {
+        } else if self.records_uploads && !self.grew {
             self.pending_uploads.push(GlyphUpload {
                 image: self.image.id(),
                 target: TextureSize::of_layout(self.atlas.layout()),
@@ -179,9 +200,13 @@ impl FontAtlas {
         Ok(added.glyph_index)
     }
 
-    /// `true` the first time it is called, `false` after.
-    fn should_warn_once(&mut self) -> bool {
-        !std::mem::replace(&mut self.full_warning_logged, true)
+    /// `true` the first time a failure of this cause is reported, `false` after.
+    fn should_warn_once(&mut self, error: &AddGlyphError) -> bool {
+        let logged = match error {
+            AddGlyphError::AtlasFull => &mut self.full_warning_logged,
+            AddGlyphError::WrongPixelLength { .. } => &mut self.broken_glyph_warning_logged,
+        };
+        !std::mem::replace(logged, true)
     }
 
     fn take_uploads(&mut self) -> Vec<GlyphUpload> {
@@ -210,11 +235,22 @@ impl FontAtlas {
 #[derive(Resource, Default, Debug)]
 pub(crate) struct FontAtlases {
     atlases: HashMap<GridFont, FontAtlas>,
+    records_uploads: bool,
 }
 
 impl FontAtlases {
-    pub(crate) fn insert(&mut self, font: GridFont, atlas: FontAtlas) {
+    pub(crate) fn insert(&mut self, font: GridFont, mut atlas: FontAtlas) {
+        atlas.records_uploads = self.records_uploads;
         self.atlases.insert(font, atlas);
+    }
+
+    /// Turns the recording of glyph writes on or off for every atlas, including ones added later.
+    /// It is on only when a render app will take them.
+    pub(crate) fn set_recording_uploads(&mut self, records_uploads: bool) {
+        self.records_uploads = records_uploads;
+        for atlas in self.atlases.values_mut() {
+            atlas.records_uploads = records_uploads;
+        }
     }
 
     /// The atlas of `font`, or `None` if the font failed to load.
@@ -347,13 +383,15 @@ mod tests {
     }
 
     fn font_and_atlas(maximum_glyphs: Option<u32>) -> (LoadedFont, FontAtlas) {
-        test_font_with_atlas(
+        let (font, mut atlas) = test_font_with_atlas(
             UVec2::new(2, 2),
             &SLOTS,
             '?',
             small_limits(),
             maximum_glyphs,
-        )
+        );
+        atlas.records_uploads = true;
+        (font, atlas)
     }
 
     #[test]
@@ -391,14 +429,64 @@ mod tests {
         assert!(atlas.full_warning_logged);
         assert_eq!(atlas.spot_for_character(&font, 'c'), 0);
         assert_eq!(atlas.glyph_count(), 2);
-        assert!(!atlas.should_warn_once());
+        assert!(!atlas.should_warn_once(&AddGlyphError::AtlasFull));
     }
 
     #[test]
-    fn the_first_warning_request_wins() {
+    fn the_first_warning_request_per_cause_wins() {
         let (_, mut atlas) = font_and_atlas(None);
-        assert!(atlas.should_warn_once());
-        assert!(!atlas.should_warn_once());
+        let broken = AddGlyphError::WrongPixelLength {
+            expected: 16,
+            actual: 0,
+        };
+        assert!(atlas.should_warn_once(&broken));
+        assert!(!atlas.should_warn_once(&broken));
+        assert!(atlas.should_warn_once(&AddGlyphError::AtlasFull));
+        assert!(!atlas.should_warn_once(&AddGlyphError::AtlasFull));
+    }
+
+    #[test]
+    fn broken_glyph_data_does_not_hide_the_full_atlas_warning() {
+        let (font, mut atlas) = font_and_atlas(Some(2));
+        let slot_without_pixels = 99;
+        assert_eq!(atlas.spot_for_slot(slot_without_pixels), 0);
+        assert!(atlas.broken_glyph_warning_logged);
+        assert!(!atlas.full_warning_logged);
+        atlas.spot_for_character(&font, 'a');
+        atlas.spot_for_character(&font, 'b');
+        assert!(atlas.full_warning_logged);
+    }
+
+    #[test]
+    fn a_failed_add_is_remembered_as_the_fallback_spot() {
+        let (font, mut atlas) = font_and_atlas(Some(2));
+        atlas.spot_for_character(&font, 'a');
+        assert_eq!(atlas.spot_for_character(&font, 'b'), 0);
+        assert_eq!(atlas.spot_by_slot.get(&1), Some(&0));
+        assert_eq!(atlas.spot_for_character(&font, 'b'), 0);
+        assert_eq!(atlas.spot_for_character(&font, 'a'), 1);
+    }
+
+    #[test]
+    fn writes_are_recorded_only_when_a_render_app_takes_them() {
+        let (font, mut atlas) = font_and_atlas(None);
+        atlas.records_uploads = false;
+        atlas.spot_for_character(&font, 'a');
+        assert!(atlas.pending_uploads.is_empty());
+        assert_eq!(atlas.glyph_count(), 2);
+    }
+
+    #[test]
+    fn the_recording_switch_reaches_atlases_added_later() {
+        let (_, atlas) = font_and_atlas(None);
+        let mut font_atlases = FontAtlases::default();
+        font_atlases.set_recording_uploads(true);
+        font_atlases.insert(GridFont::SAIKSISTT_8X8, atlas);
+        let stored = font_atlases.get_mut(&GridFont::SAIKSISTT_8X8).unwrap();
+        assert!(stored.records_uploads);
+        font_atlases.set_recording_uploads(false);
+        let stored = font_atlases.get_mut(&GridFont::SAIKSISTT_8X8).unwrap();
+        assert!(!stored.records_uploads);
     }
 
     #[test]

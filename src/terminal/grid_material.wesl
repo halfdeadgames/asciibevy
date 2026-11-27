@@ -30,7 +30,12 @@ fn glyph_texel(glyph_index: u32, local_pixel: vec2<u32>) -> vec4<f32> {
     let column = within_layer % settings.columns;
     let row = within_layer / settings.columns;
     let pixel_origin = vec2<u32>(column, row) * settings.cell_size;
-    return textureLoad(atlas, pixel_origin + local_pixel, layer, 0);
+    let pixel = pixel_origin + local_pixel;
+    // The settings may describe a bigger atlas than the texture that is bound for a frame.
+    if (layer >= textureNumLayers(atlas) || any(pixel >= textureDimensions(atlas, 0))) {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(atlas, pixel, layer, 0);
 }
 
 @fragment
