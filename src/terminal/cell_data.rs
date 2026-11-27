@@ -2,8 +2,8 @@
 //!
 //! Each cell is one `Rgba32Uint` texel, rows top-down in the grid's own order:
 //! red is the glyph's atlas spot, green the foreground color, blue the background color, alpha
-//! spare. A color is packed like Bevy's `TilemapChunk` does it: sRGB bytes, red in the lowest
-//! byte.
+//! spare. A color is packed as sRGB bytes, red in the lowest byte. sRGB keeps more precision in
+//! dark shades than 8-bit linear would; the shader decodes the bytes to linear light.
 //!
 //! Packing a cell may add its glyph to the font's atlas, so it needs the atlas mutably.
 

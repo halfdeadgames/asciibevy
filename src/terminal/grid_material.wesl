@@ -13,12 +13,21 @@ struct GridSettings {
 
 const MINIMUM_VISIBLE_ALPHA: f32 = 0.001;
 
+// The standard sRGB transfer curve. The render target expects linear light, so cell colors,
+// which arrive as sRGB bytes, are decoded here; otherwise every mid-tone shows too light.
+fn srgb_to_linear(encoded: vec3<f32>) -> vec3<f32> {
+    let low_segment = encoded / 12.92;
+    let high_segment = pow((encoded + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high_segment, low_segment, encoded <= vec3<f32>(0.04045));
+}
+
 fn unpack_color(packed: u32) -> vec4<f32> {
     let red = f32(packed & 0xFFu);
     let green = f32((packed >> 8u) & 0xFFu);
     let blue = f32((packed >> 16u) & 0xFFu);
     let alpha = f32((packed >> 24u) & 0xFFu);
-    return vec4<f32>(red, green, blue, alpha) / 255.0;
+    let encoded = vec4<f32>(red, green, blue, alpha) / 255.0;
+    return vec4<f32>(srgb_to_linear(encoded.rgb), encoded.a);
 }
 
 fn glyph_texel(glyph_index: u32, local_pixel: vec2<u32>) -> vec4<f32> {
