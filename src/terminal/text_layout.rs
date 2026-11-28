@@ -207,7 +207,9 @@ pub struct WrappedLine {
 /// - In [`BreakMode::Hyphenate`] words wrap as in word mode, but a word that does not fit the
 ///   room left is split at the last hyphenation point where the piece plus a hyphen fits, and
 ///   the line is [`hyphenated`](WrappedLine::hyphenated). A word needs at least 2 letters before
-///   and 3 after a point. A split right after a `'-'` already in the text adds no hyphen.
+///   and 3 after a point. A split right after a `'-'` already in the text adds no hyphen, and only
+///   when letters alone lie on both sides of it: never between two hyphens or inside a number
+///   range such as `1999-2000`.
 ///   Punctuation at the ends of a word stays with it, and a word with any other non-letter
 ///   inside its letters is never split. If no point fits, or the line is narrower than 3
 ///   cells, the word is handled as in word mode.
@@ -472,13 +474,33 @@ impl WrapLayout {
             let run_end = self.run_end(run_start, word_end);
             let in_run = self.last_fitting_break(hyphenator, run_start, run_end, line_start, width);
             best = in_run.or(best);
-            let hyphen_inside_word = run_end > run_start && run_end + 1 < word_end;
-            if hyphen_inside_word && fits(line_start, run_end + 1, 0, width) {
+            if self.splits_hyphenated_word(run_start, run_end, word_end)
+                && fits(line_start, run_end + 1, 0, width)
+            {
                 best = Some(run_end + 1);
             }
             run_start = run_end + 1;
         }
         best
+    }
+
+    /// Whether the existing hyphen at `hyphen_index` may end a line: letters only on both sides,
+    /// so never between two hyphens and never inside a number range.
+    fn splits_hyphenated_word(
+        &self,
+        run_start: usize,
+        hyphen_index: usize,
+        word_end: usize,
+    ) -> bool {
+        let next_start = hyphen_index + 1;
+        if hyphen_index >= word_end || next_start >= word_end {
+            return false;
+        }
+        let next_end = self.run_end(next_start, word_end);
+        let all_letters = |start: usize, end: usize| {
+            start < end && (start..end).all(|index| self.is_letter_at(index))
+        };
+        all_letters(run_start, hyphen_index) && all_letters(next_start, next_end)
     }
 
     /// The first character of the word that holds `index`, ignoring where the line starts.
@@ -1244,6 +1266,27 @@ mod tests {
         let rules = hyphenating(5);
         assert_eq!(displayed("ab-xyzwvu", &rules), ["ab-", "xyzwvu"]);
         assert_eq!(hyphenated_flags("ab-xyzwvu", &rules), [false, false]);
+    }
+
+    #[test]
+    fn a_split_never_falls_between_two_hyphens() {
+        // Four cells, one short: the only hyphen break would fall between the two hyphens.
+        let lines = displayed("x--y", &hyphenating(2));
+        assert_ne!(lines.first().map(String::as_str), Some("x-"));
+        assert!(lines.iter().all(|line| !line.starts_with('-')));
+    }
+
+    #[test]
+    fn a_number_range_is_not_split_at_its_hyphen() {
+        // Seven cells wide, so a split at the hyphen would give "1999-" and "2000".
+        assert_eq!(displayed("1999-2000", &hyphenating(6)), ["1999-20", "00"]);
+    }
+
+    #[test]
+    fn a_hyphen_between_letters_still_splits_without_an_added_hyphen() {
+        let rules = hyphenating(6);
+        assert_eq!(displayed("well-known", &rules), ["well-", "known"]);
+        assert_eq!(hyphenated_flags("well-known", &rules), [false, false]);
     }
 
     #[test]

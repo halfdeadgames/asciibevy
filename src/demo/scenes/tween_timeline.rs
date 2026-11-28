@@ -244,8 +244,9 @@ fn start_animation(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
 }
 
 /// Observers cannot return a `Result`, so the fallible build runs in a command whose error goes to
-/// Bevy's error handler.
-fn rebuild_animation(_added: On<Add<TweenClock>>, mut commands: Commands) {
+/// Bevy's error handler. It watches the scene's own `TweenPlayback`, which no other clock has, and
+/// not `TweenClock`, which any code may add.
+fn rebuild_animation(_added: On<Add<TweenPlayback>>, mut commands: Commands) {
     commands.queue(|world: &mut World| -> Result {
         world.insert_resource(TweenAnimation::build()?);
         Ok(())

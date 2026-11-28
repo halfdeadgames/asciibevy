@@ -231,6 +231,9 @@ fn find_block<'source>(
     let close_index = body
         .find('}')
         .ok_or(HyphenationError::UnclosedBlock { command })?;
+    if body[..close_index].contains('{') {
+        return Err(HyphenationError::UnclosedBlock { command });
+    }
     Ok(Some(&body[..close_index]))
 }
 
@@ -298,7 +301,13 @@ impl PatternTrie {
         let length = pattern.chars().count();
         let mut symbols = Vec::new();
         let mut digits = vec![0_u8; length + 1];
+        let mut after_digit = false;
         for (position, character) in pattern.chars().enumerate() {
+            let is_digit = character.is_ascii_digit();
+            if is_digit && after_digit {
+                return Err(invalid());
+            }
+            after_digit = is_digit;
             if let Some(digit) = character.to_digit(10) {
                 let slot = digits.get_mut(symbols.len()).ok_or_else(invalid)?;
                 *slot = u8::try_from(digit).map_err(|_| invalid())?;
@@ -541,7 +550,7 @@ mod tests {
 
     #[test]
     fn invalid_patterns_are_rejected() {
-        for pattern in ["1C", "a-1b", "a.b1c", "123"] {
+        for pattern in ["1C", "a-1b", "a.b1c", "123", "a99b", "a1b77c"] {
             let source = format!("\\patterns{{ {pattern} }}");
             assert_eq!(
                 Hyphenator::from_tex_patterns(&source).err(),
@@ -551,6 +560,22 @@ mod tests {
                 "{pattern}"
             );
         }
+    }
+
+    #[test]
+    fn a_nested_opening_brace_is_rejected() {
+        assert_eq!(
+            Hyphenator::from_tex_patterns("\\patterns{ 1c {1d} }").err(),
+            Some(HyphenationError::UnclosedBlock {
+                command: PATTERNS_COMMAND
+            })
+        );
+        assert_eq!(
+            Hyphenator::from_tex_patterns("\\patterns{ 1c } \\hyphenation{ ab-cd {ef} }").err(),
+            Some(HyphenationError::UnclosedBlock {
+                command: HYPHENATION_COMMAND
+            })
+        );
     }
 
     #[test]

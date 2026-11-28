@@ -499,10 +499,15 @@ impl TweenClock {
 
     /// Advances the clock by `delta_seconds`, capped at the maximum delta. A delta that is zero,
     /// negative, or NaN is ignored.
+    ///
+    /// Fields set without the constructors, such as by a savestate load, are repaired on use: a
+    /// loop length that is not finite and above zero counts as no loop, a time that is not finite
+    /// (or is negative on an unbounded clock) counts as 0, and a maximum delta that is not finite and above zero counts as the default
+    /// of 0.1 seconds.
     pub fn advance(&mut self, delta_seconds: f32) {
         if delta_seconds > 0.0 {
-            let capped = delta_seconds.min(self.maximum_delta_seconds);
-            self.elapsed_seconds = self.normalized(self.elapsed_seconds + capped);
+            let capped = delta_seconds.min(self.valid_maximum_delta_seconds());
+            self.elapsed_seconds = self.normalized(self.elapsed_seconds() + capped);
         }
     }
 
@@ -512,7 +517,7 @@ impl TweenClock {
     /// # Errors
     /// Returns [`TweenError`] when the time is not finite, or is negative on an unbounded clock.
     pub fn seek(&mut self, seconds: f32) -> Result<(), TweenError> {
-        if self.loop_seconds.is_some() {
+        if self.valid_loop_seconds().is_some() {
             require_finite("seconds", seconds)?;
         } else {
             require_not_negative("seconds", seconds)?;
@@ -521,9 +526,13 @@ impl TweenClock {
         Ok(())
     }
 
-    /// The current time in seconds: below the loop length on a looping clock.
-    pub const fn elapsed_seconds(&self) -> f32 {
-        self.elapsed_seconds
+    /// The current time in seconds: always finite, and below the loop length on a looping clock.
+    pub fn elapsed_seconds(&self) -> f32 {
+        if self.elapsed_seconds.is_finite() {
+            self.normalized(self.elapsed_seconds)
+        } else {
+            0.0
+        }
     }
 
     /// The loop length, or `None` for an unbounded clock.
@@ -531,12 +540,25 @@ impl TweenClock {
         not(test),
         expect(dead_code, reason = "public API that no game code uses yet")
     )]
-    pub const fn loop_seconds(&self) -> Option<f32> {
+    pub fn loop_seconds(&self) -> Option<f32> {
+        self.valid_loop_seconds()
+    }
+
+    fn valid_loop_seconds(&self) -> Option<f32> {
         self.loop_seconds
+            .filter(|loop_seconds| loop_seconds.is_finite() && *loop_seconds > 0.0)
+    }
+
+    fn valid_maximum_delta_seconds(&self) -> f32 {
+        if self.maximum_delta_seconds.is_finite() && self.maximum_delta_seconds > 0.0 {
+            self.maximum_delta_seconds
+        } else {
+            Self::default().maximum_delta_seconds
+        }
     }
 
     fn normalized(&self, seconds: f32) -> f32 {
-        match self.loop_seconds {
+        match self.valid_loop_seconds() {
             Some(loop_seconds) => {
                 let wrapped = seconds.rem_euclid(loop_seconds);
                 // Rounding can land exactly on the loop end for a tiny negative time.
@@ -546,7 +568,7 @@ impl TweenClock {
                     wrapped
                 }
             }
-            None => seconds,
+            None => seconds.max(0.0),
         }
     }
 }
@@ -642,7 +664,12 @@ impl<Context> Binding<Context> {
             Self::Child {
                 timeline,
                 start_seconds,
-            } => timeline.apply(context, seconds - *start_seconds)?,
+            } => {
+                // The difference of two finite times can overflow; clamping keeps apply from
+                // failing after earlier bindings were already written.
+                let local_seconds = (seconds - *start_seconds).clamp(f32::MIN, f32::MAX);
+                timeline.apply(context, local_seconds)?;
+            }
         }
         Ok(())
     }
@@ -1125,6 +1152,44 @@ mod tests {
         clock.seek(4.25).expect("finite time");
         assert_close(clock.elapsed_seconds(), 0.25);
         assert_eq!(clock.loop_seconds(), Some(2.0));
+    }
+
+    #[test]
+    fn a_clock_with_loaded_bad_fields_stays_finite() {
+        let bad_values = [0.0, -1.0, f32::NAN, f32::INFINITY];
+        for bad in bad_values {
+            let mut clock = TweenClock {
+                elapsed_seconds: bad,
+                loop_seconds: Some(bad),
+                maximum_delta_seconds: bad,
+            };
+            assert!(clock.elapsed_seconds().is_finite());
+            assert_eq!(clock.loop_seconds(), None);
+            clock.advance(1.0);
+            assert!(clock.elapsed_seconds().is_finite());
+            assert_close(clock.elapsed_seconds(), 0.1);
+        }
+    }
+
+    #[test]
+    fn a_child_applies_with_extreme_finite_times() {
+        let mut child = Timeline::new();
+        child.bind_number(linear(0.0, 1.0, 0.0, 1.0), |probe: &mut Probe, value| {
+            probe.child = value;
+        });
+        let mut timeline = Timeline::new();
+        timeline.bind_number(linear(0.0, 1.0, 0.0, 1.0), |probe: &mut Probe, value| {
+            probe.number = value;
+        });
+        timeline.add_child(child, -3.0e38).expect("finite start");
+        timeline.bind_number(linear(0.0, 1.0, 5.0, 6.0), |probe: &mut Probe, value| {
+            probe.grandchild = value;
+        });
+        let mut probe = Probe::default();
+        assert_eq!(timeline.apply(&mut probe, 3.0e38), Ok(()));
+        assert_close(probe.number, 1.0);
+        assert_close(probe.child, 1.0);
+        assert_close(probe.grandchild, 6.0);
     }
 
     #[test]
