@@ -109,10 +109,12 @@ pub enum DemoScene {
     ColorGradients,
     /// Layer and cell under the pointer, from `GridPointer` and from picking events.
     PointerPicking,
+    /// Picking through a second camera that covers the right half of the window.
+    ViewportPicking,
 }
 
 impl DemoScene {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -131,6 +133,7 @@ impl DemoScene {
         Self::ResizeAndScroll,
         Self::ColorGradients,
         Self::PointerPicking,
+        Self::ViewportPicking,
     ];
 }
 
@@ -340,7 +343,10 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
         MenuNode {
             id: DemoMenu::Input,
             title: "Input",
-            entries: &[scene("Pointer picking", DemoScene::PointerPicking)],
+            entries: &[
+                scene("Pointer picking", DemoScene::PointerPicking),
+                scene("Viewport picking", DemoScene::ViewportPicking),
+            ],
         },
     ],
 };

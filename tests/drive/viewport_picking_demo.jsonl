@@ -1,0 +1,26 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Input"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":32},"equals":"Demos > Input > Viewport picking"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":16,"length":9},"equals":"Hit: none"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":17,"length":12},"equals":"GridPointer:"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Viewport picking","row":4,"column":5,"camera":"Main camera"}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":16,"length":30},"equals":"Hit: bottom 5,4 by Main camera"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":17,"length":31},"equals":"GridPointer: none (two cameras)"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Viewport picking","row":5,"column":14,"camera":"Viewport picking camera"}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":16,"length":43},"equals":"Hit: bottom 14,5 by Viewport picking camera"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":17,"length":31},"equals":"GridPointer: none (two cameras)"}
+{"command":"screenshot","path":"screenshots/viewport_picking.png"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Input"}
+{"command":"quit"}

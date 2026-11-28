@@ -395,21 +395,27 @@ struct GridCellArguments {
     grid: String,
     row: u32,
     column: u32,
+    /// The `Name` of the 2D camera to project through; without it there must be exactly one.
+    camera: Option<String>,
 }
 
 /// Driver target `grid_cell`: the window position of the center of one cell of the named grid.
 ///
 /// Scale and rotation of the grid's transform are honored. Fails when the grid, the cell, the
-/// font, or the single 2D camera is missing.
+/// font, or the 2D camera is missing. Without the optional `camera` argument there must be
+/// exactly one 2D camera; with it, the 2D camera of that `Name` is used.
 fn grid_cell_target(
     In(arguments): In<Value>,
     names: Query<(Entity, &Name), With<TerminalGrid>>,
     grids: Query<(&TerminalGrid, &GridFont, &GlobalTransform)>,
     fonts: Res<GlyphFonts>,
-    cameras: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+    cameras: Query<(&Camera, &GlobalTransform, Option<&Name>), With<Camera2d>>,
 ) -> Result<Vec2, String> {
     let arguments: GridCellArguments = serde_json::from_value(arguments).map_err(|problem| {
-        format!("bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"}}")
+        format!(
+            "bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"}} and \
+             optionally \"camera\""
+        )
     })?;
     let entity = find_grid_by_name(&names, &arguments.grid)?;
     let (grid, font, grid_transform) = grids
@@ -430,12 +436,43 @@ fn grid_cell_target(
         .ok_or_else(|| format!("font \"{}\" is not loaded yet", font.name()))?;
     let local = cell_center_offset(loaded.cell_size(), arguments.row, arguments.column);
     let world = grid_transform.transform_point(local);
-    let (camera, camera_transform) = cameras
-        .single()
-        .map_err(|problem| format!("need exactly one Camera2d: {problem}"))?;
+    let (camera, camera_transform) = find_camera(&cameras, arguments.camera.as_deref())?;
     camera
         .world_to_viewport(camera_transform, world)
         .map_err(|problem| format!("cell center is not on screen: {problem}"))
+}
+
+/// The 2D camera named `wanted`, or the only 2D camera when no name is given.
+fn find_camera<'a>(
+    cameras: &'a Query<(&Camera, &GlobalTransform, Option<&Name>), With<Camera2d>>,
+    wanted: Option<&str>,
+) -> Result<(&'a Camera, &'a GlobalTransform), String> {
+    let Some(wanted) = wanted else {
+        return cameras
+            .single()
+            .map(|(camera, transform, _)| (camera, transform))
+            .map_err(|problem| {
+                format!("need exactly one Camera2d, or a \"camera\" argument naming one: {problem}")
+            });
+    };
+    let mut matches = cameras
+        .iter()
+        .filter(|(_, _, name)| name.is_some_and(|name| name.as_str() == wanted));
+    match (matches.next(), matches.next()) {
+        (Some((camera, transform, _)), None) => Ok((camera, transform)),
+        (found, _) => {
+            let mut names: Vec<&str> = cameras
+                .iter()
+                .filter_map(|(_, _, name)| name.map(Name::as_str))
+                .collect();
+            names.sort_unstable();
+            let count = if found.is_some() { "several" } else { "no" };
+            Err(format!(
+                "{count} Camera2d named \"{wanted}\"; named cameras are: {}",
+                names.join(", ")
+            ))
+        }
+    }
 }
 
 /// Offset from the grid's top-left corner to the center of a cell; rows run down, so y is negative.

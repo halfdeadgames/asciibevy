@@ -18,6 +18,7 @@ mod pointer_picking;
 mod resize_and_scroll;
 mod shapes;
 mod test_card;
+mod viewport_picking;
 
 use bevy::prelude::*;
 
@@ -71,5 +72,6 @@ impl Plugin for ScenesPlugin {
         resize_and_scroll::register(app);
         color_gradients::register(app);
         pointer_picking::register(app);
+        viewport_picking::register(app);
     }
 }
