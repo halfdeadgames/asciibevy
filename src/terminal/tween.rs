@@ -41,7 +41,19 @@ pub enum TweenError {
     EmptySequence,
     /// A staggered binding was asked to cover no items.
     NoItems,
+    /// A staggered binding was asked to cover more items than [`MAXIMUM_STAGGERED_ITEMS`].
+    TooManyItems {
+        /// The item count that was asked for.
+        count: usize,
+        /// The most items a staggered binding covers.
+        maximum: usize,
+    },
 }
+
+/// The most items one staggered binding covers; a binding of exactly this many is allowed. Each
+/// item costs memory and time on every apply. The limit also stays well below 2^24, where item
+/// indexes would stop being exact as `f32` delays.
+pub const MAXIMUM_STAGGERED_ITEMS: usize = 1 << 20;
 
 impl fmt::Display for TweenError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -51,6 +63,10 @@ impl fmt::Display for TweenError {
             Self::NotPositive { name } => write!(formatter, "{name} must be above zero"),
             Self::EmptySequence => write!(formatter, "a tween sequence needs at least one piece"),
             Self::NoItems => write!(formatter, "a staggered binding needs at least one item"),
+            Self::TooManyItems { count, maximum } => write!(
+                formatter,
+                "a staggered binding covers at most {maximum} items, but {count} were asked for"
+            ),
         }
     }
 }
@@ -762,7 +778,8 @@ impl<Context> Timeline<Context> {
     /// item.
     ///
     /// # Errors
-    /// Returns [`TweenError::NoItems`] when `count` is 0.
+    /// Returns [`TweenError::NoItems`] when `count` is 0, and [`TweenError::TooManyItems`] when
+    /// `count` is above [`MAXIMUM_STAGGERED_ITEMS`].
     pub fn bind_staggered(
         &mut self,
         track: StaggeredTrack,
@@ -771,6 +788,12 @@ impl<Context> Timeline<Context> {
     ) -> Result<(), TweenError> {
         if count == 0 {
             return Err(TweenError::NoItems);
+        }
+        if count > MAXIMUM_STAGGERED_ITEMS {
+            return Err(TweenError::TooManyItems {
+                count,
+                maximum: MAXIMUM_STAGGERED_ITEMS,
+            });
         }
         self.bindings.push(Binding::Staggered {
             track,
@@ -1125,6 +1148,31 @@ mod tests {
             Err(TweenError::NoItems)
         );
         assert!(timeline.add_child(Timeline::new(), f32::INFINITY).is_err());
+    }
+
+    #[test]
+    fn a_staggered_binding_accepts_exactly_the_maximum_item_count() {
+        let mut timeline: Timeline<Probe> = Timeline::default();
+        let track = StaggeredTrack::new(linear(0.0, 1.0, 0.0, 1.0), 0.1).expect("valid step");
+        assert_eq!(
+            timeline.bind_staggered(track, MAXIMUM_STAGGERED_ITEMS, |_: &mut Probe, _, _| {}),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_staggered_binding_refuses_more_than_the_maximum_item_count() {
+        for count in [MAXIMUM_STAGGERED_ITEMS + 1, usize::MAX] {
+            let mut timeline: Timeline<Probe> = Timeline::default();
+            let track = StaggeredTrack::new(linear(0.0, 1.0, 0.0, 1.0), 0.1).expect("valid step");
+            assert_eq!(
+                timeline.bind_staggered(track, count, |_: &mut Probe, _, _| {}),
+                Err(TweenError::TooManyItems {
+                    count,
+                    maximum: MAXIMUM_STAGGERED_ITEMS
+                })
+            );
+        }
     }
 
     #[test]
