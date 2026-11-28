@@ -13,6 +13,12 @@
 {"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":18,"column":0,"length":10},"equals":"Origin -1,"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":19,"column":0,"length":21},"equals":"Pointer map cell none"}
 {"command":"screenshot","path":"screenshots/map-window/01-start.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Map window","row":5,"column":5}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":19,"column":0,"length":20},"equals":"Pointer map cell 4,4"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Scene header","row":0,"column":1}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":19,"column":0,"length":21},"equals":"Pointer map cell none"}
 {"command":"time_fixed_step","milliseconds":20}
 {"command":"key_tap","key":"ArrowRight","hold_frames":52}
 {"command":"key_tap","key":"ArrowDown","hold_frames":52}
@@ -22,6 +28,12 @@
 {"command":"expect","check":"grid_text","arguments":{"grid":"Map window","row":3,"column":0,"length":12},"equals":"...2...|...3"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Map window","row":7,"column":0,"length":12},"equals":"-------+----"}
 {"command":"screenshot","path":"screenshots/map-window/02-moved.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Map window","row":5,"column":5}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":19,"column":0,"length":22},"equals":"Pointer map cell 14,14"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Scene header","row":0,"column":1}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":19,"column":0,"length":21},"equals":"Pointer map cell none"}
 {"command":"key_tap","key":"ArrowLeft","hold_frames":104}
 {"command":"key_tap","key":"ArrowUp","hold_frames":104}
 {"command":"wait_frames","frames":3}

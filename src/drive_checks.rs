@@ -33,8 +33,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::terminal::{
-    FontAtlas, FontAtlases, GlyphFonts, GridFont, GridStack, RenderedAtlasStates, TerminalGrid,
-    TextureSize,
+    FontAtlas, FontAtlases, GlyphFonts, GridFont, GridStack, LayerOffset, RenderedAtlasStates,
+    TerminalGrid, TextureSize,
 };
 
 /// Registers the grid text check and BRP method with the input driver.
@@ -401,13 +401,19 @@ struct GridCellArguments {
 
 /// Driver target `grid_cell`: the window position of the center of one cell of the named grid.
 ///
-/// Scale and rotation of the grid's transform are honored. Fails when the grid, the cell, the
-/// font, or the 2D camera is missing. Without the optional `camera` argument there must be
-/// exactly one 2D camera; with it, the 2D camera of that `Name` is used.
+/// Scale and rotation of the grid's transform are honored, and so is the grid's [`LayerOffset`],
+/// the same way picking reads it. Fails when the grid, the cell, the font, or the 2D camera is
+/// missing. Without the optional `camera` argument there must be exactly one 2D camera; with it,
+/// the 2D camera of that `Name` is used.
 fn grid_cell_target(
     In(arguments): In<Value>,
     names: Query<(Entity, &Name), With<TerminalGrid>>,
-    grids: Query<(&TerminalGrid, &GridFont, &GlobalTransform)>,
+    grids: Query<(
+        &TerminalGrid,
+        &GridFont,
+        &GlobalTransform,
+        Option<&LayerOffset>,
+    )>,
     fonts: Res<GlyphFonts>,
     cameras: Query<(&Camera, &GlobalTransform, Option<&Name>), With<Camera2d>>,
 ) -> Result<Vec2, String> {
@@ -418,7 +424,7 @@ fn grid_cell_target(
         )
     })?;
     let entity = find_grid_by_name(&names, &arguments.grid)?;
-    let (grid, font, grid_transform) = grids
+    let (grid, font, grid_transform, offset) = grids
         .get(entity)
         .map_err(|problem| format!("grid \"{}\" cannot be located: {problem}", arguments.grid))?;
     if arguments.row >= grid.height() || arguments.column >= grid.width() {
@@ -434,7 +440,10 @@ fn grid_cell_target(
     let loaded = fonts
         .get(font)
         .ok_or_else(|| format!("font \"{}\" is not loaded yet", font.name()))?;
-    let local = cell_center_offset(loaded.cell_size(), arguments.row, arguments.column);
+    // The offset is x right and y down, while the grid's local space has y up.
+    let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
+    let local = cell_center_offset(loaded.cell_size(), arguments.row, arguments.column)
+        + Vec3::new(offset.x, -offset.y, 0.0);
     let world = grid_transform.transform_point(local);
     let (camera, camera_transform) = find_camera(&cameras, arguments.camera.as_deref())?;
     camera

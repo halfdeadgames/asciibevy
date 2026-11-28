@@ -61,7 +61,7 @@ impl LayerOffset {
     }
 
     /// The offset that drawing and picking use: zero when it is not finite.
-    pub(super) fn effective_pixels(&self) -> Vec2 {
+    pub(crate) fn effective_pixels(&self) -> Vec2 {
         if self.pixels.is_finite() {
             self.pixels
         } else {
