@@ -63,8 +63,9 @@ impl GlyphGenerator for NoiseGenerator {
     }
 }
 
-// The atlas calls the generator again for every glyph when it grows, so the pattern must be a
-// pure function of the character: a random stream would draw different pixels the second time.
+// Each character is drawn once, but a redraw after graphics device loss would call the generator
+// again, so the pattern must be a pure function of the character: a random stream would draw
+// different pixels the second time.
 fn pixel_is_set(code_point: u64, pixel_index: u64) -> bool {
     mix((code_point << 16) | pixel_index) & 1 == 1
 }

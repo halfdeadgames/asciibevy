@@ -21,7 +21,14 @@ const BYTES_PER_PIXEL: usize = 4;
 pub trait GlyphGenerator: Send + Sync + 'static {
     /// Draws `character` into `pixels` (starting fully transparent) and returns true,
     /// or returns false when this generator does not draw `character`.
-    /// Must be deterministic: when the atlas grows it calls this again for every glyph.
+    ///
+    /// Each character is drawn once; atlas growth copies the old texture on the GPU. Stay
+    /// deterministic anyway, because a redraw after graphics device loss would call this again.
+    ///
+    /// A panic counts as declining `character`: a warning names the font and the character, and
+    /// the generator is not asked for that character again. Rust's panic hook still prints the
+    /// panic message. Catching needs panics to unwind: a build with `panic = "abort"` still
+    /// crashes.
     fn draw_glyph(&self, character: char, pixels: &mut GlyphPixels) -> bool;
 }
 
@@ -74,12 +81,33 @@ impl SharedGenerator {
     }
 
     /// The RGBA bytes of `character` for cells of `cell_size`, or `None` when the generator does
-    /// not draw it.
-    pub(crate) fn draw(&self, character: char, cell_size: UVec2) -> Option<Vec<u8>> {
+    /// not draw it. A generator that panics counts as declining, and a warning names
+    /// `font_name` and the character.
+    pub(crate) fn draw(
+        &self,
+        font_name: &str,
+        character: char,
+        cell_size: UVec2,
+    ) -> Option<Vec<u8>> {
         let length = cell_size.x as usize * cell_size.y as usize * BYTES_PER_PIXEL;
         let mut rgba = vec![0; length];
-        let mut pixels = GlyphPixels::new(cell_size, &mut rgba);
-        self.0.draw_glyph(character, &mut pixels).then_some(rgba)
+        // AssertUnwindSafe is sound: the pixel buffer is a fresh local that is thrown away when
+        // the generator panics, so no broken state is seen afterward.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut pixels = GlyphPixels::new(cell_size, &mut rgba);
+            self.0.draw_glyph(character, &mut pixels)
+        }));
+        match outcome {
+            Ok(drawn) => drawn.then_some(rgba),
+            Err(_) => {
+                warn!(
+                    "The glyph generator of font {font_name} panicked on U+{:04X}; \
+                     treating the character as declined",
+                    u32::from(character)
+                );
+                None
+            }
+        }
     }
 }
 

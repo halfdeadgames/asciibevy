@@ -126,21 +126,23 @@ fn glyph_byte_count(layout: &AtlasLayout) -> usize {
 }
 
 /// The key and pixels of the fallback glyph: the generator's drawing of `character` if it has
-/// one, else the font's fallback slot.
+/// one, else the font's fallback slot. The last value is true when a generator was asked for
+/// `character` and declined it (or panicked), so the caller can remember not to ask again.
 fn fallback_glyph(
+    font_name: &str,
     generator: Option<&SharedGenerator>,
     slot_pixels: &[u8],
     cell_size: UVec2,
     fallback: (char, u32),
-) -> Result<(GlyphKey, Vec<u8>), AddGlyphError> {
+) -> Result<(GlyphKey, Vec<u8>, bool), AddGlyphError> {
     let (character, slot) = fallback;
-    let drawn = generator.and_then(|generator| generator.draw(character, cell_size));
+    let drawn = generator.and_then(|generator| generator.draw(font_name, character, cell_size));
     if let Some(pixels) = drawn {
-        return Ok((GlyphKey::Generated(character), pixels));
+        return Ok((GlyphKey::Generated(character), pixels, false));
     }
     let glyph_bytes = cell_size.x as usize * cell_size.y as usize * BYTES_PER_PIXEL;
     let pixels = cut_glyph(slot_pixels, glyph_bytes, slot)?.to_vec();
-    Ok((GlyphKey::SheetSlot(slot), pixels))
+    Ok((GlyphKey::SheetSlot(slot), pixels, generator.is_some()))
 }
 
 impl FontAtlas {
@@ -162,7 +164,8 @@ impl FontAtlas {
         images: &mut Assets<Image>,
     ) -> Result<Self, FontAtlasError> {
         let glyph_bytes = glyph_byte_count(atlas.layout());
-        let (fallback_key, fallback_pixels) = fallback_glyph(
+        let (fallback_key, fallback_pixels, fallback_declined) = fallback_glyph(
+            font_name,
             generator.as_ref(),
             &slot_pixels,
             atlas.layout().cell_size(),
@@ -180,7 +183,11 @@ impl FontAtlas {
             spot_by_key: HashMap::from([(fallback_key, added.glyph_index)]),
             key_by_spot: vec![fallback_key],
             generator,
-            declined_characters: HashSet::new(),
+            declined_characters: if fallback_declined {
+                HashSet::from([fallback.0])
+            } else {
+                HashSet::new()
+            },
             fallback_spot: added.glyph_index,
             image,
             pending_uploads: Vec::new(),
@@ -255,7 +262,7 @@ impl FontAtlas {
         if self.declined_characters.contains(&character) {
             return None;
         }
-        let Some(pixels) = generator.draw(character, self.sent_cell_size()) else {
+        let Some(pixels) = generator.draw(&self.font_name, character, self.sent_cell_size()) else {
             self.declined_characters.insert(character);
             return None;
         };
@@ -545,7 +552,7 @@ fn update_material_settings(
 mod tests {
     use std::sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     };
 
     use super::*;
@@ -871,6 +878,62 @@ mod tests {
         assert_eq!(generator.call_count() - baseline, 2);
         assert_eq!(atlas.glyph_count(), 2);
         assert_eq!(atlas.pending_uploads[0].pixels, vec![1; 16]);
+    }
+
+    /// Draws 'x' as a solid glyph, panics on 'p', declines everything else, and counts calls.
+    #[derive(Default)]
+    struct PanickingGenerator {
+        calls: AtomicUsize,
+    }
+
+    impl GlyphGenerator for PanickingGenerator {
+        fn draw_glyph(&self, character: char, pixels: &mut GlyphPixels) -> bool {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            match character {
+                'p' | '?' => panic!("test generator panics on purpose"),
+                'x' => {
+                    pixels.rgba_bytes_mut().fill(200);
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
+    #[test]
+    fn a_panicking_generator_declines_the_character_and_is_not_asked_again() {
+        let generator = Arc::new(PanickingGenerator::default());
+        let (font, mut atlas) = test_generated_font_with_atlas(
+            UVec2::new(2, 2),
+            &SLOTS,
+            generator.clone(),
+            small_limits(),
+            None,
+        );
+        let baseline = generator.calls.load(Ordering::SeqCst);
+        // 'p' has no sheet slot either, so a declined 'p' falls back to spot 0.
+        assert_eq!(atlas.spot_for_character(&font, 'p'), 0);
+        assert_eq!(atlas.spot_for_character(&font, 'p'), 0);
+        assert_eq!(generator.calls.load(Ordering::SeqCst) - baseline, 1);
+        assert_eq!(atlas.spot_for_character(&font, 'x'), 1);
+        assert_eq!(atlas.spot_for_character(&font, 'x'), 1);
+        assert_eq!(generator.calls.load(Ordering::SeqCst) - baseline, 2);
+    }
+
+    #[test]
+    fn a_panicking_fallback_character_is_not_asked_again_after_construction() {
+        let generator = Arc::new(PanickingGenerator::default());
+        let (font, mut atlas) = test_generated_font_with_atlas(
+            UVec2::new(2, 2),
+            &SLOTS,
+            generator.clone(),
+            small_limits(),
+            None,
+        );
+        let baseline = generator.calls.load(Ordering::SeqCst);
+        assert_eq!(baseline, 1);
+        assert_eq!(atlas.spot_for_character(&font, '?'), 0);
+        assert_eq!(generator.calls.load(Ordering::SeqCst), baseline);
     }
 
     #[test]
