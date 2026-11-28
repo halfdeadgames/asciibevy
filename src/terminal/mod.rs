@@ -66,6 +66,13 @@
 //! still reach the GPU as 8-bit sRGB, and [`DrawTarget::dim_rectangle`] still fades in linear RGB
 //! on purpose.
 //!
+//! # Color effects
+//!
+//! A [`LayerEffect`] on a layer or on a [`GridStack`], and the [`ScreenEffect`] resource, change
+//! the colors and opacity of everything drawn, in the shader and without touching cell data. Each
+//! holds a [`ColorEffect`] for the glyphs and one for the backgrounds. See [`ColorEffect`] for the
+//! order of the steps and [`LayerEffect`] for the order of the three levels.
+//!
 //! # Pointers
 //!
 //! [`GridPointer`] turns a point in logical window pixels, such as the cursor or a touch, into the
@@ -80,6 +87,7 @@ mod cell_data;
 mod character_list;
 mod color;
 mod draw;
+mod effects;
 // Public so the types the game does not import (`LoadedFont`, `GlyphSheetLayout`,
 // `CharacterOrder`) stay reachable by path without unused re-exports.
 pub mod font;
@@ -114,6 +122,7 @@ pub use color::{
     oklch_in_srgb_gamut,
 };
 pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
+pub use effects::{ColorEffect, LayerEffect, ScreenEffect};
 pub use font::{GlyphFonts, GridFont};
 #[cfg(feature = "input_driver")]
 pub(crate) use font_atlas::FontAtlas;
@@ -193,6 +202,7 @@ impl Plugin for TerminalPlugin {
             );
         stack::add_stack_systems(app);
         picking::add_picking_systems(app);
+        effects::add_effect_systems(app);
         map_view::add_map_view_support(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),

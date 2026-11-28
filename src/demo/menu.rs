@@ -123,10 +123,12 @@ pub enum DemoScene {
     ColorKeyedSheets,
     /// A large generated map seen through a grid that the arrow keys scroll smoothly.
     MapWindow,
+    /// Saturation, tint, mix, invert, and alpha on a layer, its stack, and the screen.
+    LayerColorEffects,
 }
 
 impl DemoScene {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -149,6 +151,7 @@ impl DemoScene {
         Self::WordWrap,
         Self::ColorKeyedSheets,
         Self::MapWindow,
+        Self::LayerColorEffects,
     ];
 }
 
@@ -356,6 +359,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Layer stack", DemoScene::LayerStack),
                 scene("Resize and scroll", DemoScene::ResizeAndScroll),
                 scene("Color mixing and gradients", DemoScene::ColorGradients),
+                scene("Layer color effects", DemoScene::LayerColorEffects),
             ],
         },
         MenuNode {

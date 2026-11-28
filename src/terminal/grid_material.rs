@@ -48,6 +48,66 @@ impl GridMaterialSettings {
     }
 }
 
+/// One color effect as the shader reads it, in linear color. Only `vec4` and `f32` fields, so the
+/// layout is the same under WebGL2's uniform rules.
+#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridMaterialEffect {
+    /// Linear RGB in x, y, and z. The w component is unused.
+    pub(crate) tint_color: Vec4,
+    /// Linear RGB in x, y, and z. The w component is unused.
+    pub(crate) mix_color: Vec4,
+    pub(crate) saturation: f32,
+    pub(crate) tint_strength: f32,
+    pub(crate) mix_amount: f32,
+    pub(crate) invert_amount: f32,
+    pub(crate) alpha: f32,
+}
+
+impl GridMaterialEffect {
+    /// The effect that changes nothing.
+    pub(crate) const NEUTRAL: Self = Self {
+        tint_color: Vec4::new(1.0, 1.0, 1.0, 0.0),
+        mix_color: Vec4::ZERO,
+        saturation: 1.0,
+        tint_strength: 0.0,
+        mix_amount: 0.0,
+        invert_amount: 0.0,
+        alpha: 1.0,
+    };
+}
+
+/// The effects of one level on the glyph colors and on the colors behind them.
+#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridMaterialLayerEffect {
+    pub(crate) foreground: GridMaterialEffect,
+    pub(crate) background: GridMaterialEffect,
+}
+
+impl GridMaterialLayerEffect {
+    /// The effects that change nothing.
+    pub(crate) const NEUTRAL: Self = Self {
+        foreground: GridMaterialEffect::NEUTRAL,
+        background: GridMaterialEffect::NEUTRAL,
+    };
+}
+
+/// The effects of a drawing's layer, its stack, and the screen, applied in that order.
+#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridMaterialEffects {
+    pub(crate) layer_effect: GridMaterialLayerEffect,
+    pub(crate) stack_effect: GridMaterialLayerEffect,
+    pub(crate) screen_effect: GridMaterialLayerEffect,
+}
+
+impl GridMaterialEffects {
+    /// The effects that change nothing.
+    pub(crate) const NEUTRAL: Self = Self {
+        layer_effect: GridMaterialLayerEffect::NEUTRAL,
+        stack_effect: GridMaterialLayerEffect::NEUTRAL,
+        screen_effect: GridMaterialLayerEffect::NEUTRAL,
+    };
+}
+
 /// Draws one grid: each cell's background, then its glyph tinted with the foreground color.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub(crate) struct GridMaterial {
@@ -60,10 +120,14 @@ pub(crate) struct GridMaterial {
     /// Where each glyph sits in the atlas.
     #[uniform(2)]
     pub(crate) settings: GridMaterialSettings,
+    /// The color effects applied to the drawn pixels.
+    #[uniform(3)]
+    pub(crate) effects: GridMaterialEffects,
 }
 
 impl GridMaterial {
-    /// Creates the material for an atlas texture laid out as `layout` with `glyph_count` spots.
+    /// Creates the material for an atlas texture laid out as `layout` with `glyph_count` spots,
+    /// with no color effects.
     pub(crate) fn new(
         atlas: Handle<Image>,
         cell_data: Handle<Image>,
@@ -74,7 +138,14 @@ impl GridMaterial {
             atlas,
             cell_data,
             settings: GridMaterialSettings::new(layout, glyph_count),
+            effects: GridMaterialEffects::NEUTRAL,
         }
+    }
+
+    /// The same material with `effects`.
+    pub(crate) fn with_effects(mut self, effects: GridMaterialEffects) -> Self {
+        self.effects = effects;
+        self
     }
 }
 

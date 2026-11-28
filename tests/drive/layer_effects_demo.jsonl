@@ -1,0 +1,105 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Drawing"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":0,"length":52},"equals":"Keys: 1 bottom layer, 2 stack, 3 screen, 0 reset all"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":29},"equals":"Bottom layer foreground: none"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":2,"length":29},"equals":"Bottom layer background: none"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":4,"length":22},"equals":"Stack background: none"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":6,"length":23},"equals":"Screen background: none"}
+{"command":"screenshot","path":"screenshots/layer-effects/01-start.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":39},"equals":"Bottom layer foreground: saturation 0.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":2,"length":39},"equals":"Bottom layer background: saturation 0.0"}
+{"command":"screenshot","path":"screenshots/layer-effects/02-art-grayscale.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":39},"equals":"Bottom layer foreground: saturation 2.0"}
+{"command":"screenshot","path":"screenshots/layer-effects/03-art-vivid.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":30},"equals":"Bottom layer foreground: tint "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":2,"length":30},"equals":"Bottom layer background: tint "}
+{"command":"screenshot","path":"screenshots/layer-effects/04-art-red-tint.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":29},"equals":"Bottom layer foreground: mix "}
+{"command":"screenshot","path":"screenshots/layer-effects/05-art-blue-mix.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":35},"equals":"Bottom layer foreground: invert 1.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":2,"length":35},"equals":"Bottom layer background: invert 1.0"}
+{"command":"screenshot","path":"screenshots/layer-effects/06-art-invert.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":34},"equals":"Bottom layer foreground: alpha 0.5"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":2,"length":34},"equals":"Bottom layer background: alpha 0.5"}
+{"command":"screenshot","path":"screenshots/layer-effects/07-art-half-alpha.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":29},"equals":"Bottom layer foreground: none"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":2,"length":35},"equals":"Bottom layer background: invert 1.0"}
+{"command":"screenshot","path":"screenshots/layer-effects/08-art-invert-background-only.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":34},"equals":"Bottom layer foreground: alpha 0.3"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":2,"length":29},"equals":"Bottom layer background: none"}
+{"command":"screenshot","path":"screenshots/layer-effects/09-art-fade-foreground-only.png"}
+{"command":"key_tap","key":"Digit0"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":29},"equals":"Bottom layer foreground: none"}
+{"command":"screenshot","path":"screenshots/layer-effects/10-reset.png"}
+{"command":"key_tap","key":"Digit2"}
+{"command":"key_tap","key":"Digit2"}
+{"command":"key_tap","key":"Digit2"}
+{"command":"key_tap","key":"Digit2"}
+{"command":"key_tap","key":"Digit2"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":3,"length":28},"equals":"Stack foreground: invert 1.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":4,"length":28},"equals":"Stack background: invert 1.0"}
+{"command":"screenshot","path":"screenshots/layer-effects/11-stack-invert.png"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":5,"length":28},"equals":"Screen foreground: alpha 0.3"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":6,"length":23},"equals":"Screen background: none"}
+{"command":"screenshot","path":"screenshots/layer-effects/12-stack-invert-screen-fade-foreground.png"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":5}
+{"command":"screenshot","path":"screenshots/layer-effects/13-all-three-levels.png"}
+{"command":"save_state","path":"savestates/layer-effects-a.ron"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Drawing"}
+{"command":"screenshot","path":"screenshots/layer-effects/14-menu-screen-effect-cleared.png"}
+{"command":"load_state","path":"savestates/layer-effects-a.ron"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":1,"length":39},"equals":"Bottom layer foreground: saturation 0.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":3,"length":28},"equals":"Stack foreground: invert 1.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":5,"length":28},"equals":"Screen foreground: alpha 0.3"}
+{"command":"screenshot","path":"screenshots/layer-effects/15-after-load.png"}
+{"command":"key_tap","key":"Digit0"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer color effects text","row":5,"length":23},"equals":"Screen foreground: none"}
+{"command":"screenshot","path":"screenshots/layer-effects/16-final-reset.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

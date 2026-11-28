@@ -13,6 +13,7 @@ use bevy_save_state::{RebuiltChild, SaveStateAppExt};
 use super::{
     atlas::AtlasLayout,
     cell_data::{cell_data_image, pack_cells, rewrite_cell},
+    effects::effects_in_world,
     font::{GlyphFonts, GridFont, LoadedFont},
     font_atlas::{FontAtlas, FontAtlases},
     grid::{DirtyCells, PendingCells, TerminalGrid},
@@ -99,6 +100,7 @@ enum MissingDrawingPart {
     CellDataImage,
     CellData,
     Material,
+    ScreenEffect,
 }
 
 impl fmt::Display for MissingDrawingPart {
@@ -127,6 +129,7 @@ impl fmt::Display for MissingDrawingPart {
                     "a drawing's material is not in Assets<GridMaterial>"
                 )
             }
+            Self::ScreenEffect => write!(formatter, "the ScreenEffect resource is missing"),
         }
     }
 }
@@ -403,12 +406,16 @@ fn spawn_drawing(
     specification: DrawingSpecification,
 ) -> Result<(), MissingDrawingPart> {
     let cell_data = assets_mut::<Image>(world)?.add(specification.cell_data);
-    let material = assets_mut::<GridMaterial>(world)?.add(GridMaterial::new(
-        specification.atlas,
-        cell_data.clone(),
-        &specification.atlas_layout,
-        specification.glyph_count,
-    ));
+    let effects = effects_in_world(world, grid_entity).ok_or(MissingDrawingPart::ScreenEffect)?;
+    let material = assets_mut::<GridMaterial>(world)?.add(
+        GridMaterial::new(
+            specification.atlas,
+            cell_data.clone(),
+            &specification.atlas_layout,
+            specification.glyph_count,
+        )
+        .with_effects(effects),
+    );
     let mesh =
         assets_mut::<Mesh>(world)?.add(Rectangle::from_size(specification.pixel_size.as_vec2()));
     let offset = world
@@ -769,6 +776,7 @@ mod tests {
         world.init_resource::<Assets<Image>>();
         world.init_resource::<Assets<GridMaterial>>();
         world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<crate::terminal::ScreenEffect>();
         let grid = TerminalGrid::new(2, 2, Cell::default());
         let (font, mut atlas) = test_font();
         let specification = drawing_specification(&grid, &font, &mut atlas).unwrap();

@@ -13,7 +13,10 @@
 //! background is not fully transparent. Visibility comes from `Visibility` on the layer and its
 //! ancestors (`Hidden` hides, `Visible` shows, `Inherited` asks the parent, no parent counts as
 //! visible, at most 64 levels), not from `InheritedVisibility`, which reads false until `PostUpdate`
-//! after a savestate load. A layer that is not visible, or whose [`Pickable`] has both
+//! after a savestate load. A layer whose foreground alpha and background alpha are both exactly 0,
+//! counting its own `LayerEffect`, its stack's, and the `ScreenEffect`, is skipped like a hidden
+//! one; if either part keeps an alpha above 0 the layer stays pickable. A layer that
+//! is not visible, or whose [`Pickable`] has both
 //! `should_block_lower` and `is_hoverable` false (`Pickable::IGNORE`), is skipped as if it were not
 //! there. A visible layer that draws at the point and has `should_block_lower` true blocks the
 //! layers below it, even when `is_hoverable` is false. The backend still reports it in
@@ -52,7 +55,10 @@ use bevy::{
 };
 use bevy_save_state::SaveStateAppExt;
 
-use super::{Cell, GlyphFonts, GridFont, GridStack, LayerOffset, MapView, TerminalGrid};
+use super::{
+    Cell, GlyphFonts, GridFont, GridStack, LayerEffect, LayerOffset, MapView, TerminalGrid,
+    effects::EffectHiding,
+};
 
 /// The position of `world_point` on a layer, in pixels from the layer's top-left corner, with y
 /// growing downward.
@@ -140,6 +146,7 @@ struct HitLayer {
     font: &'static GridFont,
     pickable: Option<&'static Pickable>,
     offset: Option<&'static LayerOffset>,
+    effect: Option<&'static LayerEffect>,
 }
 
 /// The deepest chain of ancestors [`LayerVisibility`] follows; deeper counts as visible, which
@@ -177,14 +184,17 @@ impl LayerVisibility<'_, '_> {
 
 impl HitLayerItem<'_, '_> {
     /// How the layer takes part at `world_point`, or `None` when it is hidden, ignored, draws
-    /// nothing there, or its font is not loaded.
+    /// nothing there, its effects make it fully transparent, or its font is not loaded.
     fn contact_at(
         &self,
         visibility: &LayerVisibility,
+        effect_hiding: &EffectHiding,
         fonts: &GlyphFonts,
         world_point: Vec2,
     ) -> Option<LayerContact> {
-        if !visibility.is_visible(self.entity) {
+        if !visibility.is_visible(self.entity)
+            || effect_hiding.hides_layer(self.effect, self.parent)
+        {
             return None;
         }
         let pickable = self.pickable.copied().unwrap_or_default();
@@ -278,6 +288,7 @@ pub struct GridPointer<'w, 's> {
     map_views: Query<'w, 's, &'static MapView>,
     layers: Query<'w, 's, HitLayer>,
     visibility: LayerVisibility<'w, 's>,
+    effect_hiding: EffectHiding<'w, 's>,
     stack_layers: StackLayers<'w, 's>,
     fonts: Res<'w, GlyphFonts>,
 }
@@ -381,10 +392,12 @@ impl GridPointer<'_, '_> {
     }
 
     fn contact_at(&self, grid: Entity, world_point: Vec2) -> Option<LayerContact> {
-        self.layers
-            .get(grid)
-            .ok()?
-            .contact_at(&self.visibility, &self.fonts, world_point)
+        self.layers.get(grid).ok()?.contact_at(
+            &self.visibility,
+            &self.effect_hiding,
+            &self.fonts,
+            world_point,
+        )
     }
 
     fn pickable_cell_at(&self, grid: Entity, world_point: Vec2) -> Option<UVec2> {
@@ -466,6 +479,7 @@ fn nearer_first(first: &Candidate, second: &Candidate) -> Ordering {
 struct PickableGridLayers<'w, 's> {
     layers: Query<'w, 's, HitLayer>,
     visibility: LayerVisibility<'w, 's>,
+    effect_hiding: EffectHiding<'w, 's>,
     stack_layers: StackLayers<'w, 's>,
     fonts: Res<'w, GlyphFonts>,
 }
@@ -483,8 +497,12 @@ fn picks_at(
         .layers
         .iter()
         .filter_map(|layer| {
-            let contact =
-                layer.contact_at(&grid_layers.visibility, &grid_layers.fonts, world_point)?;
+            let contact = layer.contact_at(
+                &grid_layers.visibility,
+                &grid_layers.effect_hiding,
+                &grid_layers.fonts,
+                world_point,
+            )?;
             let hit = hit_data(
                 view.entity,
                 view.transform,
@@ -632,6 +650,7 @@ mod tests {
         world.init_resource::<GlyphSheetRegistrations>();
         world.init_resource::<GeneratedFontRegistrations>();
         world.init_resource::<Assets<Image>>();
+        world.init_resource::<crate::terminal::ScreenEffect>();
         world.run_system_once(load_glyph_fonts).unwrap();
         world
     }
@@ -1016,6 +1035,52 @@ mod tests {
         assert_eq!(bottom_cell, Some(UVec2::new(1, 1)));
         assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [blocker]);
         assert_eq!(picked_layers(&mut world, cell_center(2, 1)), [bottom]);
+    }
+
+    #[test]
+    fn a_layer_is_not_picked_only_when_foreground_and_background_are_both_clear() {
+        use crate::terminal::{ColorEffect, ScreenEffect};
+
+        let clear = ColorEffect::NEUTRAL.with_alpha(0.0);
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let point = cell_center(1, 1);
+        world
+            .entity_mut(layer)
+            .insert(LayerEffect::NEUTRAL.with_foreground(clear));
+        assert_eq!(picked_layers(&mut world, point), [layer]);
+        world
+            .entity_mut(layer)
+            .insert(LayerEffect::NEUTRAL.with_background(clear));
+        assert_eq!(picked_layers(&mut world, point), [layer]);
+        world.entity_mut(layer).insert(LayerEffect::both(clear));
+        assert!(picked_layers(&mut world, point).is_empty());
+        let helper_cell = world
+            .run_system_once(move |pointer: GridPointer| pointer.pickable_cell_at(layer, point))
+            .unwrap();
+        assert_eq!(helper_cell, None);
+        // The two parts may be cleared at different levels.
+        world
+            .entity_mut(layer)
+            .insert(LayerEffect::NEUTRAL.with_foreground(clear));
+        world
+            .entity_mut(stack)
+            .insert(LayerEffect::NEUTRAL.with_background(clear));
+        assert!(picked_layers(&mut world, point).is_empty());
+        world.entity_mut(stack).insert(LayerEffect::default());
+        world.insert_resource(ScreenEffect::new(
+            LayerEffect::NEUTRAL.with_background(clear),
+        ));
+        assert!(picked_layers(&mut world, point).is_empty());
+        world.insert_resource(ScreenEffect::default());
+        assert_eq!(picked_layers(&mut world, point), [layer]);
     }
 
     #[test]

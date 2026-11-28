@@ -10,6 +10,7 @@ mod fallback_sheet;
 mod fill_and_dim;
 mod font_cycle;
 mod junction_gallery;
+mod layer_color_effects;
 mod layer_stack;
 mod line_styles;
 mod lines_and_distances;
@@ -79,5 +80,6 @@ impl Plugin for ScenesPlugin {
         word_wrap::register(app);
         color_keyed_sheets::register(app);
         map_window::register(app);
+        layer_color_effects::register(app);
     }
 }
