@@ -157,11 +157,16 @@ impl Hyphenator {
     /// The places where `word` may be split, as byte offsets into `word`. Each offset is where
     /// the next piece starts, so the piece before it ends in a hyphen. Offsets ascend.
     ///
-    /// Matching ignores case. A word with a character that is not a letter, such as a digit, an
-    /// apostrophe, or a hyphen, has no breaks, and neither does a word shorter than 5 letters.
-    /// Letters outside a to z match no pattern.
+    /// Matching ignores case. A word with a character that is not one of the letters a to z (in
+    /// either case) has no breaks: that covers a digit, an apostrophe, a hyphen, and any letter
+    /// outside a to z, such as an accented letter. Such a word wraps whole, because the built-in
+    /// patterns only know a to z; other languages need their own patterns later. A word shorter
+    /// than 5 letters has no breaks either.
     pub fn find_breaks(&self, word: &str) -> Vec<usize> {
-        if !word.chars().all(char::is_alphabetic) {
+        if !word
+            .chars()
+            .all(|character| character.is_ascii_alphabetic())
+        {
             return Vec::new();
         }
         let letters: Vec<(usize, char)> = word.char_indices().collect();
@@ -181,7 +186,7 @@ impl Hyphenator {
     fn break_flags(&self, letters: &[(usize, char)]) -> Vec<bool> {
         let key: String = letters
             .iter()
-            .map(|&(_, letter)| lowercase_letter(letter))
+            .map(|&(_, letter)| letter.to_ascii_lowercase())
             .collect();
         match self.exceptions.get(&key) {
             Some(breaks) => breaks.clone(),
@@ -191,11 +196,6 @@ impl Hyphenator {
             }
         }
     }
-}
-
-/// The first character of the lowercase form of `letter`, which keeps one character per letter.
-fn lowercase_letter(letter: char) -> char {
-    letter.to_lowercase().next().unwrap_or(letter)
 }
 
 /// The source without its `%` comments.
@@ -254,7 +254,8 @@ fn parse_exception(word: &str) -> Result<(String, Vec<bool>), HyphenationError> 
             after_hyphen = true;
             break_positions.push(key.chars().count());
         } else if character.is_alphabetic() {
-            key.push(lowercase_letter(character));
+            // Only ASCII is lowercased, so a non-ASCII key can never equal a looked-up word.
+            key.push(character.to_ascii_lowercase());
             after_hyphen = false;
         } else {
             return Err(invalid());
@@ -506,10 +507,38 @@ mod tests {
     }
 
     #[test]
+    fn words_with_letters_outside_a_to_z_have_no_breaks() {
+        let hyphenator = Hyphenator::english_us();
+        for word in [
+            "naïvely",
+            "straße",
+            "İstanbul",
+            "café-like",
+            "cafés",
+            "ÉLÉPHANT",
+        ] {
+            assert!(hyphenator.find_breaks(word).is_empty(), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_non_ascii_exception_word_never_matches() {
+        let hyphenator = from_source("\\patterns{ 1c } \\hyphenation{ İb-cdefg }");
+        assert!(hyphenator.find_breaks("İbcdefg").is_empty());
+        assert_eq!(hyphenator.find_breaks("ibcdefg"), [2]);
+    }
+
+    #[test]
+    fn mixed_case_ascii_words_still_hyphenate() {
+        let hyphenator = Hyphenator::english_us();
+        assert_eq!(hyphenate(hyphenator, "HyPhEnAtIoN"), "Hy-PhEn-AtIoN");
+        assert_eq!(hyphenate(hyphenator, "HYPHENATION"), "HY-PHEN-ATION");
+    }
+
+    #[test]
     fn offsets_are_bytes_of_the_word() {
         let hyphenator = from_source("\\patterns{ 1c }");
-        let word = "ab𝐀cdefg";
-        assert_eq!(hyphenator.find_breaks(word), [6]);
+        assert_eq!(hyphenator.find_breaks("abcdefg"), [2]);
     }
 
     #[test]
