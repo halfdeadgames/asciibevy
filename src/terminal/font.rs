@@ -40,7 +40,8 @@ use super::font_atlas::{FontAtlas, FontAtlases};
 use super::glyph_generator::{GeneratedFontRegistrations, SharedGenerator};
 use super::glyph_sheet::{
     CODE_PAGE_437_SLOT_COUNT, CharacterOrder, GlyphSheetLayout, GlyphSheetRegistrations,
-    GlyphSheetSource, SheetGeometry, code_page_437_slots, resize_nearest, restack_sheet,
+    GlyphSheetSource, SheetColors, SheetGeometry, code_page_437_slots, resize_nearest,
+    restack_sheet,
 };
 use super::growing_atlas::{AtlasBudget, GrowingAtlas};
 
@@ -760,7 +761,13 @@ fn build_embedded_set(embedded: &EmbeddedFont) -> Result<GlyphSet, FontLoadError
         path,
         text: embedded.list,
     };
-    build_glyph_set(&sheet, geometry, &characters, FALLBACK_GLYPH)
+    build_glyph_set(
+        &sheet,
+        geometry,
+        &characters,
+        FALLBACK_GLYPH,
+        SheetColors::default(),
+    )
 }
 
 fn build_registered_set(
@@ -845,6 +852,7 @@ fn build_custom_set(
             layout.geometry(),
             &CharacterSource::CodePage437,
             layout.fallback_glyph,
+            layout.colors(),
         ),
         CharacterOrder::CharacterListFile(relative) => {
             let list_path = join_asset_path(assets_folder, relative)?;
@@ -861,6 +869,7 @@ fn build_custom_set(
                 layout.geometry(),
                 &characters,
                 layout.fallback_glyph,
+                layout.colors(),
             )
         }
     }
@@ -915,12 +924,23 @@ fn build_glyph_set(
     geometry: SheetGeometry,
     characters: &CharacterSource<'_>,
     fallback_glyph: char,
+    colors: SheetColors,
 ) -> Result<GlyphSet, FontLoadError> {
     let sheet = as_rgba8(sheet)?;
-    let data = sheet
+    let source_data = sheet
         .data
         .as_deref()
         .ok_or(FontLoadError::MissingPixelData)?;
+    // The raw decoded bytes are compared, before any sRGB-to-linear step.
+    let converted;
+    let data = if colors.is_identity() {
+        source_data
+    } else {
+        let mut copy = source_data.to_vec();
+        colors.apply(&mut copy);
+        converted = copy;
+        &converted
+    };
     let (width, height) = (sheet.width(), sheet.height());
     let grid = geometry
         .grid(UVec2::new(width, height))

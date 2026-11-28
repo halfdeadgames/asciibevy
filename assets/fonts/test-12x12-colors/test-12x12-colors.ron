@@ -1,0 +1,10 @@
+(
+    image: "fonts/test-12x12-colors/test-12x12-colors.png",
+    cell_size: (12, 12),
+    margin: 2,
+    spacing: 1,
+    character_order: CodePage437,
+    fallback_glyph: '?',
+    color_key: Some((255, 0, 255)),
+    glyph_colors: AsDrawn,
+)

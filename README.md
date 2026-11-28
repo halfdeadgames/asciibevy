@@ -38,6 +38,8 @@ The layout file is RON. Its paths are relative to the `assets` folder:
     spacing: 1,         // optional: empty pixels between neighboring cells, default 0
     character_order: CodePage437,
     fallback_glyph: '?', // optional: drawn for characters no font has, default '?'
+    color_key: Some((255, 0, 255)), // optional: background color made transparent, default None
+    glyph_colors: White, // optional: White or AsDrawn, default AsDrawn
 )
 ```
 
@@ -47,6 +49,24 @@ The layout file is RON. Its paths are relative to the `assets` folder:
 - `CharacterListFile("fonts/my-font/my-font.txt")`: a text file with one line per sheet row and one character per glyph. Write `\u{HEX}` for a code point (needed for the custom junctions below), `\\` for a backslash, and `\u{10FFFD}` for an empty slot.
 
 The number of columns and rows comes from the image size, the cell size, the margin, and the spacing. The image width must equal `2 × margin + columns × cell width + (columns − 1) × spacing`, and the height follows the same rule with rows, or the sheet fails to load.
+
+### Color-keyed sheets and glyphs with their own colors
+
+A sheet does not need a transparent background. Set `color_key` to the red, green, and blue bytes of the background color, for example `(255, 0, 255)` for magenta. When the sheet loads, every pixel whose bytes match the key exactly becomes fully transparent. A pixel that is only close to the key stays as it is, and matching ignores a pixel's own alpha.
+
+After the key is applied, `glyph_colors` sets what happens to the remaining pixels:
+
+- `AsDrawn`: the pixels are used as drawn. This is the default.
+- `White`: every pixel's red, green, and blue become 255 and its alpha stays. Use it for a sheet drawn in a single color, so the grid can tint it.
+
+Both fields apply to the whole sheet. Glyphs that your sheet borrows from Saiksistt are never converted.
+
+Each cell picks how its glyph is colored with its `tint`, a `GlyphTint`:
+
+- `GlyphTint::Foreground`: the glyph is multiplied by the cell's foreground color. This is the default, and `Cell::new` uses it.
+- `GlyphTint::OwnColors`: the glyph keeps the sheet's colors, and the foreground color only scales the glyph's alpha, so a half-transparent foreground fades it. Set it with `Cell::new(...).with_tint(GlyphTint::OwnColors)`.
+
+For multicolored glyphs, use `glyph_colors: AsDrawn` with `OwnColors`. Saiksistt glyphs are white, so a borrowed glyph in an `OwnColors` cell draws white.
 
 ### Saiksistt as the fallback font
 

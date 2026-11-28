@@ -117,7 +117,7 @@ pub(crate) use font_atlas::FontAtlas;
 pub(crate) use font_atlas::FontAtlases;
 pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
-pub use grid::{Cell, DirtyCells, GridCanvas, GridWriter, TerminalGrid};
+pub use grid::{Cell, DirtyCells, GlyphTint, GridCanvas, GridWriter, TerminalGrid};
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use picking::{GridPointer, LayerHit};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};

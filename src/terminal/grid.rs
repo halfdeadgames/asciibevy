@@ -19,16 +19,42 @@ pub struct Cell {
     pub foreground: Color,
     /// Color of the full-cell background behind the glyph.
     pub background: Color,
+    /// Whether the glyph takes the foreground color or keeps the colors its sheet drew.
+    pub tint: GlyphTint,
+}
+
+/// How a cell colors its glyph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[non_exhaustive]
+pub enum GlyphTint {
+    /// The glyph is multiplied by the cell's foreground color. This is the usual mode.
+    #[default]
+    Foreground,
+    /// The glyph keeps its own colors from the sheet. The foreground color only scales the
+    /// glyph's alpha, so it can fade the glyph.
+    OwnColors,
 }
 
 impl Cell {
-    /// Creates a cell from its three parts.
+    /// Creates a cell from its three parts, tinted by its foreground color.
     pub const fn new(glyph: char, foreground: Color, background: Color) -> Self {
         Self {
             glyph,
             foreground,
             background,
+            tint: GlyphTint::Foreground,
         }
+    }
+
+    /// The same cell with another way of coloring its glyph.
+    ///
+    /// ```rust
+    /// let faded = Cell::new('A', Color::srgba(1.0, 1.0, 1.0, 0.5), Color::BLACK)
+    ///     .with_tint(GlyphTint::OwnColors);
+    /// ```
+    #[must_use]
+    pub const fn with_tint(self, tint: GlyphTint) -> Self {
+        Self { tint, ..self }
     }
 }
 

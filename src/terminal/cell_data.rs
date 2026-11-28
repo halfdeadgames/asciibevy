@@ -2,7 +2,8 @@
 //!
 //! Each cell is one `Rgba32Uint` texel, rows top-down in the grid's own order:
 //! red is the glyph's atlas spot, green the foreground color, blue the background color, alpha
-//! spare. A color is packed as sRGB bytes, red in the lowest byte. sRGB keeps more precision in
+//! the glyph tint (0 multiplies the glyph by the foreground, 1 keeps the glyph's own colors).
+//! A color is packed as sRGB bytes, red in the lowest byte. sRGB keeps more precision in
 //! dark shades than 8-bit linear would; the shader decodes the bytes to linear light.
 //!
 //! Packing a cell may add its glyph to the font's atlas, so it needs the atlas mutably.
@@ -17,7 +18,11 @@ use bevy::{
     },
 };
 
-use super::{font::LoadedFont, font_atlas::FontAtlas, grid::Cell};
+use super::{
+    font::LoadedFont,
+    font_atlas::FontAtlas,
+    grid::{Cell, GlyphTint},
+};
 
 /// The bytes one cell takes in the cell data texture.
 pub(crate) const CELL_BYTES: usize = 16;
@@ -26,13 +31,16 @@ fn pack_color(color: Color) -> u32 {
     u32::from_le_bytes(color.to_srgba().to_u8_array())
 }
 
-/// The four texel channels of one cell: glyph spot, foreground, background, and a spare zero.
+/// The four texel channels of one cell: glyph spot, foreground, background, and tint.
 pub(crate) fn pack_cell(cell: &Cell, font: &LoadedFont, atlas: &mut FontAtlas) -> [u32; 4] {
     [
         atlas.spot_for_character(font, cell.glyph),
         pack_color(cell.foreground),
         pack_color(cell.background),
-        0,
+        match cell.tint {
+            GlyphTint::Foreground => 0,
+            GlyphTint::OwnColors => 1,
+        },
     ]
 }
 
@@ -132,6 +140,15 @@ mod tests {
             texel_bytes(texel),
             [1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn the_tint_is_packed_into_the_fourth_channel() {
+        let (font, mut atlas) = test_font();
+        let plain = cell('a', Color::WHITE, Color::BLACK);
+        let own_colors = plain.with_tint(GlyphTint::OwnColors);
+        assert_eq!(pack_cell(&plain, &font, &mut atlas)[3], 0);
+        assert_eq!(pack_cell(&own_colors, &font, &mut atlas)[3], 1);
     }
 
     #[test]

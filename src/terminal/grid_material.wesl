@@ -66,7 +66,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         background.a = 0.0;
     }
 
-    var foreground = glyph_texel(texel.r, local_pixel) * unpack_color(texel.g);
+    // Tint 0 multiplies the glyph by the foreground color. Tint 1 keeps the glyph's own colors
+    // and lets only the foreground's alpha through, so it can fade the glyph.
+    let glyph = glyph_texel(texel.r, local_pixel);
+    let foreground_color = unpack_color(texel.g);
+    var foreground = glyph * foreground_color;
+    if (texel.a == 1u) {
+        foreground = glyph * vec4<f32>(1.0, 1.0, 1.0, foreground_color.a);
+    }
     if (foreground.a < MINIMUM_VISIBLE_ALPHA) {
         foreground.a = 0.0;
     }

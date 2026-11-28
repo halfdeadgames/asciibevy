@@ -116,10 +116,12 @@ pub enum DemoScene {
     ViewportPicking,
     /// Wrapped, cut-off, and scrolling text, and a caret moving through wrapped lines.
     WordWrap,
+    /// Glyph sheets with a color key, tinted or drawn in their own colors.
+    ColorKeyedSheets,
 }
 
 impl DemoScene {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -140,6 +142,7 @@ impl DemoScene {
         Self::PointerPicking,
         Self::ViewportPicking,
         Self::WordWrap,
+        Self::ColorKeyedSheets,
     ];
 }
 
@@ -313,6 +316,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Font cycle", DemoScene::FontCycle),
                 scene("Custom sheet with fallback", DemoScene::FallbackSheet),
                 scene("Atlas stress", DemoScene::AtlasStress),
+                scene("Color-keyed sheets", DemoScene::ColorKeyedSheets),
             ],
         },
         MenuNode {

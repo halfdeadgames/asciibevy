@@ -3,6 +3,7 @@
 
 mod atlas_stress;
 mod color_gradients;
+mod color_keyed_sheets;
 mod crossings;
 mod eighth_block_bars;
 mod fallback_sheet;
@@ -75,5 +76,6 @@ impl Plugin for ScenesPlugin {
         pointer_picking::register(app);
         viewport_picking::register(app);
         word_wrap::register(app);
+        color_keyed_sheets::register(app);
     }
 }

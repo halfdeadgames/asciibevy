@@ -761,11 +761,11 @@ fn clamp_dim_amount(amount: f32) -> f32 {
 }
 
 fn dim_cell(cell: Cell, amount: f32) -> Cell {
-    Cell::new(
-        cell.glyph,
-        dim_color(cell.foreground, amount),
-        dim_color(cell.background, amount),
-    )
+    Cell {
+        foreground: dim_color(cell.foreground, amount),
+        background: dim_color(cell.background, amount),
+        ..cell
+    }
 }
 
 /// Mixes `color` toward black in linear RGB. When that changes nothing, the original `Color` is
@@ -1347,7 +1347,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::terminal::grid::{DirtyCells, GridWriter, PendingCells, TerminalGrid};
+    use crate::terminal::grid::{DirtyCells, GlyphTint, GridWriter, PendingCells, TerminalGrid};
 
     const STYLES: [LineStyle; 3] = [LineStyle::Single, LineStyle::Double, LineStyle::Heavy];
 
@@ -1891,6 +1891,20 @@ mod tests {
         assert_eq!(dimmed.glyph, 'a');
         assert_eq!(LinearRgba::from(dimmed.foreground), black);
         assert_eq!(LinearRgba::from(dimmed.background), black);
+    }
+
+    #[test]
+    fn dim_rectangle_keeps_the_glyph_tint() {
+        let mut canvas = colored_canvas();
+        let own_colors = canvas
+            .get(0, 0)
+            .expect("cell exists")
+            .with_tint(GlyphTint::OwnColors);
+        canvas.set(0, 0, own_colors);
+        canvas.dim_rectangle(CellRectangle::new(0, 0, 1, 1), 0.5);
+        let dimmed = canvas.get(0, 0).expect("cell exists");
+        assert_eq!(dimmed.tint, GlyphTint::OwnColors);
+        assert_ne!(dimmed.foreground, own_colors.foreground);
     }
 
     #[test]

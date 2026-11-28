@@ -15,11 +15,16 @@
 //!     spacing: 1,
 //!     character_order: CodePage437,
 //!     fallback_glyph: '?',
+//!     color_key: Some((255, 0, 255)),
+//!     glyph_colors: White,
 //! )
 //! ```
 //!
-//! `margin` and `spacing` default to 0 and `fallback_glyph` to `?`. Paths are relative to the
-//! assets folder. Register the file with [`GlyphSheetAppExt::register_glyph_sheet`].
+//! `margin` and `spacing` default to 0, `fallback_glyph` to `?`, `color_key` to none, and
+//! `glyph_colors` to `AsDrawn`. A `color_key` turns every pixel of exactly that RGB into a fully
+//! transparent one, and `glyph_colors: White` then makes every pixel white while keeping its
+//! alpha, so the glyphs can be tinted. Paths are relative to the assets folder. Register the
+//! file with [`GlyphSheetAppExt::register_glyph_sheet`].
 //!
 //! A font with no sheet at all, whose glyphs a [`GlyphGenerator`] draws in code, is registered with
 //! [`GlyphSheetAppExt::register_generated_font`].
@@ -90,9 +95,69 @@ pub struct GlyphSheetLayout {
     /// Drawn for characters that neither this font nor the matching Saiksistt font has.
     #[serde(default = "default_fallback_glyph")]
     pub fallback_glyph: char,
+    /// Raw red, green, and blue bytes of a background color. Pixels that match it exactly become
+    /// fully transparent; the pixel's own alpha is ignored for the match.
+    #[serde(default)]
+    pub color_key: Option<(u8, u8, u8)>,
+    /// What happens to the colors of the glyph pixels, after the color key is applied.
+    #[serde(default)]
+    pub glyph_colors: GlyphColors,
+}
+
+/// What a sheet load does to the colors of the glyph pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub enum GlyphColors {
+    /// The pixels are used as drawn.
+    #[default]
+    AsDrawn,
+    /// Every pixel's red, green, and blue become 255 and its alpha is kept, so a cell's
+    /// foreground color tints the glyph.
+    White,
+}
+
+/// The color changes a sheet gets at load, before it is cut into glyphs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SheetColors {
+    /// See [`GlyphSheetLayout::color_key`].
+    pub color_key: Option<(u8, u8, u8)>,
+    /// See [`GlyphSheetLayout::glyph_colors`].
+    pub glyph_colors: GlyphColors,
+}
+
+impl SheetColors {
+    /// Whether applying these changes would leave every pixel as it is.
+    pub(crate) fn is_identity(self) -> bool {
+        self.color_key.is_none() && self.glyph_colors == GlyphColors::AsDrawn
+    }
+
+    /// Changes RGBA8 `data` in place: the color key first, then the glyph colors. A pixel that
+    /// matches the key becomes (0, 0, 0, 0) and is not whitened. A trailing partial pixel is left
+    /// alone.
+    pub(crate) fn apply(self, data: &mut [u8]) {
+        for pixel in data.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+            if let Some((red, green, blue)) = self.color_key
+                && pixel[..3] == [red, green, blue]
+            {
+                pixel.copy_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            if self.glyph_colors == GlyphColors::White {
+                pixel[..3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+    }
 }
 
 impl GlyphSheetLayout {
+    /// The color changes of this layout.
+    pub fn colors(&self) -> SheetColors {
+        SheetColors {
+            color_key: self.color_key,
+            glyph_colors: self.glyph_colors,
+        }
+    }
+
     /// The cutting geometry of this layout.
     pub fn geometry(&self) -> SheetGeometry {
         SheetGeometry {
@@ -486,6 +551,62 @@ mod tests {
             CharacterOrder::CharacterListFile(PathBuf::from("fonts/a/a.txt"))
         );
         assert_eq!(layout.fallback_glyph, '!');
+    }
+
+    const KEY: (u8, u8, u8) = (255, 0, 255);
+
+    fn keyed_colors(glyph_colors: GlyphColors) -> SheetColors {
+        SheetColors {
+            color_key: Some(KEY),
+            glyph_colors,
+        }
+    }
+
+    #[test]
+    fn color_key_clears_exact_matches_only() {
+        let mut data = vec![
+            255, 0, 255, 255, // exact key
+            255, 0, 255, 7, // exact key with another alpha
+            255, 0, 254, 255, // near the key
+            64, 64, 64, 128, // glyph pixel
+        ];
+        keyed_colors(GlyphColors::AsDrawn).apply(&mut data);
+        assert_eq!(
+            data,
+            vec![0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 254, 255, 64, 64, 64, 128]
+        );
+    }
+
+    #[test]
+    fn white_keeps_alpha_and_runs_after_the_key() {
+        let mut data = vec![255, 0, 255, 255, 64, 64, 64, 128, 1, 2, 3, 0];
+        keyed_colors(GlyphColors::White).apply(&mut data);
+        assert_eq!(data, vec![0, 0, 0, 0, 255, 255, 255, 128, 255, 255, 255, 0]);
+    }
+
+    #[test]
+    fn default_colors_change_nothing_and_handle_empty_data() {
+        let colors = SheetColors::default();
+        assert!(colors.is_identity());
+        let mut data = vec![255, 0, 255, 255, 9];
+        colors.apply(&mut data);
+        assert_eq!(data, vec![255, 0, 255, 255, 9]);
+        keyed_colors(GlyphColors::White).apply(&mut []);
+    }
+
+    #[test]
+    fn layout_parses_color_key_and_glyph_colors() {
+        let text = r#"(image: "a.png", cell_size: (8, 8), character_order: CodePage437,
+            color_key: Some((255, 0, 255)), glyph_colors: White)"#;
+        let layout: GlyphSheetLayout = ron::from_str(text).unwrap();
+        assert_eq!(layout.colors(), keyed_colors(GlyphColors::White));
+    }
+
+    #[test]
+    fn the_test_sheet_layout_still_parses_with_default_colors() {
+        let text = include_str!("../../assets/fonts/test-12x12/test-12x12.ron");
+        let layout: GlyphSheetLayout = ron::from_str(text).unwrap();
+        assert!(layout.colors().is_identity());
     }
 
     #[test]
