@@ -169,6 +169,65 @@ fn column_after(start_column: i32, cells: usize) -> i32 {
     i32::try_from(column).unwrap_or(i32::MAX)
 }
 
+/// The part of a word without an existing hyphen, with its hyphenation points.
+#[derive(Debug)]
+struct RunBreaks {
+    start: usize,
+    end: usize,
+    points: Vec<usize>,
+    splits_hyphenated_word: bool,
+}
+
+impl RunBreaks {
+    /// The last hyphenation point where the piece and a hyphen fit the line.
+    fn last_fitting_point(&self, line_start: usize, width: usize) -> Option<usize> {
+        let candidates = self
+            .points
+            .partition_point(|&point| point < line_start + width);
+        self.points
+            .get(..candidates)?
+            .last()
+            .copied()
+            .filter(|&point| fits(line_start, point, 1, width))
+    }
+}
+
+/// The bounds of one word and the break candidates of its runs, in character indices. Kept while
+/// the lines of a word are laid out, so a very long word is scanned once.
+#[derive(Debug)]
+struct WordBreaks {
+    start: usize,
+    end: usize,
+    runs: Vec<RunBreaks>,
+}
+
+impl WordBreaks {
+    fn contains(&self, index: usize) -> bool {
+        (self.start..self.end).contains(&index)
+    }
+
+    /// The last break in the word where the piece and a hyphen fit the line, as chosen run by run:
+    /// a later run's fitting point wins, and so does a fitting existing hyphen.
+    fn best_break(&self, line_start: usize, width: usize) -> Option<usize> {
+        let limit = line_start + width;
+        // Runs that end before the line starts or start after its room cannot hold a fit.
+        let first = self.runs.partition_point(|run| run.end < line_start);
+        let mut best = None;
+        for run in self
+            .runs
+            .iter()
+            .skip(first)
+            .take_while(|run| run.start < limit)
+        {
+            best = run.last_fitting_point(line_start, width).or(best);
+            if run.splits_hyphenated_word && fits(line_start, run.end + 1, 0, width) {
+                best = Some(run.end + 1);
+            }
+        }
+        best
+    }
+}
+
 /// One laid-out line: where its content lies in the text and which columns it may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -250,12 +309,13 @@ impl WrapLayout {
         self.glyphs.clear();
         self.glyphs.extend(text.char_indices());
         let mut position = 0;
+        let mut word_cache = None;
         while position < self.glyphs.len() {
             if self.lines.len() >= rules.maximum_lines {
                 self.truncate_when_text_remains(position);
                 return;
             }
-            position = self.lay_out_line(rules, position);
+            position = self.lay_out_line(rules, position, &mut word_cache);
         }
     }
 
@@ -391,7 +451,12 @@ impl WrapLayout {
 
     /// Appends the line that starts at character `start` and returns the character where the next
     /// line starts.
-    fn lay_out_line(&mut self, rules: &WrapRules, start: usize) -> usize {
+    fn lay_out_line(
+        &mut self,
+        rules: &WrapRules,
+        start: usize,
+        word_cache: &mut Option<WordBreaks>,
+    ) -> usize {
         let (start_column, end_column) = if self.lines.is_empty() {
             (rules.first_line_start_column, rules.first_line_end_column)
         } else {
@@ -412,7 +477,9 @@ impl WrapLayout {
                 return index + newline_length;
             }
             if cells == width {
-                if let Some(hyphen_break) = self.find_hyphen_break(rules, start, index, width) {
+                if let Some(hyphen_break) =
+                    self.find_hyphen_break(rules, start, index, width, word_cache)
+                {
                     let adds_hyphen = self.glyph_at(hyphen_break - 1) != HYPHEN;
                     self.push_line(start, hyphen_break, start_column, end_column, adds_hyphen);
                     return hyphen_break;
@@ -458,6 +525,7 @@ impl WrapLayout {
         line_start: usize,
         overflow_index: usize,
         width: usize,
+        word_cache: &mut Option<WordBreaks>,
     ) -> Option<usize> {
         if rules.break_mode != BreakMode::Hyphenate
             || width < MINIMUM_HYPHENATED_WIDTH
@@ -466,22 +534,35 @@ impl WrapLayout {
             return None;
         }
         let hyphenator = rules.hyphenator.unwrap_or_else(Hyphenator::english_us);
-        let word_start = self.word_start(overflow_index);
-        let word_end = self.word_end(overflow_index);
-        let mut best = None;
-        let mut run_start = word_start;
-        while run_start < word_end {
-            let run_end = self.run_end(run_start, word_end);
-            let in_run = self.last_fitting_break(hyphenator, run_start, run_end, line_start, width);
-            best = in_run.or(best);
-            if self.splits_hyphenated_word(run_start, run_end, word_end)
-                && fits(line_start, run_end + 1, 0, width)
-            {
-                best = Some(run_end + 1);
-            }
+        let word = if word_cache
+            .as_ref()
+            .is_some_and(|cached| cached.contains(overflow_index))
+        {
+            word_cache.as_ref()
+        } else {
+            Some(&*word_cache.insert(self.word_breaks(hyphenator, overflow_index)))
+        }?;
+        word.best_break(line_start, width)
+    }
+
+    /// Finds the bounds and the hyphenation points of the word that holds `overflow_index`, once,
+    /// so every line of a long word can reuse them.
+    fn word_breaks(&self, hyphenator: &Hyphenator, overflow_index: usize) -> WordBreaks {
+        let start = self.word_start(overflow_index);
+        let end = self.word_end(overflow_index);
+        let mut runs = Vec::new();
+        let mut run_start = start;
+        while run_start < end {
+            let run_end = self.run_end(run_start, end);
+            runs.push(RunBreaks {
+                start: run_start,
+                end: run_end,
+                points: self.hyphenation_points(hyphenator, run_start, run_end),
+                splits_hyphenated_word: self.splits_hyphenated_word(run_start, run_end, end),
+            });
             run_start = run_end + 1;
         }
-        best
+        WordBreaks { start, end, runs }
     }
 
     /// Whether the existing hyphen at `hyphen_index` may end a line: letters only on both sides,
@@ -533,30 +614,36 @@ impl WrapLayout {
         run_end
     }
 
-    /// The last hyphenation point inside the letters of a run where the piece and a hyphen fit
-    /// the line. Punctuation around the letters stays out of the hyphenator's word.
-    fn last_fitting_break(
+    /// The ascending character indices of the hyphenation points inside the letters of a run.
+    /// Punctuation around the letters stays out of the hyphenator's word.
+    fn hyphenation_points(
         &self,
         hyphenator: &Hyphenator,
         run_start: usize,
         run_end: usize,
-        line_start: usize,
-        width: usize,
-    ) -> Option<usize> {
-        let letters_start = (run_start..run_end).find(|&index| self.is_letter_at(index))?;
+    ) -> Vec<usize> {
+        let Some(letters_start) = (run_start..run_end).find(|&index| self.is_letter_at(index))
+        else {
+            return Vec::new();
+        };
         let letters_end = (letters_start..run_end)
             .rev()
-            .find(|&index| self.is_letter_at(index))?
-            + 1;
+            .find(|&index| self.is_letter_at(index))
+            .map_or(letters_start, |index| index + 1);
         let letters = self
             .text
             .get(self.byte_offset(letters_start)..self.byte_offset(letters_end))
             .unwrap_or_default();
+        let letters_byte_start = self.byte_offset(letters_start);
         hyphenator
             .find_breaks(letters)
             .into_iter()
-            .map(|offset| letters_start + letters[..offset].chars().count())
-            .rfind(|&index| fits(line_start, index, 1, width))
+            .filter_map(|offset| {
+                self.glyphs
+                    .binary_search_by_key(&(letters_byte_start + offset), |&(byte, _)| byte)
+                    .ok()
+            })
+            .collect()
     }
 
     fn is_letter_at(&self, index: usize) -> bool {
@@ -1253,6 +1340,21 @@ mod tests {
     #[test]
     fn hyphenation_leaves_words_that_fit_whole() {
         assert_eq!(displayed("abc defg", &hyphenating(7)), ["abc defg"]);
+    }
+
+    #[test]
+    fn a_very_long_word_hyphenates_in_linear_time() {
+        let text = "abcdefghij".repeat(20_000);
+        let rules = hyphenating(4);
+        let started = std::time::Instant::now();
+        let layout = laid_out(&text, &rules);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(layout.line_count() > 40_000);
+        for line in 0..layout.line_count() {
+            let laid_out = layout.line(line).expect("line exists");
+            let cells = laid_out.end - laid_out.start + usize::from(laid_out.hyphenated);
+            assert!(cells <= 5, "line {line} takes {cells} cells");
+        }
     }
 
     #[test]
