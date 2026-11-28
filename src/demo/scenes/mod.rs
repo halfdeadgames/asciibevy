@@ -19,6 +19,7 @@ mod resize_and_scroll;
 mod shapes;
 mod test_card;
 mod viewport_picking;
+mod word_wrap;
 
 use bevy::prelude::*;
 
@@ -73,5 +74,6 @@ impl Plugin for ScenesPlugin {
         color_gradients::register(app);
         pointer_picking::register(app);
         viewport_picking::register(app);
+        word_wrap::register(app);
     }
 }

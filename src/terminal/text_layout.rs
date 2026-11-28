@@ -1,0 +1,1132 @@
+//! Text layout for grids: wrapping text into lines of cells, and the types that describe one-line
+//! text that is cut off or scrolls.
+//!
+//! [`WrapRules`] say where lines go (columns, line limit, break mode, ellipsis). A reusable
+//! [`WrapLayout`] lays a text out under those rules and maps text positions to cells and back, for
+//! example to place a caret. [`TextScroll`] says how a line that is wider than its window moves
+//! over time. Drawing lives in [`DrawTarget`](super::DrawTarget): `write_truncated_text`,
+//! `write_scrolling_text`, and `write_wrapped_text`.
+//!
+//! Every character takes one cell. Text positions are byte offsets into the `&str` that was laid
+//! out, always on character boundaries; a mapping method returns `None` for an offset that is out
+//! of range or inside a character.
+
+use bevy::prelude::*;
+
+/// The character drawn where text is cut off, unless the rules or the style name another one.
+pub const DEFAULT_ELLIPSIS: char = '…';
+
+/// Where a wrapped line may break.
+///
+/// More modes may be added later, so match on it with a wildcard arm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BreakMode {
+    /// Take as many whole words as fit. A word longer than the line is split at a character.
+    #[default]
+    Word,
+    /// Take as many characters as fit.
+    Character,
+}
+
+/// Which line a text position belongs to when it lies at a soft wrap, where one line ends and the
+/// next begins without a newline.
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WrapAffinity {
+    /// The position is the start of the next line.
+    #[default]
+    NextLineStart,
+    /// The position is the end of the earlier line.
+    LineEnd,
+}
+
+/// The settings that tell a [`WrapLayout`] how to wrap text.
+///
+/// Columns are grid columns and the end column is included: start 4 and end 20 mean columns 4
+/// through 20, a width of 17 cells. Columns may lie outside the grid; drawing clips them.
+///
+/// Defaults: wrapped lines use the same columns as the first line, there is no line limit, the
+/// break mode is [`BreakMode::Word`], and the ellipsis is [`DEFAULT_ELLIPSIS`].
+///
+/// ```ignore
+/// let rules = WrapRules::between(2, 31).with_maximum_lines(4);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrapRules {
+    first_line_start_column: i32,
+    first_line_end_column: i32,
+    wrapped_line_start_column: i32,
+    wrapped_line_end_column: i32,
+    maximum_lines: usize,
+    break_mode: BreakMode,
+    ellipsis: char,
+}
+
+impl WrapRules {
+    /// Rules for lines that span the columns `start_column` to `end_column`, both included.
+    ///
+    /// An end column before the start column is raised to the start column, so a line is always at
+    /// least one cell wide.
+    pub fn between(start_column: i32, end_column: i32) -> Self {
+        let end_column = end_column.max(start_column);
+        Self {
+            first_line_start_column: start_column,
+            first_line_end_column: end_column,
+            wrapped_line_start_column: start_column,
+            wrapped_line_end_column: end_column,
+            maximum_lines: usize::MAX,
+            break_mode: BreakMode::default(),
+            ellipsis: DEFAULT_ELLIPSIS,
+        }
+    }
+
+    /// A copy that gives every line except the very first the columns `start_column` to
+    /// `end_column`, both included. This includes lines that start after a newline, so it makes a
+    /// hanging indent. An end column before the start column is raised to the start column.
+    #[must_use]
+    pub fn with_wrapped_line_columns(self, start_column: i32, end_column: i32) -> Self {
+        Self {
+            wrapped_line_start_column: start_column,
+            wrapped_line_end_column: end_column.max(start_column),
+            ..self
+        }
+    }
+
+    /// A copy that limits the number of lines. When more text remains, the last line ends with the
+    /// ellipsis. A limit of 0 counts as 1.
+    #[must_use]
+    pub fn with_maximum_lines(self, maximum_lines: usize) -> Self {
+        Self {
+            maximum_lines: maximum_lines.max(1),
+            ..self
+        }
+    }
+
+    /// A copy that breaks lines in the given mode.
+    #[must_use]
+    pub fn with_break_mode(self, break_mode: BreakMode) -> Self {
+        Self { break_mode, ..self }
+    }
+
+    /// A copy that draws `ellipsis` where the line limit cuts text off. It takes one cell.
+    #[must_use]
+    pub fn with_ellipsis(self, ellipsis: char) -> Self {
+        Self { ellipsis, ..self }
+    }
+
+    pub(super) fn ellipsis(&self) -> char {
+        self.ellipsis
+    }
+}
+
+/// How many cells the columns `start_column` to `end_column` (both included) span, at least 1.
+fn column_width(start_column: i32, end_column: i32) -> usize {
+    let width = i64::from(end_column) - i64::from(start_column) + 1;
+    usize::try_from(width.max(1)).unwrap_or(usize::MAX)
+}
+
+/// `start_column` plus `cells`, held at the largest column.
+fn column_after(start_column: i32, cells: usize) -> i32 {
+    let cells = i64::try_from(cells).unwrap_or(i64::MAX);
+    let column = i64::from(start_column).saturating_add(cells);
+    i32::try_from(column).unwrap_or(i32::MAX)
+}
+
+/// One laid-out line: where its content lies in the text and which columns it may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrappedLine {
+    /// Byte offset of the first character of the content.
+    pub start: usize,
+    /// Byte offset after the last character of the content. Dropped spaces and the newline are
+    /// not part of the content.
+    pub end: usize,
+    /// First column of the line's area.
+    pub start_column: i32,
+    /// Last column of the line's area, included.
+    pub end_column: i32,
+}
+
+/// The result of wrapping one text into lines, kept between calls so that laying out again
+/// reuses its memory. Create one, call [`lay_out`](Self::lay_out) when the text or the rules
+/// change, and draw it with [`write_wrapped_text`](super::DrawTarget::write_wrapped_text).
+///
+/// Wrapping rules:
+/// - Only the very first line of the whole text uses the first-line columns of the rules. Every
+///   other line, including a line that starts after a newline, uses the wrapped-line columns.
+/// - `'\n'` ends a line and is not drawn; `"\r\n"` counts as one newline. Spaces after a newline
+///   are kept, so paragraph indents survive. Consecutive newlines give empty lines. A newline at
+///   the very end adds no extra line. Empty text gives no lines.
+/// - Only the space `' '` breaks a word. Every other character is a glyph and takes one cell.
+/// - In [`BreakMode::Word`] a line takes as many whole words as fit, and a word longer than the
+///   line is split at a character. In [`BreakMode::Character`] a line takes as many characters as
+///   fit. In both modes the spaces at a wrap are dropped: the trailing spaces of the wrapped line
+///   and the leading spaces of the next line.
+/// - If text remains after the last allowed line, ignoring spaces and newlines, the layout is
+///   truncated: the last line is shortened to at most its width minus one cell, its trailing
+///   spaces are trimmed, and drawing puts the ellipsis in the cell after the content. On a line
+///   of width 1 only the ellipsis shows.
+///
+/// Before the first `lay_out` there are no lines and every mapping method returns `None`.
+///
+/// Index mapping: positions are byte offsets from 0 to the text length, included, on character
+/// boundaries. Empty text has no lines, yet after `lay_out` it has a virtual line 0 that
+/// [`line_of_index`](Self::line_of_index), [`column_of_index`](Self::column_of_index), and
+/// [`index_at`](Self::index_at) accept. `index_at(line_of_index(i), column_of_index(i))` gives
+/// back `i` only for a position that has a cell; one at a wrap, in dropped spaces, or past the
+/// content gives the nearest cell's position.
+#[derive(Clone, Debug, Default)]
+pub struct WrapLayout {
+    lines: Vec<WrappedLine>,
+    text: String,
+    rules: Option<WrapRules>,
+    truncated: bool,
+    // The characters of `text` with their byte offsets, so lines are found by character index.
+    glyphs: Vec<(usize, char)>,
+}
+
+impl WrapLayout {
+    /// Recomputes the lines of `text` under `rules`, replacing any earlier result. The layout
+    /// keeps its own copy of `text` for the mapping methods, and reuses its memory. Call it only
+    /// when the text or the rules change.
+    pub fn lay_out(&mut self, text: &str, rules: &WrapRules) {
+        self.text.clear();
+        self.text.push_str(text);
+        self.rules = Some(*rules);
+        self.lines.clear();
+        self.truncated = false;
+        self.glyphs.clear();
+        self.glyphs.extend(text.char_indices());
+        let mut position = 0;
+        while position < self.glyphs.len() {
+            if self.lines.len() >= rules.maximum_lines {
+                self.truncate_when_text_remains(position);
+                return;
+            }
+            position = self.lay_out_line(rules, position);
+        }
+    }
+
+    /// The number of laid-out lines: 0 before the first `lay_out` and for empty text.
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// A laid-out line: its content's byte range and its column range, or `None` for a line that
+    /// does not exist.
+    pub fn line(&self, line: usize) -> Option<WrappedLine> {
+        self.lines.get(line).copied()
+    }
+
+    /// Whether the line limit cut off text. If so, the last line ends with the ellipsis.
+    pub fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// The line a text position is on. Use it to place a caret or a selection end. Callers who do
+    /// not care about soft wraps pass [`WrapAffinity::default`].
+    ///
+    /// - A position inside a line, or at its end, is on that line.
+    /// - A position at a soft wrap (the end of a wrapped line, or inside the spaces dropped there)
+    ///   is on the next line with [`WrapAffinity::NextLineStart`] and on the earlier line with
+    ///   [`WrapAffinity::LineEnd`]. The position that is also the first character of the next
+    ///   line follows the same rule.
+    /// - At a hard newline the position stays on its line, whatever the affinity. The position
+    ///   after the newline is the start of the next line.
+    /// - Positions past the content of the last line (a trailing newline, trailing dropped
+    ///   spaces, or text cut by truncation) are on the last line.
+    /// - Empty text has no lines, but position 0 is reported as line 0.
+    ///
+    /// Returns `None` before the first `lay_out`, and for an offset past the text or inside a
+    /// character.
+    pub fn line_of_index(&self, index: usize, affinity: WrapAffinity) -> Option<usize> {
+        self.rules?;
+        self.text
+            .is_char_boundary(index)
+            .then(|| self.line_for(index, affinity))
+    }
+
+    /// The grid column of the cell where a caret at a text position is drawn: the start column of
+    /// its line (see [`line_of_index`](Self::line_of_index)) plus the number of characters between
+    /// the line start and the position. A position at or past the end of a line's content gets
+    /// the column right after the content, which is one past the line's end column for a full
+    /// line. Empty text gives the first-line start column of the rules. Callers who do not care
+    /// about soft wraps pass [`WrapAffinity::default`].
+    ///
+    /// Returns `None` in the cases where `line_of_index` is `None`.
+    pub fn column_of_index(&self, index: usize, affinity: WrapAffinity) -> Option<i32> {
+        let rules = self.rules.as_ref()?;
+        if !self.text.is_char_boundary(index) {
+            return None;
+        }
+        if self.lines.is_empty() {
+            return Some(rules.first_line_start_column);
+        }
+        let line = self.lines.get(self.line_for(index, affinity))?;
+        let clamped = index.clamp(line.start, line.end);
+        let cells = self.text.get(line.start..clamped)?.chars().count();
+        Some(column_after(line.start_column, cells))
+    }
+
+    /// The text position at a line and column: the byte offset of the character drawn at that
+    /// column, held to the line's content. A column left of the line's start column gives the
+    /// line's start, and a column at or past the end of the content gives the line's end.
+    ///
+    /// Returns `None` before the first `lay_out` and for a line that does not exist. For empty
+    /// text after `lay_out`, line 0 is accepted and gives 0.
+    pub fn index_at(&self, line: usize, column: i32) -> Option<usize> {
+        self.rules?;
+        if self.lines.is_empty() && line == 0 {
+            return Some(0);
+        }
+        let line = self.lines.get(line)?;
+        let cells_to_skip = i64::from(column) - i64::from(line.start_column);
+        let skip = usize::try_from(cells_to_skip).unwrap_or(0);
+        let content = self.text.get(line.start..line.end)?;
+        Some(
+            content
+                .char_indices()
+                .nth(skip)
+                .map_or(line.end, |(offset, _)| line.start + offset),
+        )
+    }
+
+    pub(super) fn lines(&self) -> &[WrappedLine] {
+        &self.lines
+    }
+
+    /// The text given to the last `lay_out`.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn rules(&self) -> Option<&WrapRules> {
+        self.rules.as_ref()
+    }
+
+    /// Picks the line of a valid position.
+    fn line_for(&self, index: usize, affinity: WrapAffinity) -> usize {
+        if self.lines.is_empty() {
+            return 0;
+        }
+        let line = self
+            .lines
+            .partition_point(|laid_out| laid_out.start <= index)
+            .saturating_sub(1);
+        let prefer_earlier = affinity == WrapAffinity::LineEnd;
+        let line_start = self.lines.get(line).map_or(0, |laid_out| laid_out.start);
+        let line_end = self.lines.get(line).map_or(0, |laid_out| laid_out.end);
+        if prefer_earlier && line > 0 && index == line_start && !self.is_hard_break_after(line - 1)
+        {
+            return line - 1;
+        }
+        let has_next = line + 1 < self.lines.len();
+        if index >= line_end && has_next && !prefer_earlier && !self.is_hard_break_after(line) {
+            return line + 1;
+        }
+        line
+    }
+
+    /// Whether a newline lies between the content of `line` and the next line.
+    fn is_hard_break_after(&self, line: usize) -> bool {
+        let (Some(current), Some(next)) = (self.lines.get(line), self.lines.get(line + 1)) else {
+            return false;
+        };
+        self.text
+            .get(current.end..next.start)
+            .is_some_and(|between| between.contains('\n'))
+    }
+
+    /// Appends the line that starts at character `start` and returns the character where the next
+    /// line starts.
+    fn lay_out_line(&mut self, rules: &WrapRules, start: usize) -> usize {
+        let (start_column, end_column) = if self.lines.is_empty() {
+            (rules.first_line_start_column, rules.first_line_end_column)
+        } else {
+            (
+                rules.wrapped_line_start_column,
+                rules.wrapped_line_end_column,
+            )
+        };
+        let width = column_width(start_column, end_column);
+        let mut cells = 0;
+        let mut last_space_break = None;
+        let mut seen_glyph = false;
+        let mut index = start;
+        while let Some(&(_, glyph)) = self.glyphs.get(index) {
+            let newline_length = self.newline_length_at(index);
+            if newline_length > 0 {
+                self.append_line(start, index, start_column, end_column);
+                return index + newline_length;
+            }
+            if cells == width {
+                // A new break mode adds one case in `choose_break_index`; a hyphen break would be
+                // tried here first.
+                let break_index =
+                    self.choose_break_index(rules.break_mode, index, last_space_break);
+                let line_end = self.trim_trailing_spaces(start, break_index);
+                self.append_line(start, line_end, start_column, end_column);
+                return self.skip_dropped_spaces(break_index);
+            }
+            if glyph != ' ' {
+                seen_glyph = true;
+            } else if seen_glyph && self.glyph_at(index - 1) != ' ' {
+                last_space_break = Some(index);
+            }
+            index += 1;
+            cells += 1;
+        }
+        self.append_line(start, self.glyphs.len(), start_column, end_column);
+        self.glyphs.len()
+    }
+
+    /// Picks the character where an overflowing line ends.
+    fn choose_break_index(
+        &self,
+        mode: BreakMode,
+        overflow_index: usize,
+        last_space_break: Option<usize>,
+    ) -> usize {
+        match mode {
+            BreakMode::Word if self.glyph_at(overflow_index) != ' ' => {
+                last_space_break.unwrap_or(overflow_index)
+            }
+            BreakMode::Word | BreakMode::Character => overflow_index,
+        }
+    }
+
+    fn glyph_at(&self, index: usize) -> char {
+        self.glyphs.get(index).map_or(' ', |&(_, glyph)| glyph)
+    }
+
+    /// How many characters the newline at `index` has: 1 for `\n`, 2 for `\r\n`, else 0.
+    fn newline_length_at(&self, index: usize) -> usize {
+        match self.glyph_at(index) {
+            '\n' => 1,
+            '\r' if self
+                .glyphs
+                .get(index + 1)
+                .is_some_and(|&(_, next)| next == '\n') =>
+            {
+                2
+            }
+            _ => 0,
+        }
+    }
+
+    fn skip_dropped_spaces(&self, from: usize) -> usize {
+        let mut index = from;
+        while index < self.glyphs.len() && self.glyph_at(index) == ' ' {
+            index += 1;
+        }
+        index + self.newline_length_at(index)
+    }
+
+    fn trim_trailing_spaces(&self, start: usize, end: usize) -> usize {
+        let mut trimmed_end = end;
+        while trimmed_end > start && self.glyph_at(trimmed_end - 1) == ' ' {
+            trimmed_end -= 1;
+        }
+        trimmed_end
+    }
+
+    /// Stores a line whose content is the characters `start` to `end` (end exclusive).
+    fn append_line(&mut self, start: usize, end: usize, start_column: i32, end_column: i32) {
+        let byte_offset = |index: usize| {
+            self.glyphs
+                .get(index)
+                .map_or(self.text.len(), |&(offset, _)| offset)
+        };
+        let line = WrappedLine {
+            start: byte_offset(start),
+            end: byte_offset(end),
+            start_column,
+            end_column,
+        };
+        self.lines.push(line);
+    }
+
+    /// Cuts the last line short and marks the layout truncated when real text follows it.
+    fn truncate_when_text_remains(&mut self, position: usize) {
+        let has_glyph = (position..self.glyphs.len())
+            .any(|index| self.glyph_at(index) != ' ' && self.newline_length_at(index) == 0);
+        if !has_glyph {
+            return;
+        }
+        let Some(last) = self.lines.last_mut() else {
+            return;
+        };
+        let room = column_width(last.start_column, last.end_column) - 1;
+        let content = self.text.get(last.start..last.end).unwrap_or_default();
+        let kept = content
+            .char_indices()
+            .nth(room)
+            .map_or(content.len(), |(offset, _)| offset);
+        last.end = last.start + content[..kept].trim_end_matches(' ').len();
+        self.truncated = true;
+    }
+}
+
+/// How one line of text that is wider than its window moves over time. A value with no playback
+/// state: the offset for any moment is computed from the seconds since the scroll started, so one
+/// scroll can drive any number of lines.
+///
+/// Two motions exist:
+/// - [`back_and_forth`](Self::back_and_forth) pauses at the start, moves to the end of the text,
+///   pauses, and moves back, forever.
+/// - [`looping`](Self::looping) pauses at the start, then moves the text left until it wraps
+///   around after a gap of blank cells, forever.
+///
+/// Offsets are whole cells, so text moves one cell per step and never jumps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextScroll {
+    mode: ScrollMode,
+    cells_per_second: f32,
+    pause_seconds: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollMode {
+    BackAndForth,
+    Looping { gap_cells: u32 },
+}
+
+impl TextScroll {
+    /// A scroll that moves to the end of the text and back, pausing at both ends.
+    ///
+    /// A speed that is not finite or not above 0 gives a scroll that never moves. A pause that is
+    /// not finite or below 0 counts as 0.
+    pub fn back_and_forth(cells_per_second: f32, end_pause_seconds: f32) -> Self {
+        Self::new(
+            ScrollMode::BackAndForth,
+            cells_per_second,
+            end_pause_seconds,
+        )
+    }
+
+    /// A scroll that moves the text left forever. The text is followed by `gap_cells` blank cells
+    /// and then repeats. Each lap starts with a pause at offset 0.
+    ///
+    /// A speed that is not finite or not above 0 gives a scroll that never moves. A pause that is
+    /// not finite or below 0 counts as 0.
+    pub fn looping(cells_per_second: f32, lap_pause_seconds: f32, gap_cells: u32) -> Self {
+        Self::new(
+            ScrollMode::Looping { gap_cells },
+            cells_per_second,
+            lap_pause_seconds,
+        )
+    }
+
+    fn new(mode: ScrollMode, cells_per_second: f32, pause_seconds: f32) -> Self {
+        let speed_is_valid = cells_per_second.is_finite() && cells_per_second > 0.0;
+        let pause_is_valid = pause_seconds.is_finite() && pause_seconds >= 0.0;
+        Self {
+            mode,
+            cells_per_second: if speed_is_valid {
+                cells_per_second
+            } else {
+                0.0
+            },
+            pause_seconds: if pause_is_valid { pause_seconds } else { 0.0 },
+        }
+    }
+
+    /// How many cells the text has moved left at a given moment.
+    ///
+    /// Returns 0 when the text fits (`text_cells <= width_cells`), and when `seconds_since_start`
+    /// is NaN, infinite, or negative. For back and forth the result is in
+    /// `0..=text_cells - width_cells`. For a loop it is below `text_cells` plus the gap. The
+    /// caller owns the clock: pass the seconds since this text was first shown, and restart it
+    /// when the text or width changes. Very large values lose `f32` precision, so total uptime
+    /// makes the steps uneven after long runs.
+    pub fn offset_cells(
+        &self,
+        text_cells: usize,
+        width_cells: usize,
+        seconds_since_start: f32,
+    ) -> usize {
+        let moves = self.cells_per_second > 0.0;
+        if text_cells <= width_cells || !seconds_since_start.is_finite() || !moves {
+            return 0;
+        }
+        if seconds_since_start < 0.0 {
+            return 0;
+        }
+        let seconds = f64::from(seconds_since_start);
+        let speed = f64::from(self.cells_per_second);
+        let pause = f64::from(self.pause_seconds);
+        match self.mode {
+            ScrollMode::BackAndForth => {
+                let overflow = (text_cells - width_cells) as f64;
+                back_and_forth_offset(overflow, speed, pause, seconds)
+            }
+            ScrollMode::Looping { .. } => {
+                let strip = self.strip_cells(text_cells) as f64;
+                loop_offset(strip, speed, pause, seconds)
+            }
+        }
+    }
+
+    /// The cells the text repeats over: the text, plus the gap when looping.
+    pub(super) fn strip_cells(&self, text_cells: usize) -> usize {
+        match self.mode {
+            ScrollMode::BackAndForth => text_cells,
+            ScrollMode::Looping { gap_cells } => {
+                text_cells.saturating_add(usize::try_from(gap_cells).unwrap_or(usize::MAX))
+            }
+        }
+    }
+
+    /// Whether the strip cell just left of a window at `offset` holds text.
+    pub(super) fn has_text_before(&self, offset: usize, text_cells: usize) -> bool {
+        match self.mode {
+            ScrollMode::BackAndForth => offset > 0,
+            ScrollMode::Looping { .. } => {
+                let strip = self.strip_cells(text_cells);
+                (offset + strip - 1) % strip < text_cells
+            }
+        }
+    }
+
+    /// Whether the strip cell just right of a window `width_cells` wide at `offset` holds text.
+    pub(super) fn has_text_after(
+        &self,
+        offset: usize,
+        width_cells: usize,
+        text_cells: usize,
+    ) -> bool {
+        match self.mode {
+            ScrollMode::BackAndForth => offset + width_cells < text_cells,
+            ScrollMode::Looping { .. } => {
+                let strip = self.strip_cells(text_cells);
+                (offset + width_cells) % strip < text_cells
+            }
+        }
+    }
+}
+
+fn cells_from(value: f64) -> usize {
+    // A float to integer cast clamps, and NaN becomes 0.
+    value.max(0.0) as usize
+}
+
+fn back_and_forth_offset(overflow: f64, speed: f64, pause: f64, seconds: f64) -> usize {
+    let travel = overflow / speed;
+    let cycle = 2.0 * pause + 2.0 * travel;
+    let mut elapsed = seconds % cycle;
+    if elapsed < pause {
+        return 0;
+    }
+    elapsed -= pause;
+    if elapsed < travel {
+        return cells_from((elapsed * speed).floor().min(overflow));
+    }
+    elapsed -= travel;
+    if elapsed < pause {
+        return cells_from(overflow);
+    }
+    elapsed -= pause;
+    cells_from(overflow - (elapsed * speed).floor())
+}
+
+fn loop_offset(strip: f64, speed: f64, pause: f64, seconds: f64) -> usize {
+    let lap = pause + strip / speed;
+    let elapsed = seconds % lap;
+    if elapsed < pause {
+        return 0;
+    }
+    let travelled = ((elapsed - pause) * speed).floor();
+    cells_from(travelled.min(strip - 1.0))
+}
+
+/// Where one line of text goes: the column and row of its first cell, and how many cells wide its
+/// window is. The column may lie left of the grid and the row off it; drawing clips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextLine {
+    /// Column of the first cell.
+    pub x: i32,
+    /// Row of the line.
+    pub y: i32,
+    /// Width of the window in cells.
+    pub width_cells: u32,
+}
+
+/// The colors and ellipsis for one-line text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    /// Color of the glyphs.
+    pub foreground: Color,
+    /// Color behind the glyphs.
+    pub background: Color,
+    /// Character that marks where text is cut off or hidden.
+    pub ellipsis: char,
+}
+
+impl TextStyle {
+    /// A style with the given colors and the [`DEFAULT_ELLIPSIS`].
+    pub const fn new(foreground: Color, background: Color) -> Self {
+        Self {
+            foreground,
+            background,
+            ellipsis: DEFAULT_ELLIPSIS,
+        }
+    }
+
+    /// A copy with another ellipsis character.
+    #[must_use]
+    pub const fn with_ellipsis(self, ellipsis: char) -> Self {
+        Self { ellipsis, ..self }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line_texts(layout: &WrapLayout, text: &str) -> Vec<String> {
+        (0..layout.line_count())
+            .filter_map(|line| {
+                let laid_out = layout.line(line)?;
+                Some(text[laid_out.start..laid_out.end].to_owned())
+            })
+            .collect()
+    }
+
+    fn wrap(text: &str, rules: &WrapRules) -> Vec<String> {
+        let mut layout = WrapLayout::default();
+        layout.lay_out(text, rules);
+        line_texts(&layout, text)
+    }
+
+    fn laid_out(text: &str, rules: &WrapRules) -> WrapLayout {
+        let mut layout = WrapLayout::default();
+        layout.lay_out(text, rules);
+        layout
+    }
+
+    fn assert_position(
+        layout: &WrapLayout,
+        index: usize,
+        affinity: WrapAffinity,
+        line: usize,
+        column: i32,
+    ) {
+        assert_eq!(
+            layout.line_of_index(index, affinity),
+            Some(line),
+            "line of {index}"
+        );
+        assert_eq!(
+            layout.column_of_index(index, affinity),
+            Some(column),
+            "column of {index}"
+        );
+    }
+
+    #[test]
+    fn before_the_first_lay_out_there_are_no_lines() {
+        let layout = WrapLayout::default();
+        assert_eq!(layout.line_count(), 0);
+        assert!(layout.rules().is_none());
+        assert!(!layout.is_truncated());
+        assert_eq!(layout.line_of_index(0, WrapAffinity::default()), None);
+        assert_eq!(layout.column_of_index(0, WrapAffinity::default()), None);
+        assert_eq!(layout.index_at(0, 0), None);
+    }
+
+    #[test]
+    fn words_wrap_at_spaces() {
+        assert_eq!(
+            wrap("the quick brown fox", &WrapRules::between(0, 9)),
+            ["the quick", "brown fox"]
+        );
+    }
+
+    #[test]
+    fn a_long_word_is_split_and_fills_the_line() {
+        assert_eq!(
+            wrap("abcdefghij", &WrapRules::between(0, 3)),
+            ["abcd", "efgh", "ij"]
+        );
+    }
+
+    #[test]
+    fn character_mode_fills_each_line() {
+        let rules = WrapRules::between(0, 3).with_break_mode(BreakMode::Character);
+        assert_eq!(wrap("ab cd ef", &rules), ["ab c", "d ef"]);
+    }
+
+    #[test]
+    fn spaces_at_the_wrap_point_are_dropped() {
+        let rules = WrapRules::between(0, 3);
+        assert_eq!(wrap("aaaa  bbbb", &rules), ["aaaa", "bbbb"]);
+        assert_eq!(wrap("ab   cd", &rules), ["ab", "cd"]);
+        assert_eq!(wrap("aaaa  \nbbbb", &rules), ["aaaa", "bbbb"]);
+    }
+
+    #[test]
+    fn a_paragraph_indent_after_a_newline_is_kept() {
+        assert_eq!(wrap("ab\n  cd", &WrapRules::between(0, 9)), ["ab", "  cd"]);
+    }
+
+    #[test]
+    fn newline_and_carriage_return_line_feed_both_break() {
+        assert_eq!(
+            wrap("ab\ncd\r\nef", &WrapRules::between(0, 9)),
+            ["ab", "cd", "ef"]
+        );
+    }
+
+    #[test]
+    fn consecutive_newlines_give_empty_lines() {
+        assert_eq!(wrap("a\n\nb", &WrapRules::between(0, 9)), ["a", "", "b"]);
+    }
+
+    #[test]
+    fn a_trailing_newline_adds_no_line() {
+        let rules = WrapRules::between(0, 9);
+        assert_eq!(wrap("a\n", &rules), ["a"]);
+        assert_eq!(wrap("a\r\n", &rules), ["a"]);
+    }
+
+    #[test]
+    fn empty_text_gives_no_lines() {
+        assert!(wrap("", &WrapRules::between(0, 9)).is_empty());
+    }
+
+    #[test]
+    fn only_the_very_first_line_uses_the_first_line_columns() {
+        let rules = WrapRules::between(5, 9).with_wrapped_line_columns(0, 9);
+        let text = "abcde fghij\nklm";
+        let layout = laid_out(text, &rules);
+        assert_eq!(line_texts(&layout, text), ["abcde", "fghij", "klm"]);
+        let columns = |line: usize| {
+            layout
+                .line(line)
+                .map(|laid_out| (laid_out.start_column, laid_out.end_column))
+        };
+        assert_eq!(columns(0), Some((5, 9)));
+        assert_eq!(columns(1).map(|pair| pair.0), Some(0));
+        assert_eq!(columns(2), Some((0, 9)));
+    }
+
+    #[test]
+    fn the_line_limit_cuts_text_and_marks_the_layout_truncated() {
+        let text = "one two three four";
+        let layout = laid_out(text, &WrapRules::between(0, 7).with_maximum_lines(2));
+        assert_eq!(line_texts(&layout, text), ["one two", "three"]);
+        assert!(layout.is_truncated());
+    }
+
+    #[test]
+    fn the_last_line_leaves_room_for_the_ellipsis_and_trims_trailing_spaces() {
+        let text = "abcd efgh";
+        let rules = WrapRules::between(0, 5)
+            .with_maximum_lines(1)
+            .with_break_mode(BreakMode::Character);
+        let layout = laid_out(text, &rules);
+        assert_eq!(line_texts(&layout, text), ["abcd"]);
+        assert!(layout.is_truncated());
+    }
+
+    #[test]
+    fn remaining_spaces_and_newlines_do_not_truncate() {
+        let text = "ab\n  \n";
+        let layout = laid_out(text, &WrapRules::between(0, 9).with_maximum_lines(1));
+        assert_eq!(line_texts(&layout, text), ["ab"]);
+        assert!(!layout.is_truncated());
+    }
+
+    #[test]
+    fn a_width_one_line_keeps_only_the_ellipsis() {
+        let text = "abc";
+        let layout = laid_out(text, &WrapRules::between(0, 0).with_maximum_lines(1));
+        assert_eq!(line_texts(&layout, text), [""]);
+        assert!(layout.is_truncated());
+    }
+
+    #[test]
+    fn a_line_limit_of_zero_counts_as_one() {
+        let text = "ab cd";
+        let layout = laid_out(text, &WrapRules::between(0, 1).with_maximum_lines(0));
+        assert_eq!(layout.line_count(), 1);
+        assert!(layout.is_truncated());
+    }
+
+    #[test]
+    fn an_end_column_before_the_start_column_gives_a_one_cell_line() {
+        assert_eq!(wrap("abc", &WrapRules::between(4, 2)), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn laying_out_again_replaces_the_earlier_result() {
+        let mut layout = WrapLayout::default();
+        layout.lay_out(
+            "one two three four",
+            &WrapRules::between(0, 2).with_maximum_lines(2),
+        );
+        layout.lay_out("ab", &WrapRules::between(0, 9));
+        assert_eq!(line_texts(&layout, "ab"), ["ab"]);
+        assert!(!layout.is_truncated());
+    }
+
+    #[test]
+    fn many_lines_are_all_kept() {
+        let text = format!("{}b", "a\n".repeat(100));
+        let layout = laid_out(&text, &WrapRules::between(0, 9));
+        assert_eq!(layout.line_count(), 101);
+        assert_eq!(
+            layout.line(100).map(|line| line.start),
+            Some(text.len() - 1)
+        );
+    }
+
+    #[test]
+    fn multibyte_characters_take_one_cell_and_offsets_are_bytes() {
+        let text = "😀😁😂";
+        let layout = laid_out(text, &WrapRules::between(0, 1));
+        assert_eq!(line_texts(&layout, text), ["😀😁", "😂"]);
+        assert_eq!(layout.line(0).map(|line| line.end), Some(8));
+    }
+
+    #[test]
+    fn a_bad_line_gives_none() {
+        let layout = laid_out("ab", &WrapRules::between(0, 9));
+        assert_eq!(layout.line(1), None);
+        assert_eq!(
+            layout.line(0),
+            Some(WrappedLine {
+                start: 0,
+                end: 2,
+                start_column: 0,
+                end_column: 9
+            })
+        );
+    }
+
+    #[test]
+    fn a_soft_wrap_defaults_to_the_next_line_start() {
+        let layout = laid_out("hello world", &WrapRules::between(0, 4));
+        let next = WrapAffinity::NextLineStart;
+        assert_position(&layout, 0, next, 0, 0);
+        assert_position(&layout, 4, next, 0, 4);
+        assert_position(&layout, 5, next, 1, 0);
+        assert_position(&layout, 6, next, 1, 0);
+        assert_position(&layout, 11, next, 1, 5);
+        assert_eq!(layout.line_of_index(5, WrapAffinity::default()), Some(1));
+        assert_eq!(layout.column_of_index(5, WrapAffinity::default()), Some(0));
+    }
+
+    #[test]
+    fn line_end_affinity_keeps_a_soft_wrap_on_the_earlier_line() {
+        let layout = laid_out("hello world", &WrapRules::between(0, 4));
+        let end = WrapAffinity::LineEnd;
+        assert_position(&layout, 5, end, 0, 5);
+        assert_position(&layout, 6, end, 0, 5);
+        assert_position(&layout, 7, end, 1, 1);
+    }
+
+    #[test]
+    fn a_character_wrap_without_dropped_spaces_follows_the_affinity() {
+        let rules = WrapRules::between(0, 2).with_break_mode(BreakMode::Character);
+        let layout = laid_out("abcdef", &rules);
+        assert_position(&layout, 3, WrapAffinity::NextLineStart, 1, 0);
+        assert_position(&layout, 3, WrapAffinity::LineEnd, 0, 3);
+    }
+
+    #[test]
+    fn a_hard_newline_stays_on_its_line_whatever_the_affinity() {
+        let layout = laid_out("ab\ncd", &WrapRules::between(0, 9));
+        for affinity in [WrapAffinity::NextLineStart, WrapAffinity::LineEnd] {
+            assert_position(&layout, 2, affinity, 0, 2);
+            assert_position(&layout, 3, affinity, 1, 0);
+        }
+    }
+
+    #[test]
+    fn a_hard_newline_after_dropped_spaces_stays_on_its_line() {
+        let layout = laid_out("abc  \nd", &WrapRules::between(0, 2));
+        assert_position(&layout, 4, WrapAffinity::NextLineStart, 0, 3);
+        assert_position(&layout, 6, WrapAffinity::NextLineStart, 1, 0);
+        assert_position(&layout, 6, WrapAffinity::LineEnd, 1, 0);
+    }
+
+    #[test]
+    fn a_trailing_newline_maps_to_the_last_line_end() {
+        let layout = laid_out("ab\n", &WrapRules::between(0, 9));
+        assert_position(&layout, 3, WrapAffinity::NextLineStart, 0, 2);
+    }
+
+    #[test]
+    fn a_multibyte_character_counts_as_one_column() {
+        let layout = laid_out("a😀b", &WrapRules::between(0, 9));
+        let next = WrapAffinity::NextLineStart;
+        assert_position(&layout, 1, next, 0, 1);
+        assert_position(&layout, 5, next, 0, 2);
+        assert_position(&layout, 6, next, 0, 3);
+        assert_eq!(layout.index_at(0, 2), Some(5));
+        assert_eq!(layout.line_of_index(2, WrapAffinity::default()), None);
+        assert_eq!(layout.column_of_index(3, WrapAffinity::default()), None);
+    }
+
+    #[test]
+    fn a_truncated_layout_maps_cut_text_to_the_last_line_end() {
+        let layout = laid_out(
+            "hello world",
+            &WrapRules::between(0, 4).with_maximum_lines(1),
+        );
+        assert_position(&layout, 8, WrapAffinity::NextLineStart, 0, 4);
+        assert_position(&layout, 11, WrapAffinity::NextLineStart, 0, 4);
+    }
+
+    #[test]
+    fn a_column_counts_from_the_line_start_column() {
+        let layout = laid_out("hello world", &WrapRules::between(3, 7));
+        assert_position(&layout, 2, WrapAffinity::NextLineStart, 0, 5);
+        assert_position(&layout, 8, WrapAffinity::NextLineStart, 1, 5);
+    }
+
+    #[test]
+    fn index_at_holds_the_column_to_the_line() {
+        let layout = laid_out("hello world", &WrapRules::between(0, 4));
+        assert_eq!(layout.index_at(1, 2), Some(8));
+        assert_eq!(layout.index_at(0, -3), Some(0));
+        assert_eq!(layout.index_at(0, 99), Some(5));
+        assert_eq!(layout.index_at(1, 99), Some(11));
+        assert_eq!(layout.index_at(1, 0), Some(6));
+        assert_eq!(layout.index_at(2, 0), None);
+        assert_eq!(layout.index_at(0, i32::MIN), Some(0));
+        assert_eq!(layout.index_at(0, i32::MAX), Some(5));
+    }
+
+    #[test]
+    fn empty_text_has_a_virtual_line_zero() {
+        let layout = laid_out("", &WrapRules::between(2, 9));
+        assert_position(&layout, 0, WrapAffinity::NextLineStart, 0, 2);
+        assert_eq!(layout.index_at(0, 5), Some(0));
+        assert_eq!(layout.index_at(1, 0), None);
+    }
+
+    #[test]
+    fn an_index_past_the_text_gives_none() {
+        let layout = laid_out("ab", &WrapRules::between(0, 9));
+        let default = WrapAffinity::default();
+        assert_eq!(layout.line_of_index(3, default), None);
+        assert_eq!(layout.column_of_index(3, default), None);
+        assert_eq!(layout.line_of_index(usize::MAX, default), None);
+    }
+
+    #[test]
+    fn a_custom_ellipsis_is_kept_in_the_rules() {
+        let rules = WrapRules::between(0, 3).with_ellipsis('~');
+        assert_eq!(rules.ellipsis(), '~');
+        assert_eq!(WrapRules::between(0, 3).ellipsis(), DEFAULT_ELLIPSIS);
+    }
+
+    fn offset_of(scroll: &TextScroll, seconds: f32) -> usize {
+        scroll.offset_cells(10, 4, seconds)
+    }
+
+    #[test]
+    fn invalid_scroll_values_give_a_scroll_that_does_not_move() {
+        for scroll in [
+            TextScroll::back_and_forth(0.0, 1.0),
+            TextScroll::back_and_forth(-1.0, 1.0),
+            TextScroll::back_and_forth(f32::NAN, 1.0),
+            TextScroll::looping(f32::INFINITY, 0.0, 2),
+        ] {
+            assert_eq!(offset_of(&scroll, 3.0), 0);
+        }
+        assert_eq!(
+            TextScroll::back_and_forth(2.0, -0.5),
+            TextScroll::back_and_forth(2.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn an_invalid_time_gives_zero() {
+        let back = TextScroll::back_and_forth(2.0, 0.0);
+        let looping = TextScroll::looping(2.0, 0.0, 2);
+        for seconds in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            assert_eq!(offset_of(&back, seconds), 0);
+            assert_eq!(offset_of(&looping, seconds), 0);
+        }
+    }
+
+    #[test]
+    fn text_that_fits_never_scrolls() {
+        let back = TextScroll::back_and_forth(2.0, 0.0);
+        let looping = TextScroll::looping(2.0, 0.0, 2);
+        assert_eq!(back.offset_cells(4, 4, 3.0), 0);
+        assert_eq!(looping.offset_cells(4, 4, 3.0), 0);
+        assert_eq!(looping.offset_cells(0, 0, 3.0), 0);
+    }
+
+    #[test]
+    fn back_and_forth_follows_each_phase() {
+        let scroll = TextScroll::back_and_forth(2.0, 1.0);
+        // Overflow 6, travel 3 s, cycle 8 s.
+        let expected = [
+            (0.5, 0),
+            (1.0, 0),
+            (1.5, 1),
+            (2.0, 2),
+            (3.9, 5),
+            (4.0, 6),
+            (4.9, 6),
+            (5.0, 6),
+            (5.5, 5),
+            (7.9, 1),
+            (8.0, 0),
+            (8.5, 0),
+            (10.0, 2),
+        ];
+        for (seconds, offset) in expected {
+            assert_eq!(offset_of(&scroll, seconds), offset, "at {seconds}");
+        }
+    }
+
+    #[test]
+    fn back_and_forth_without_a_pause_turns_at_once() {
+        let scroll = TextScroll::back_and_forth(2.0, 0.0);
+        assert_eq!(offset_of(&scroll, 0.0), 0);
+        assert_eq!(offset_of(&scroll, 3.0), 6);
+        assert_eq!(offset_of(&scroll, 4.0), 4);
+        assert_eq!(offset_of(&scroll, 6.0), 0);
+    }
+
+    #[test]
+    fn a_loop_follows_pause_travel_and_wrap() {
+        let scroll = TextScroll::looping(2.0, 1.0, 2);
+        // Strip 12 cells, lap 1 s pause plus 6 s travel.
+        let expected = [
+            (0.5, 0),
+            (1.0, 0),
+            (1.5, 1),
+            (3.0, 4),
+            (6.9, 11),
+            (7.0, 0),
+            (8.5, 1),
+        ];
+        for (seconds, offset) in expected {
+            assert_eq!(offset_of(&scroll, seconds), offset, "at {seconds}");
+        }
+    }
+
+    #[test]
+    fn a_loop_with_no_gap_stays_below_the_text_length() {
+        let scroll = TextScroll::looping(100.0, 0.0, 0);
+        assert_eq!(offset_of(&scroll, 0.099), 9);
+        assert_eq!(offset_of(&scroll, 0.1), 0);
+    }
+
+    #[test]
+    fn a_loop_with_a_huge_gap_does_not_overflow() {
+        let scroll = TextScroll::looping(1000.0, 0.0, u32::MAX);
+        assert_eq!(offset_of(&scroll, 1_000_000.0), 1_000_000_000);
+        let strip = 10 + u64::from(u32::MAX);
+        for seconds in [0.0, 1.0, 3e6, 1e9, f32::MAX] {
+            let offset = offset_of(&scroll, seconds);
+            assert!((offset as u64) < strip, "offset {offset} at {seconds}");
+        }
+    }
+}

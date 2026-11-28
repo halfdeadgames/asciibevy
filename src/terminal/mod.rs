@@ -97,6 +97,7 @@ pub mod picking;
 mod shape;
 // Public so `LAYER_DEPTH_STEP` stays reachable by path without an unused re-export.
 pub mod stack;
+mod text_layout;
 
 use bevy::{
     app::MainScheduleOrder, asset::AssetEventSystems, ecs::schedule::ScheduleLabel, prelude::*,
@@ -121,6 +122,10 @@ pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use picking::{GridPointer, LayerHit};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};
 pub use stack::{GridStack, GridStackCommands};
+pub use text_layout::{
+    BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, TextStyle, WrapAffinity, WrapLayout,
+    WrapRules, WrappedLine,
+};
 
 /// A startup schedule that runs once, before every other startup schedule and before the first
 /// state transition. The fonts load here, so grids spawned in `OnEnter` of the initial state, or

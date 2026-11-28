@@ -57,16 +57,19 @@ pub enum DemoMenu {
     JunctionGallery,
     /// Pointer and input demos.
     Input,
+    /// Text layout demos.
+    Text,
 }
 
 impl DemoMenu {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Top,
         Self::Fonts,
         Self::BoxesAndBorders,
         Self::Drawing,
         Self::JunctionGallery,
         Self::Input,
+        Self::Text,
     ];
 }
 
@@ -111,10 +114,12 @@ pub enum DemoScene {
     PointerPicking,
     /// Picking through a second camera that covers the right half of the window.
     ViewportPicking,
+    /// Wrapped, cut-off, and scrolling text, and a caret moving through wrapped lines.
+    WordWrap,
 }
 
 impl DemoScene {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -134,6 +139,7 @@ impl DemoScene {
         Self::ColorGradients,
         Self::PointerPicking,
         Self::ViewportPicking,
+        Self::WordWrap,
     ];
 }
 
@@ -296,6 +302,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 submenu("Boxes and borders", DemoMenu::BoxesAndBorders),
                 submenu("Drawing", DemoMenu::Drawing),
                 submenu("Input", DemoMenu::Input),
+                submenu("Text", DemoMenu::Text),
             ],
         },
         MenuNode {
@@ -347,6 +354,11 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Pointer picking", DemoScene::PointerPicking),
                 scene("Viewport picking", DemoScene::ViewportPicking),
             ],
+        },
+        MenuNode {
+            id: DemoMenu::Text,
+            title: "Text",
+            entries: &[scene("Word wrap", DemoScene::WordWrap)],
         },
     ],
 };
@@ -434,6 +446,7 @@ pub struct MenuSelections {
     drawing: usize,
     junction_gallery: usize,
     input: usize,
+    text: usize,
 }
 
 impl MenuSelections {
@@ -447,6 +460,7 @@ impl MenuSelections {
             DemoMenu::Drawing => self.drawing,
             DemoMenu::JunctionGallery => self.junction_gallery,
             DemoMenu::Input => self.input,
+            DemoMenu::Text => self.text,
         };
         let entry_count = DEMO_TREE.menu(menu).map_or(0, |node| node.entries.len());
         stored.min(entry_count.saturating_sub(1))
@@ -460,6 +474,7 @@ impl MenuSelections {
             DemoMenu::Drawing => &mut self.drawing,
             DemoMenu::JunctionGallery => &mut self.junction_gallery,
             DemoMenu::Input => &mut self.input,
+            DemoMenu::Text => &mut self.text,
         };
         *slot = index;
     }

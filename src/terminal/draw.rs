@@ -24,6 +24,7 @@ use super::{
     grid::{Cell, GridCanvas, GridWriterItem},
     line::{LineSteps, line_cells},
     shape::{CellShape, ShapeFill, shape_cells_within},
+    text_layout::{DEFAULT_ELLIPSIS, TextLine, TextScroll, TextStyle, WrapLayout, WrapRules},
 };
 
 /// A rectangle of cells with its top-left corner at `x`, `y`.
@@ -446,6 +447,149 @@ pub trait DrawTarget {
             };
             self.set(x, y, painted);
         }
+    }
+
+    /// Writes one line of text into a window of `line.width_cells` cells, one character per cell.
+    ///
+    /// Text that fits is written and the rest of the window is filled with spaces. Text that does
+    /// not fit shows its first `width - 1` characters and the style's ellipsis in the last cell;
+    /// a window of width 1 shows only the ellipsis, and one of width 0 draws nothing. Cells
+    /// outside the grid are skipped, and the window keeps its layout when it starts left of the
+    /// grid, so the same cells show as would unclipped.
+    fn write_truncated_text(&mut self, line: TextLine, text: &str, style: TextStyle) {
+        let width = line.width_cells;
+        let is_truncated = text.chars().count() > width as usize;
+        let window = visible_window_cells(line, self.width());
+        let mut glyphs = text.chars().skip(window.start as usize);
+        for window_cell in window {
+            let glyph = glyphs.next().unwrap_or(' ');
+            let shown = if is_truncated && window_cell == width - 1 {
+                style.ellipsis
+            } else {
+                glyph
+            };
+            let cell = Cell::new(shown, style.foreground, style.background);
+            set_window_cell(self, line, window_cell, cell);
+        }
+    }
+
+    /// Writes one line of text into a window of `line.width_cells` cells, moving the text over
+    /// time when it does not fit.
+    ///
+    /// Text that fits is written like [`write_truncated_text`](Self::write_truncated_text) and
+    /// `scroll` is not consulted. Otherwise the window shows the part of the text chosen by
+    /// [`TextScroll::offset_cells`] for `seconds_since_start`. The style's ellipsis replaces the
+    /// leftmost window cell when text is hidden on the left, and the rightmost when text is hidden
+    /// on the right. With a width of 1 the ellipsis shows if either side hides text. The caller
+    /// owns the clock: restart it when the text or width changes. Cells outside the grid are
+    /// skipped.
+    fn write_scrolling_text(
+        &mut self,
+        line: TextLine,
+        text: &str,
+        scroll: &TextScroll,
+        seconds_since_start: f32,
+        style: TextStyle,
+    ) {
+        let text_cells = text.chars().count();
+        let width = line.width_cells as usize;
+        if text_cells <= width {
+            self.write_truncated_text(line, text, style);
+            return;
+        }
+        let offset = scroll.offset_cells(text_cells, width, seconds_since_start);
+        let strip = scroll.strip_cells(text_cells);
+        let hidden_before = scroll.has_text_before(offset, text_cells);
+        let hidden_after = scroll.has_text_after(offset, width, text_cells);
+        let window = visible_window_cells(line, self.width());
+        let mut strip_cell = (offset + window.start as usize) % strip;
+        let characters_from = |skipped: usize| text.chars().skip(skipped);
+        let mut glyphs = characters_from(strip_cell);
+        for window_cell in window {
+            let glyph = if strip_cell < text_cells {
+                glyphs.next().unwrap_or(' ')
+            } else {
+                ' '
+            };
+            let is_ellipsis = (window_cell == 0 && hidden_before)
+                || (window_cell as usize + 1 == width && hidden_after);
+            let shown = if is_ellipsis { style.ellipsis } else { glyph };
+            let cell = Cell::new(shown, style.foreground, style.background);
+            set_window_cell(self, line, window_cell, cell);
+            strip_cell += 1;
+            if strip_cell == strip {
+                strip_cell = 0;
+                glyphs = characters_from(0);
+            }
+        }
+    }
+
+    /// Draws a text that `layout` wrapped, one line per row: line `n` goes on row `top_row + n`.
+    ///
+    /// The text drawn is the layout's own copy of the text given to [`WrapLayout::lay_out`].
+    /// Every cell of each line's area, from its start column to its end column, is written: cells
+    /// without text get a space. When the layout is truncated, the ellipsis of its rules is
+    /// written in the cell right after the content of the last line. Rows past the line count
+    /// are not touched, and cells and rows outside the grid are skipped. A layout that was never
+    /// laid out draws nothing.
+    fn write_wrapped_text(
+        &mut self,
+        top_row: i32,
+        layout: &WrapLayout,
+        foreground: Color,
+        background: Color,
+    ) {
+        let text = layout.text();
+        let ellipsis = layout.rules().map_or(DEFAULT_ELLIPSIS, WrapRules::ellipsis);
+        let line_count = layout.line_count();
+        for (line_number, line) in layout.lines().iter().enumerate() {
+            let offset = i64::try_from(line_number).unwrap_or(i64::MAX);
+            let row = i64::from(top_row).saturating_add(offset);
+            let Some(y) = position_on_grid(row, self.height()) else {
+                continue;
+            };
+            let content = text.get(line.start..line.end).unwrap_or_default();
+            let ends_with_ellipsis = layout.is_truncated() && line_number + 1 == line_count;
+            let mut column = i64::from(line.start_column);
+            for glyph in content
+                .chars()
+                .chain(ends_with_ellipsis.then_some(ellipsis))
+            {
+                set_if_on_grid(self, column, y, Cell::new(glyph, foreground, background));
+                column += 1;
+            }
+            let last_column = i64::from(line.end_column).min(i64::from(self.width()) - 1);
+            for fill_column in column.max(0)..=last_column {
+                set_if_on_grid(self, fill_column, y, Cell::new(' ', foreground, background));
+            }
+        }
+    }
+}
+
+/// The window cells of `line` that can lie on a grid `grid_width` cells wide.
+fn visible_window_cells(line: TextLine, grid_width: u32) -> Range<u32> {
+    let first = clamp_to_u32(-i64::from(line.x));
+    let end = (i64::from(grid_width) - i64::from(line.x)).min(i64::from(line.width_cells));
+    first..clamp_to_u32(end)
+}
+
+/// Sets window cell `window_cell` of `line`, unless it lies outside the grid.
+fn set_window_cell<T: DrawTarget + ?Sized>(
+    target: &mut T,
+    line: TextLine,
+    window_cell: u32,
+    cell: Cell,
+) {
+    let column = i64::from(line.x) + i64::from(window_cell);
+    if let Some(y) = position_on_grid(i64::from(line.y), target.height()) {
+        set_if_on_grid(target, column, y, cell);
+    }
+}
+
+/// Sets the cell at `column`, `y` unless `column` lies outside the grid.
+fn set_if_on_grid<T: DrawTarget + ?Sized>(target: &mut T, column: i64, y: u32, cell: Cell) {
+    if let Some(x) = position_on_grid(column, target.width()) {
+        target.set(x, y, cell);
     }
 }
 
@@ -2425,5 +2569,170 @@ mod tests {
             .expect("grid has DirtyCells");
         // Moving right walks from the right, so index 1 is written before index 0.
         assert_eq!(dirty.pending(), &PendingCells::Indices(vec![1, 0]));
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    use crate::terminal::text_layout::BreakMode;
+
+    const FILL: char = 'x';
+
+    fn canvas(width: u32, height: u32) -> GridCanvas {
+        GridCanvas::new(width, height, Cell::new(FILL, Color::WHITE, Color::BLACK))
+    }
+
+    fn style() -> TextStyle {
+        TextStyle::new(Color::WHITE, Color::BLACK)
+    }
+
+    fn row_text(canvas: &GridCanvas, y: u32) -> String {
+        (0..canvas.width())
+            .map(|x| canvas.get(x, y).map_or('?', |cell| cell.glyph))
+            .collect()
+    }
+
+    fn line(x: i32, y: i32, width_cells: u32) -> TextLine {
+        TextLine { x, y, width_cells }
+    }
+
+    #[test]
+    fn truncated_text_that_fits_is_padded_with_spaces() {
+        let mut target = canvas(8, 1);
+        target.write_truncated_text(line(1, 0, 5), "ab", style());
+        assert_eq!(row_text(&target, 0), "xab   xx");
+    }
+
+    #[test]
+    fn truncated_text_ends_in_the_ellipsis() {
+        let mut target = canvas(8, 1);
+        target.write_truncated_text(line(0, 0, 5), "abcdefgh", style());
+        assert_eq!(row_text(&target, 0), "abcd…xxx");
+    }
+
+    #[test]
+    fn truncated_text_in_a_window_of_one_shows_only_the_ellipsis() {
+        let mut target = canvas(4, 1);
+        target.write_truncated_text(line(1, 0, 1), "abc", style());
+        assert_eq!(row_text(&target, 0), "x…xx");
+    }
+
+    #[test]
+    fn truncated_text_in_a_window_of_zero_draws_nothing() {
+        let mut target = canvas(4, 1);
+        target.write_truncated_text(line(1, 0, 0), "abc", style());
+        assert_eq!(row_text(&target, 0), "xxxx");
+    }
+
+    #[test]
+    fn truncated_text_is_clipped_like_a_window() {
+        let mut target = canvas(4, 2);
+        target.write_truncated_text(line(-2, 0, 5), "abcdefgh", style());
+        assert_eq!(row_text(&target, 0), "cd…x");
+        target.write_truncated_text(line(0, 5, 4), "abc", style());
+        target.write_truncated_text(line(i32::MAX, 1, 4), "abc", style());
+        assert_eq!(row_text(&target, 1), "xxxx");
+        // A huge window that starts far left of the grid still reaches it, and holds only spaces.
+        target.write_truncated_text(line(i32::MIN, 1, u32::MAX), "abc", style());
+        assert_eq!(row_text(&target, 1), "    ");
+    }
+
+    #[test]
+    fn scrolling_text_that_fits_does_not_scroll() {
+        let mut target = canvas(7, 1);
+        let scroll = TextScroll::back_and_forth(1.0, 0.0);
+        target.write_scrolling_text(line(0, 0, 5), "ab", &scroll, 3.0, style());
+        assert_eq!(row_text(&target, 0), "ab   xx");
+    }
+
+    #[test]
+    fn back_and_forth_text_marks_the_hidden_sides() {
+        let scroll = TextScroll::back_and_forth(1.0, 0.0);
+        for (seconds, expected) in [(0.0, "abc…"), (2.0, "…de…"), (4.0, "…fgh")] {
+            let mut target = canvas(4, 1);
+            target.write_scrolling_text(line(0, 0, 4), "abcdefgh", &scroll, seconds, style());
+            assert_eq!(row_text(&target, 0), expected, "at {seconds}");
+        }
+    }
+
+    #[test]
+    fn looping_text_wraps_around_after_the_gap() {
+        let scroll = TextScroll::looping(1.0, 0.0, 2);
+        for (seconds, expected) in [(0.0, "ab…"), (1.0, "…cd"), (4.0, "… …")] {
+            let mut target = canvas(3, 1);
+            target.write_scrolling_text(line(0, 0, 3), "abcd", &scroll, seconds, style());
+            assert_eq!(row_text(&target, 0), expected, "at {seconds}");
+        }
+    }
+
+    #[test]
+    fn scrolling_text_uses_the_style_ellipsis() {
+        let mut target = canvas(4, 1);
+        let scroll = TextScroll::back_and_forth(1.0, 0.0);
+        let tilde_style = style().with_ellipsis('~');
+        target.write_scrolling_text(line(0, 0, 4), "abcdefgh", &scroll, 0.0, tilde_style);
+        assert_eq!(row_text(&target, 0), "abc~");
+    }
+
+    #[test]
+    fn wrapped_text_fills_each_line_area_and_leaves_other_cells() {
+        let mut layout = WrapLayout::default();
+        let text = "the quick brown fox";
+        layout.lay_out(text, &WrapRules::between(1, 10));
+        let mut target = canvas(12, 4);
+        target.write_wrapped_text(1, &layout, Color::WHITE, Color::BLACK);
+        assert_eq!(row_text(&target, 0), "xxxxxxxxxxxx");
+        assert_eq!(row_text(&target, 1), "xthe quick x");
+        assert_eq!(row_text(&target, 2), "xbrown fox x");
+        assert_eq!(row_text(&target, 3), "xxxxxxxxxxxx");
+    }
+
+    #[test]
+    fn truncated_wrapped_text_ends_in_the_ellipsis() {
+        let mut layout = WrapLayout::default();
+        let text = "one two three four";
+        layout.lay_out(text, &WrapRules::between(0, 7).with_maximum_lines(2));
+        let mut target = canvas(8, 2);
+        target.write_wrapped_text(0, &layout, Color::WHITE, Color::BLACK);
+        assert_eq!(row_text(&target, 0), "one two ");
+        assert_eq!(row_text(&target, 1), "three…  ");
+    }
+
+    #[test]
+    fn wrapped_text_uses_the_ellipsis_of_the_rules() {
+        let mut layout = WrapLayout::default();
+        let text = "abcdef";
+        layout.lay_out(
+            text,
+            &WrapRules::between(0, 2)
+                .with_maximum_lines(1)
+                .with_ellipsis('~'),
+        );
+        let mut target = canvas(3, 1);
+        target.write_wrapped_text(0, &layout, Color::WHITE, Color::BLACK);
+        assert_eq!(row_text(&target, 0), "ab~");
+    }
+
+    #[test]
+    fn wrapped_text_clips_rows_and_columns() {
+        let mut layout = WrapLayout::default();
+        let text = "the quick brown fox";
+        let rules = WrapRules::between(-3, 2).with_break_mode(BreakMode::Character);
+        layout.lay_out(text, &rules);
+        let mut target = canvas(3, 1);
+        target.write_wrapped_text(-1, &layout, Color::WHITE, Color::BLACK);
+        assert_eq!(row_text(&target, 0), " br");
+        target.write_wrapped_text(i32::MAX, &layout, Color::WHITE, Color::BLACK);
+        target.write_wrapped_text(i32::MIN, &layout, Color::WHITE, Color::BLACK);
+        assert_eq!(row_text(&target, 0), " br");
+    }
+
+    #[test]
+    fn a_layout_that_was_never_laid_out_draws_nothing() {
+        let layout = WrapLayout::default();
+        let mut target = canvas(3, 1);
+        target.write_wrapped_text(0, &layout, Color::WHITE, Color::BLACK);
+        assert_eq!(row_text(&target, 0), "xxx");
     }
 }

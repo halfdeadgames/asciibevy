@@ -1,0 +1,48 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":2,"column":1,"length":25},"equals":"The quick brown fox jumps"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":3,"column":1,"length":27},"equals":"over the lazy dog and keeps"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":4,"column":1,"length":17},"equals":"running far away."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":2,"column":41,"length":28},"equals":"The quick brown fox jumps ov"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":3,"column":41,"length":28},"equals":"er the lazy dog and keeps ru"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":4,"column":41,"length":15},"equals":"nning far away."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":6,"column":1,"length":31},"equals":"Two lines at most, cut off: yes"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":8,"column":1,"length":28},"equals":"over the lazy dog and keeps…"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":7,"column":41,"length":25},"equals":"The quick brown fox jumps"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":8,"column":45,"length":21},"equals":"over the lazy dog and"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":9,"column":45,"length":23},"equals":"keeps running far away."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":17,"column":1,"length":21},"equals":"Pack my box with five"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":18,"column":1,"length":21},"equals":"dozen liquor jugs and"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":19,"column":1,"length":24},"equals":"then wave goodbye to the"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":20,"column":1,"length":9},"equals":"old town."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":22,"column":1,"length":55},"equals":"Caret byte 22, line 1, column 1, affinity NextLineStart"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":23,"column":1,"length":43},"equals":"Caret line: bytes 22 to 43, columns 1 to 24"}
+{"command":"screenshot","path":"screenshots/word-wrap/01-start.png"}
+{"command":"key_tap","key":"KeyA"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":22,"column":1,"length":50},"equals":"Caret byte 22, line 0, column 22, affinity LineEnd"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":23,"column":1,"length":42},"equals":"Caret line: bytes 0 to 21, columns 1 to 24"}
+{"command":"screenshot","path":"screenshots/word-wrap/02-line-end-affinity.png"}
+{"command":"key_tap","key":"ArrowLeft"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":22,"column":1,"length":50},"equals":"Caret byte 21, line 0, column 22, affinity LineEnd"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":22,"column":1,"length":50},"equals":"Caret byte 43, line 1, column 22, affinity LineEnd"}
+{"command":"key_tap","key":"KeyA"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":22,"column":1,"length":55},"equals":"Caret byte 43, line 2, column 1, affinity NextLineStart"}
+{"command":"screenshot","path":"screenshots/word-wrap/03-next-line-start-affinity.png"}
+{"command":"key_tap","key":"ArrowUp"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Word wrap text","row":22,"column":1,"length":55},"equals":"Caret byte 22, line 1, column 1, affinity NextLineStart"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

@@ -1,0 +1,528 @@
+//! Wrapped, cut-off, and scrolling text: word and character mode side by side, a line limit that
+//! ends in an ellipsis, a hanging indent, two scrolling lines, and a caret that the arrow keys move
+//! through a wrapped paragraph. A toggles the caret's affinity at a soft wrap.
+//!
+//! All words go on the text layer, which has twice as many columns as the art layer under it.
+
+use std::fmt;
+
+use bevy::{input::common_conditions::input_just_pressed, prelude::*};
+use bevy_save_state::SaveStateAppExt;
+
+use crate::{
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    terminal::{
+        BreakMode, Cell, DEFAULT_ELLIPSIS, DrawTarget, GlyphFonts, GridCanvas, GridWriter,
+        TextLine, TextScroll, TextStyle, WrapAffinity, WrapLayout, WrapRules, WrappedLine,
+    },
+};
+
+const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::WordWrap);
+const NAME: &str = "Word wrap";
+const TEXT_NAME: &str = "Word wrap text";
+const ART_COLUMNS: u32 = 40;
+const ROWS: u32 = 26;
+const ART_FILL: Cell = Cell::new(' ', Color::WHITE, Color::srgb(0.07, 0.07, 0.12));
+const PANEL_BACKGROUND: Color = Color::BLACK;
+const STYLE: TextStyle = TextStyle::new(Color::WHITE, PANEL_BACKGROUND);
+
+const LEFT_START: i32 = 1;
+const LEFT_END: i32 = 28;
+const RIGHT_START: i32 = 41;
+const RIGHT_END: i32 = 68;
+const HANGING_START: i32 = 45;
+const CARET_END: i32 = 24;
+const LABEL_WIDTH: u32 = 38;
+const SCROLL_WIDTH: u32 = 40;
+const STATUS_WIDTH: u32 = 70;
+
+const MODE_LABEL_ROW: i32 = 1;
+const MODE_TOP_ROW: i32 = 2;
+const LIMIT_LABEL_ROW: i32 = 6;
+const LIMIT_TOP_ROW: i32 = 7;
+const BACK_LABEL_ROW: i32 = 11;
+const BACK_ROW: i32 = 12;
+const LOOP_LABEL_ROW: i32 = 13;
+const LOOP_ROW: i32 = 14;
+const CARET_LABEL_ROW: i32 = 16;
+const CARET_TOP_ROW: i32 = 17;
+const STATUS_ROW: i32 = 22;
+const LINE_ROW: i32 = 23;
+const HELP_ROW: i32 = 24;
+
+const WORD_TEXT: &str = "The quick brown fox jumps over the lazy dog and keeps running far away.";
+const SCROLL_TEXT: &str = "Scrolling text that is wider than its window moves back and forth.";
+const CARET_TEXT: &str =
+    "Pack my box with five dozen liquor jugs and then wave goodbye to the old town.";
+/// The start of the second line of the caret paragraph, a soft wrap where the affinity shows.
+const CARET_START: usize = 22;
+const LIMIT_LINES: usize = 2;
+const SCROLL_CELLS_PER_SECOND: f32 = 6.0;
+const SCROLL_PAUSE_SECONDS: f32 = 1.0;
+const LOOP_GAP_CELLS: u32 = 6;
+const LOOP_ELLIPSIS: char = '~';
+const HELP_TEXT: &str = "Left, Right, Up, and Down move the caret. A toggles the affinity.";
+
+/// What went wrong while drawing the scene.
+#[derive(Debug)]
+enum WordWrapError {
+    GridMissing,
+    CaretOutsideText,
+}
+
+impl fmt::Display for WordWrapError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GridMissing => write!(formatter, "the word wrap text grid is not spawned"),
+            Self::CaretOutsideText => {
+                write!(
+                    formatter,
+                    "the caret is not on a character of its paragraph"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for WordWrapError {}
+
+/// Where the caret is, which line it prefers at a soft wrap, and how long the scene has run.
+#[derive(Resource, Reflect, Clone, Debug, PartialEq)]
+#[reflect(Resource, Default)]
+struct WordWrapState {
+    /// Byte offset of the caret in the caret paragraph.
+    caret_index: usize,
+    affinity: WrapAffinity,
+    /// Seconds since the scene opened, which drives the scrolling lines. Fixed time, so a
+    /// savestate restores the same scroll offsets.
+    elapsed_seconds: f32,
+}
+
+impl Default for WordWrapState {
+    fn default() -> Self {
+        Self {
+            caret_index: CARET_START,
+            affinity: WrapAffinity::default(),
+            elapsed_seconds: 0.0,
+        }
+    }
+}
+
+/// The five layouts of the scene, kept between frames so that laying out again reuses their
+/// memory.
+#[derive(Default)]
+struct SceneLayouts {
+    word: WrapLayout,
+    character: WrapLayout,
+    limited: WrapLayout,
+    hanging: WrapLayout,
+    caret: WrapLayout,
+}
+
+fn word_rules() -> WrapRules {
+    WrapRules::between(LEFT_START, LEFT_END)
+}
+
+fn character_rules() -> WrapRules {
+    WrapRules::between(RIGHT_START, RIGHT_END).with_break_mode(BreakMode::Character)
+}
+
+fn limited_rules() -> WrapRules {
+    WrapRules::between(LEFT_START, LEFT_END)
+        .with_maximum_lines(LIMIT_LINES)
+        .with_ellipsis(DEFAULT_ELLIPSIS)
+}
+
+fn hanging_rules() -> WrapRules {
+    WrapRules::between(RIGHT_START, RIGHT_END).with_wrapped_line_columns(HANGING_START, RIGHT_END)
+}
+
+fn caret_rules() -> WrapRules {
+    WrapRules::between(LEFT_START, CARET_END)
+}
+
+/// Registers the word wrap scene.
+pub fn register(app: &mut App) {
+    app.register_type::<WrapAffinity>()
+        .init_resource::<WordWrapState>()
+        .register_saved_resource::<WordWrapState>()
+        .add_systems(OnEnter(SCREEN), spawn_word_wrap)
+        .add_systems(FixedUpdate, advance_clock.run_if(in_state(SCREEN)))
+        .add_systems(
+            Update,
+            (
+                move_caret,
+                toggle_affinity.run_if(input_just_pressed(KeyCode::KeyA)),
+                draw_text,
+            )
+                .chain()
+                .run_if(in_state(SCREEN)),
+        );
+}
+
+fn spawn_word_wrap(
+    commands: Commands,
+    fonts: Res<GlyphFonts>,
+    mut state: ResMut<WordWrapState>,
+) -> Result {
+    *state = WordWrapState::default();
+    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
+    let text = TextLayer::new(&overlay_font, ART_COLUMNS, ROWS);
+    let art = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
+    spawn_grid_pair(commands, NAME, DRAWING_FONT, art, text);
+    Ok(())
+}
+
+fn advance_clock(time: Res<Time>, mut state: ResMut<WordWrapState>) {
+    state.elapsed_seconds += time.delta_secs();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaretMove {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+fn requested_move(keys: &ButtonInput<KeyCode>) -> Option<CaretMove> {
+    [
+        (KeyCode::ArrowLeft, CaretMove::Left),
+        (KeyCode::ArrowRight, CaretMove::Right),
+        (KeyCode::ArrowUp, CaretMove::Up),
+        (KeyCode::ArrowDown, CaretMove::Down),
+    ]
+    .into_iter()
+    .find(|(key, _)| keys.just_pressed(*key))
+    .map(|(_, caret_move)| caret_move)
+}
+
+fn move_caret(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<WordWrapState>) -> Result {
+    let Some(caret_move) = requested_move(&keys) else {
+        return Ok(());
+    };
+    state.caret_index = moved_index(state.caret_index, state.affinity, caret_move)?;
+    Ok(())
+}
+
+/// The caret position after `caret_move`. At the first or last character, or the first or last
+/// line, the caret stays.
+fn moved_index(
+    index: usize,
+    affinity: WrapAffinity,
+    caret_move: CaretMove,
+) -> Result<usize, WordWrapError> {
+    match caret_move {
+        CaretMove::Left => {
+            let before = CARET_TEXT
+                .get(..index)
+                .ok_or(WordWrapError::CaretOutsideText)?;
+            Ok(before
+                .char_indices()
+                .next_back()
+                .map_or(index, |(offset, _)| offset))
+        }
+        CaretMove::Right => {
+            let after = CARET_TEXT
+                .get(index..)
+                .ok_or(WordWrapError::CaretOutsideText)?;
+            Ok(after
+                .chars()
+                .next()
+                .map_or(index, |character| index + character.len_utf8()))
+        }
+        CaretMove::Up | CaretMove::Down => {
+            let mut layout = WrapLayout::default();
+            layout.lay_out(CARET_TEXT, &caret_rules());
+            let line = layout
+                .line_of_index(index, affinity)
+                .ok_or(WordWrapError::CaretOutsideText)?;
+            let column = layout
+                .column_of_index(index, affinity)
+                .ok_or(WordWrapError::CaretOutsideText)?;
+            let target_line = if caret_move == CaretMove::Up {
+                line.checked_sub(1)
+            } else {
+                (line + 1 < layout.line_count()).then_some(line + 1)
+            };
+            let Some(target_line) = target_line else {
+                return Ok(index);
+            };
+            layout
+                .index_at(target_line, column)
+                .ok_or(WordWrapError::CaretOutsideText)
+        }
+    }
+}
+
+fn toggle_affinity(mut state: ResMut<WordWrapState>) {
+    state.affinity = match state.affinity {
+        WrapAffinity::NextLineStart => WrapAffinity::LineEnd,
+        WrapAffinity::LineEnd => WrapAffinity::NextLineStart,
+    };
+}
+
+fn draw_text(
+    state: Res<WordWrapState>,
+    mut layouts: Local<SceneLayouts>,
+    mut grids: Query<(&Name, GridWriter)>,
+) -> Result {
+    let (_, mut writer) = grids
+        .iter_mut()
+        .find(|(name, _)| name.as_str() == TEXT_NAME)
+        .ok_or(WordWrapError::GridMissing)?;
+    draw_scene(&mut writer, &mut layouts, &state)?;
+    Ok(())
+}
+
+fn label(target: &mut impl DrawTarget, x: i32, y: i32, width_cells: u32, text: &str) {
+    target.write_truncated_text(TextLine { x, y, width_cells }, text, STYLE);
+}
+
+fn draw_scene(
+    target: &mut impl DrawTarget,
+    layouts: &mut SceneLayouts,
+    state: &WordWrapState,
+) -> Result<(), WordWrapError> {
+    layouts.word.lay_out(WORD_TEXT, &word_rules());
+    layouts.character.lay_out(WORD_TEXT, &character_rules());
+    layouts.limited.lay_out(WORD_TEXT, &limited_rules());
+    layouts.hanging.lay_out(WORD_TEXT, &hanging_rules());
+    layouts.caret.lay_out(CARET_TEXT, &caret_rules());
+
+    label(target, LEFT_START, MODE_LABEL_ROW, LABEL_WIDTH, "Word mode");
+    label(
+        target,
+        RIGHT_START,
+        MODE_LABEL_ROW,
+        LABEL_WIDTH,
+        "Character mode",
+    );
+    let (foreground, background) = (STYLE.foreground, STYLE.background);
+    target.write_wrapped_text(MODE_TOP_ROW, &layouts.word, foreground, background);
+    target.write_wrapped_text(MODE_TOP_ROW, &layouts.character, foreground, background);
+
+    let cut_off = if layouts.limited.is_truncated() {
+        "yes"
+    } else {
+        "no"
+    };
+    let limit_label = format!("Two lines at most, cut off: {cut_off}");
+    label(
+        target,
+        LEFT_START,
+        LIMIT_LABEL_ROW,
+        LABEL_WIDTH,
+        &limit_label,
+    );
+    label(
+        target,
+        RIGHT_START,
+        LIMIT_LABEL_ROW,
+        LABEL_WIDTH,
+        "Hanging indent",
+    );
+    target.write_wrapped_text(LIMIT_TOP_ROW, &layouts.limited, foreground, background);
+    target.write_wrapped_text(LIMIT_TOP_ROW, &layouts.hanging, foreground, background);
+
+    draw_scrolling_lines(target, state.elapsed_seconds);
+    draw_caret_paragraph(target, layouts, state)
+}
+
+fn draw_scrolling_lines(target: &mut impl DrawTarget, elapsed_seconds: f32) {
+    let back_and_forth = TextScroll::back_and_forth(SCROLL_CELLS_PER_SECOND, SCROLL_PAUSE_SECONDS);
+    let looping = TextScroll::looping(
+        SCROLL_CELLS_PER_SECOND,
+        SCROLL_PAUSE_SECONDS,
+        LOOP_GAP_CELLS,
+    );
+    label(
+        target,
+        LEFT_START,
+        BACK_LABEL_ROW,
+        LABEL_WIDTH,
+        "Back and forth",
+    );
+    label(target, LEFT_START, LOOP_LABEL_ROW, LABEL_WIDTH, "Looping");
+    let back_line = TextLine {
+        x: LEFT_START,
+        y: BACK_ROW,
+        width_cells: SCROLL_WIDTH,
+    };
+    let loop_line = TextLine {
+        y: LOOP_ROW,
+        ..back_line
+    };
+    target.write_scrolling_text(
+        back_line,
+        SCROLL_TEXT,
+        &back_and_forth,
+        elapsed_seconds,
+        STYLE,
+    );
+    let loop_style = STYLE.with_ellipsis(LOOP_ELLIPSIS);
+    target.write_scrolling_text(
+        loop_line,
+        SCROLL_TEXT,
+        &looping,
+        elapsed_seconds,
+        loop_style,
+    );
+}
+
+fn draw_caret_paragraph(
+    target: &mut impl DrawTarget,
+    layouts: &SceneLayouts,
+    state: &WordWrapState,
+) -> Result<(), WordWrapError> {
+    label(
+        target,
+        LEFT_START,
+        CARET_LABEL_ROW,
+        STATUS_WIDTH,
+        "Caret in a wrapped paragraph",
+    );
+    target.write_wrapped_text(
+        CARET_TOP_ROW,
+        &layouts.caret,
+        STYLE.foreground,
+        STYLE.background,
+    );
+    let line = layouts
+        .caret
+        .line_of_index(state.caret_index, state.affinity)
+        .ok_or(WordWrapError::CaretOutsideText)?;
+    let column = layouts
+        .caret
+        .column_of_index(state.caret_index, state.affinity)
+        .ok_or(WordWrapError::CaretOutsideText)?;
+    let row = i32::try_from(line).map_or(i32::MAX, |line| CARET_TOP_ROW.saturating_add(line));
+    invert_cell(target, column, row);
+    let status = format!(
+        "Caret byte {}, line {line}, column {column}, affinity {:?}",
+        state.caret_index, state.affinity
+    );
+    label(target, LEFT_START, STATUS_ROW, STATUS_WIDTH, &status);
+    let WrappedLine {
+        start,
+        end,
+        start_column,
+        end_column,
+    } = layouts
+        .caret
+        .line(line)
+        .ok_or(WordWrapError::CaretOutsideText)?;
+    let line_text =
+        format!("Caret line: bytes {start} to {end}, columns {start_column} to {end_column}");
+    label(target, LEFT_START, LINE_ROW, STATUS_WIDTH, &line_text);
+    label(target, LEFT_START, HELP_ROW, STATUS_WIDTH, HELP_TEXT);
+    Ok(())
+}
+
+/// Swaps the colors of the cell at `x`, `y`, which is how the caret shows. A cell off the grid
+/// stays as it is.
+fn invert_cell(target: &mut impl DrawTarget, x: i32, y: i32) {
+    let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+        return;
+    };
+    let glyph = target.get(x, y).map_or(' ', |cell| cell.glyph);
+    target.set(x, y, Cell::new(glyph, Color::BLACK, Color::WHITE));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(state: &WordWrapState) -> GridCanvas {
+        let mut canvas = GridCanvas::new(80, ROWS, Cell::default());
+        let mut layouts = SceneLayouts::default();
+        draw_scene(&mut canvas, &mut layouts, state).expect("the caret is on the paragraph");
+        canvas
+    }
+
+    fn text_at(canvas: &GridCanvas, x: u32, y: u32, length: u32) -> String {
+        (x..x + length)
+            .map(|column| canvas.get(column, y).map_or('?', |cell| cell.glyph))
+            .collect()
+    }
+
+    #[test]
+    fn word_and_character_mode_wrap_the_same_text_differently() {
+        let canvas = drawn(&WordWrapState::default());
+        assert_eq!(text_at(&canvas, 1, 2, 25), "The quick brown fox jumps");
+        assert_eq!(text_at(&canvas, 1, 3, 27), "over the lazy dog and keeps");
+        assert_eq!(text_at(&canvas, 1, 4, 17), "running far away.");
+        assert_eq!(text_at(&canvas, 41, 2, 28), "The quick brown fox jumps ov");
+        assert_eq!(text_at(&canvas, 41, 3, 28), "er the lazy dog and keeps ru");
+        assert_eq!(text_at(&canvas, 41, 4, 15), "nning far away.");
+    }
+
+    #[test]
+    fn the_line_limit_ends_in_an_ellipsis() {
+        let canvas = drawn(&WordWrapState::default());
+        assert_eq!(text_at(&canvas, 1, 7, 25), "The quick brown fox jumps");
+        assert_eq!(text_at(&canvas, 1, 8, 28), "over the lazy dog and keeps…");
+        assert_eq!(
+            text_at(&canvas, 1, 6, 31),
+            "Two lines at most, cut off: yes"
+        );
+    }
+
+    #[test]
+    fn wrapped_lines_of_the_hanging_indent_start_further_right() {
+        let canvas = drawn(&WordWrapState::default());
+        assert_eq!(text_at(&canvas, 41, 7, 25), "The quick brown fox jumps");
+        assert_eq!(text_at(&canvas, 45, 8, 21), "over the lazy dog and");
+        assert_eq!(text_at(&canvas, 45, 9, 23), "keeps running far away.");
+    }
+
+    #[test]
+    fn the_caret_at_a_soft_wrap_follows_the_affinity() {
+        let next = drawn(&WordWrapState::default());
+        assert_eq!(
+            text_at(&next, 1, STATUS_ROW.cast_unsigned(), 55),
+            "Caret byte 22, line 1, column 1, affinity NextLineStart"
+        );
+        let end = drawn(&WordWrapState {
+            affinity: WrapAffinity::LineEnd,
+            ..WordWrapState::default()
+        });
+        assert_eq!(
+            text_at(&end, 1, STATUS_ROW.cast_unsigned(), 50),
+            "Caret byte 22, line 0, column 22, affinity LineEnd"
+        );
+    }
+
+    #[test]
+    fn the_caret_cell_has_inverted_colors() {
+        let canvas = drawn(&WordWrapState::default());
+        let caret = canvas.get(1, CARET_TOP_ROW.cast_unsigned() + 1);
+        assert_eq!(caret.map(|cell| cell.glyph), Some('d'));
+        assert_eq!(caret.map(|cell| cell.background), Some(Color::WHITE));
+    }
+
+    #[test]
+    fn a_caret_outside_the_paragraph_is_an_error() {
+        let mut canvas = GridCanvas::new(80, ROWS, Cell::default());
+        let state = WordWrapState {
+            caret_index: CARET_TEXT.len() + 1,
+            ..WordWrapState::default()
+        };
+        let result = draw_scene(&mut canvas, &mut SceneLayouts::default(), &state);
+        assert!(matches!(result, Err(WordWrapError::CaretOutsideText)));
+    }
+
+    #[test]
+    fn the_caret_moves_by_characters_and_lines() {
+        let next = WrapAffinity::NextLineStart;
+        assert_eq!(moved_index(22, next, CaretMove::Right).ok(), Some(23));
+        assert_eq!(moved_index(22, next, CaretMove::Left).ok(), Some(21));
+        assert_eq!(moved_index(0, next, CaretMove::Left).ok(), Some(0));
+        let last = CARET_TEXT.len();
+        assert_eq!(moved_index(last, next, CaretMove::Right).ok(), Some(last));
+        assert_eq!(moved_index(23, next, CaretMove::Up).ok(), Some(1));
+        assert_eq!(moved_index(23, next, CaretMove::Down).ok(), Some(45));
+        assert_eq!(moved_index(2, next, CaretMove::Up).ok(), Some(2));
+        assert_eq!(moved_index(last, next, CaretMove::Down).ok(), Some(last));
+    }
+}
