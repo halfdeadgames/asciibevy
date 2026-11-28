@@ -110,6 +110,8 @@ mod shape;
 // Public so `LAYER_DEPTH_STEP` stays reachable by path without an unused re-export.
 pub mod stack;
 mod text_layout;
+// Public so `FloatTrack` and `SequenceBuilder` stay reachable by path without unused re-exports.
+pub mod tween;
 
 use bevy::{
     app::MainScheduleOrder, asset::AssetEventSystems, ecs::schedule::ScheduleLabel, prelude::*,
@@ -142,6 +144,9 @@ pub use stack::{GridStack, GridStackCommands};
 pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, TextStyle, WrapAffinity, WrapLayout,
     WrapRules, WrappedLine,
+};
+pub use tween::{
+    ColorTrack, StaggeredTrack, Timeline, Tween, TweenClock, TweenError, TweenSequence,
 };
 
 /// A startup schedule that runs once, before every other startup schedule and before the first

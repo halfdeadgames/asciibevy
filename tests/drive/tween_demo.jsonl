@@ -1,0 +1,65 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":17},"equals":"Demos > Animation"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":40},"equals":"Demos > Animation > Tweens and timelines"}
+{"command":"time_fixed_step","milliseconds":15.625}
+{"command":"key_tap","key":"KeyR"}
+{"command":"wait_frames","frames":64}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":0,"column":1,"length":8},"equals":"Time 1.0"}
+{"command":"screenshot","path":"screenshots/tween-demo/01-playing.png"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"KeyR"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":0,"column":1,"length":18},"equals":"Time 0.0 s, paused"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":0,"column":1,"length":18},"equals":"Time 1.0 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":2,"column":1,"length":8},"equals":"Column 4"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":3,"column":4,"length":1},"equals":"@"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":9,"column":2,"length":5},"equals":"=-:. "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":11,"column":1,"length":20},"equals":"Child timeline bar 0"}
+{"command":"screenshot","path":"screenshots/tween-demo/02-one-second.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":0,"column":1,"length":18},"equals":"Time 1.5 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":2,"column":1,"length":8},"equals":"Column 9"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":3,"column":9,"length":1},"equals":"@"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":9,"column":2,"length":9},"equals":"@%#*+=-:."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":12,"column":2,"length":6},"equals":"===== "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":11,"column":1,"length":20},"equals":"Child timeline bar 5"}
+{"command":"screenshot","path":"screenshots/tween-demo/03-one-and-a-half-seconds.png"}
+{"command":"save_state","path":"savestates/tween-a.ron"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":0,"column":1,"length":18},"equals":"Time 2.5 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":9,"column":2,"length":9},"equals":"@@@@@@@@@"}
+{"command":"load_state","path":"savestates/tween-a.ron"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":0,"column":1,"length":18},"equals":"Time 1.5 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":2,"column":1,"length":8},"equals":"Column 9"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":3,"column":9,"length":1},"equals":"@"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":9,"column":2,"length":9},"equals":"@%#*+=-:."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":12,"column":2,"length":6},"equals":"===== "}
+{"command":"key_tap","key":"ArrowLeft"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline text","row":0,"column":1,"length":18},"equals":"Time 1.0 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Tween timeline","row":9,"column":2,"length":5},"equals":"=-:. "}
+{"command":"time_real"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":17},"equals":"Demos > Animation"}
+{"command":"quit"}

@@ -61,10 +61,12 @@ pub enum DemoMenu {
     Text,
     /// Demos of a grid as a window onto a larger map.
     Maps,
+    /// Tween and timeline demos.
+    Animation,
 }
 
 impl DemoMenu {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Top,
         Self::Fonts,
         Self::BoxesAndBorders,
@@ -73,6 +75,7 @@ impl DemoMenu {
         Self::Input,
         Self::Text,
         Self::Maps,
+        Self::Animation,
     ];
 }
 
@@ -127,10 +130,12 @@ pub enum DemoScene {
     LayerColorEffects,
     /// The same paragraph wrapped with and without hyphenation, side by side.
     Hyphenation,
+    /// Tweens, a staggered row, and nested timelines that a clock drives and the keys seek.
+    TweenTimeline,
 }
 
 impl DemoScene {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -155,6 +160,7 @@ impl DemoScene {
         Self::MapWindow,
         Self::LayerColorEffects,
         Self::Hyphenation,
+        Self::TweenTimeline,
     ];
 }
 
@@ -319,6 +325,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 submenu("Input", DemoMenu::Input),
                 submenu("Text", DemoMenu::Text),
                 submenu("Maps", DemoMenu::Maps),
+                submenu("Animation", DemoMenu::Animation),
             ],
         },
         MenuNode {
@@ -385,6 +392,11 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
             id: DemoMenu::Maps,
             title: "Maps",
             entries: &[scene("Map window", DemoScene::MapWindow)],
+        },
+        MenuNode {
+            id: DemoMenu::Animation,
+            title: "Animation",
+            entries: &[scene("Tweens and timelines", DemoScene::TweenTimeline)],
         },
     ],
 };
@@ -474,6 +486,7 @@ pub struct MenuSelections {
     input: usize,
     text: usize,
     maps: usize,
+    animation: usize,
 }
 
 impl MenuSelections {
@@ -489,6 +502,7 @@ impl MenuSelections {
             DemoMenu::Input => self.input,
             DemoMenu::Text => self.text,
             DemoMenu::Maps => self.maps,
+            DemoMenu::Animation => self.animation,
         };
         let entry_count = DEMO_TREE.menu(menu).map_or(0, |node| node.entries.len());
         stored.min(entry_count.saturating_sub(1))
@@ -504,6 +518,7 @@ impl MenuSelections {
             DemoMenu::Input => &mut self.input,
             DemoMenu::Text => &mut self.text,
             DemoMenu::Maps => &mut self.maps,
+            DemoMenu::Animation => &mut self.animation,
         };
         *slot = index;
     }

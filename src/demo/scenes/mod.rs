@@ -22,6 +22,7 @@ mod pointer_picking;
 mod resize_and_scroll;
 mod shapes;
 mod test_card;
+mod tween_timeline;
 mod viewport_picking;
 mod word_wrap;
 
@@ -83,5 +84,6 @@ impl Plugin for ScenesPlugin {
         map_window::register(app);
         layer_color_effects::register(app);
         hyphenated_wrap::register(app);
+        tween_timeline::register(app);
     }
 }
