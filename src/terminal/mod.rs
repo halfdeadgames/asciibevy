@@ -91,6 +91,9 @@ mod grid_material;
 mod growing_atlas;
 mod layers;
 mod line;
+// Public so `split_camera_position` and `CameraSplit` stay reachable by path without unused
+// re-exports.
+pub mod map_view;
 // Public so `layer_point_from_world` and `cell_at_layer_point` stay reachable by path without
 // unused re-exports.
 pub mod picking;
@@ -118,7 +121,9 @@ pub(crate) use font_atlas::FontAtlases;
 pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GlyphTint, GridCanvas, GridWriter, TerminalGrid};
+pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
+pub use map_view::{MapView, MapViewWriter, PendingFill};
 pub use picking::{GridPointer, LayerHit};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};
 pub use stack::{GridStack, GridStackCommands};
@@ -188,6 +193,7 @@ impl Plugin for TerminalPlugin {
             );
         stack::add_stack_systems(app);
         picking::add_picking_systems(app);
+        map_view::add_map_view_support(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.

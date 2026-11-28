@@ -52,7 +52,7 @@ use bevy::{
 };
 use bevy_save_state::SaveStateAppExt;
 
-use super::{Cell, GlyphFonts, GridFont, GridStack, TerminalGrid};
+use super::{Cell, GlyphFonts, GridFont, GridStack, LayerOffset, MapView, TerminalGrid};
 
 /// The position of `world_point` on a layer, in pixels from the layer's top-left corner, with y
 /// growing downward.
@@ -64,6 +64,13 @@ pub fn layer_point_from_world(grid_transform: &GlobalTransform, world_point: Vec
     let world = world_point.extend(grid_transform.translation().z);
     let local = grid_transform.affine().inverse().transform_point3(world);
     Vec2::new(local.x, -local.y)
+}
+
+/// The point from [`layer_point_from_world`] measured from the corner of the layer's drawing
+/// instead of the layer's own corner, for a layer whose drawing sits at `offset` pixels (x right,
+/// y down, see [`LayerOffset`]). Zero offset changes nothing.
+pub(crate) fn point_on_drawing(layer_point: Vec2, offset: Vec2) -> Vec2 {
+    layer_point - offset
 }
 
 /// The cell that holds `point_on_layer` in a layer of `width` by `height` cells of `cell_size`
@@ -94,15 +101,17 @@ fn cell_draws_something(cell: &Cell) -> bool {
     cell.glyph != ' ' || cell.background.alpha() > 0.0
 }
 
-/// The cell of `grid` under `world_point` when that cell draws something.
+/// The cell of `grid` under `world_point` when that cell draws something. `offset` is the layer's
+/// [`LayerOffset`] in pixels.
 fn drawn_cell_at(
     grid: &TerminalGrid,
     grid_transform: &GlobalTransform,
+    offset: Vec2,
     cell_size: UVec2,
     world_point: Vec2,
 ) -> Option<UVec2> {
     let cell = cell_at_layer_point(
-        layer_point_from_world(grid_transform, world_point),
+        point_on_drawing(layer_point_from_world(grid_transform, world_point), offset),
         cell_size,
         grid.width(),
         grid.height(),
@@ -130,6 +139,7 @@ struct HitLayer {
     grid: &'static TerminalGrid,
     font: &'static GridFont,
     pickable: Option<&'static Pickable>,
+    offset: Option<&'static LayerOffset>,
 }
 
 /// The deepest chain of ancestors [`LayerVisibility`] follows; deeper counts as visible, which
@@ -182,7 +192,10 @@ impl HitLayerItem<'_, '_> {
             return None;
         }
         let cell_size = fonts.get(self.font)?.cell_size();
-        let cell = drawn_cell_at(self.grid, self.transform, cell_size, world_point)?;
+        let offset = self
+            .offset
+            .map_or(Vec2::ZERO, LayerOffset::effective_pixels);
+        let cell = drawn_cell_at(self.grid, self.transform, offset, cell_size, world_point)?;
         Some(LayerContact {
             cell,
             is_hoverable: pickable.is_hoverable,
@@ -196,6 +209,7 @@ type LayerGeometry = (
     &'static GlobalTransform,
     &'static TerminalGrid,
     &'static GridFont,
+    Option<&'static LayerOffset>,
 );
 
 /// The grid layers of stacks.
@@ -261,6 +275,7 @@ pub struct GridPointer<'w, 's> {
     >,
     primary_window: Query<'w, 's, Entity, With<PrimaryWindow>>,
     geometry: Query<'w, 's, LayerGeometry>,
+    map_views: Query<'w, 's, &'static MapView>,
     layers: Query<'w, 's, HitLayer>,
     visibility: LayerVisibility<'w, 's>,
     stack_layers: StackLayers<'w, 's>,
@@ -300,14 +315,26 @@ impl GridPointer<'_, '_> {
             .ok()
     }
 
-    /// The position under `viewport_point` on the layer `grid`, in pixels from the layer's
-    /// top-left corner with y down. It may lie outside the layer.
+    /// The position under `viewport_point` on the layer `grid`, in pixels from the corner of the
+    /// drawn mesh with y down. It may lie outside the layer. The mesh's corner includes the
+    /// layer's [`LayerOffset`], so with an offset this differs from the layer entity's corner.
     pub fn layer_point(&self, grid: Entity, viewport_point: Vec2) -> Option<Vec2> {
-        let (transform, ..) = self.geometry.get(grid).ok()?;
-        Some(layer_point_from_world(
-            transform,
-            self.world_point(viewport_point)?,
+        let (transform, _, _, offset) = self.geometry.get(grid).ok()?;
+        let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
+        Some(point_on_drawing(
+            layer_point_from_world(transform, self.world_point(viewport_point)?),
+            offset,
         ))
+    }
+
+    /// The map cell under `viewport_point` on the layer `grid`, for a layer with a [`MapView`].
+    /// `None` when the layer has no map view, the point is outside the layer, or the point cannot
+    /// be placed (see [`Self::cell_at`]). With a layer offset the outer cells that the offset
+    /// uncovers are still reported, because no clipping exists yet.
+    pub fn map_cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<IVec2> {
+        let view = self.map_views.get(grid).ok()?;
+        self.cell_at(grid, viewport_point)
+            .map(|cell| view.map_cell(cell))
     }
 
     /// The cell of `grid` under `viewport_point`, whether or not that cell draws anything.
@@ -342,10 +369,11 @@ impl GridPointer<'_, '_> {
     }
 
     fn cell_at_world_point(&self, grid: Entity, world_point: Vec2) -> Option<UVec2> {
-        let (transform, terminal_grid, font) = self.geometry.get(grid).ok()?;
+        let (transform, terminal_grid, font, offset) = self.geometry.get(grid).ok()?;
         let cell_size = self.fonts.get(font)?.cell_size();
+        let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
         cell_at_layer_point(
-            layer_point_from_world(transform, world_point),
+            point_on_drawing(layer_point_from_world(transform, world_point), offset),
             cell_size,
             terminal_grid.width(),
             terminal_grid.height(),
@@ -786,12 +814,33 @@ mod tests {
         canvas.set(2, 1, plain_cell(' ', Color::BLACK));
         let grid = TerminalGrid::from(canvas);
         let origin = GlobalTransform::default();
-        let drawn_at = |x, y| drawn_cell_at(&grid, &origin, CELL_SIZE, cell_center(x, y));
+        let drawn_at =
+            |x, y| drawn_cell_at(&grid, &origin, Vec2::ZERO, CELL_SIZE, cell_center(x, y));
         assert_eq!(drawn_at(1, 1), Some(UVec2::new(1, 1)));
         assert_eq!(drawn_at(2, 1), Some(UVec2::new(2, 1)));
         assert_eq!(drawn_at(0, 0), None);
         assert_eq!(drawn_at(1, 2), None);
         assert_eq!(drawn_at(4, 1), None);
+    }
+
+    #[test]
+    fn a_layer_offset_moves_the_cell_the_pointer_finds() {
+        let grid = TerminalGrid::from(filled_canvas());
+        let origin = GlobalTransform::default();
+        // The drawing sits 8 pixels right and 16 down, so the pointer over layer cell 1,1 is over
+        // drawing cell 0,0, and one pixel left of the drawing is outside.
+        let offset = Vec2::new(8.0, 16.0);
+        let found = drawn_cell_at(&grid, &origin, offset, CELL_SIZE, cell_center(1, 1));
+        assert_eq!(found, Some(UVec2::ZERO));
+        let left_of_drawing = drawn_cell_at(&grid, &origin, offset, CELL_SIZE, cell_center(0, 1));
+        assert_eq!(left_of_drawing, None);
+        let shifted_left = Vec2::new(-4.0, 0.0);
+        let far_column = drawn_cell_at(&grid, &origin, shifted_left, CELL_SIZE, cell_center(3, 0));
+        assert_eq!(far_column, None);
+        assert_close(
+            point_on_drawing(Vec2::new(10.0, 20.0), Vec2::new(4.0, -6.0)),
+            Vec2::new(6.0, 26.0),
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ use bevy::{
     ecs::{lifecycle::Insert, reflect::ReflectComponent, system::SystemParam},
     prelude::*,
 };
-use bevy_save_state::RebuiltChild;
+use bevy_save_state::{RebuiltChild, SaveStateAppExt};
 
 use super::{
     atlas::AtlasLayout,
@@ -26,6 +26,49 @@ pub const MAXIMUM_DRAWN_GRID_SIDE: u32 = 1024;
 #[derive(Component, Reflect, Default, Debug)]
 #[reflect(Component)]
 pub(super) struct GridDrawing;
+
+/// A pixel offset for the drawing of one grid layer, so the layer's cells can sit between whole
+/// cell positions.
+///
+/// `x` grows right and `y` grows down, like layer points. The offset moves only the drawn mesh,
+/// never the layer entity's own `Transform`, so a [`GridStack`](super::GridStack) keeps placing
+/// the layer. Picking subtracts it, so the pointer still finds the cell it is over. A layer
+/// without this component has no offset.
+///
+/// An offset uncovers up to one cell at the edges of the layer, where nothing is drawn. Until
+/// layer clipping exists, make the grid one cell larger than the visible area on every side.
+/// A non-finite offset counts as no offset.
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq)]
+#[reflect(Component, Default)]
+pub struct LayerOffset {
+    pixels: Vec2,
+}
+
+impl LayerOffset {
+    /// An offset of `pixels`, x right and y down.
+    pub const fn new(pixels: Vec2) -> Self {
+        Self { pixels }
+    }
+
+    /// The offset in pixels, x right and y down.
+    pub const fn pixels(&self) -> Vec2 {
+        self.pixels
+    }
+
+    /// Replaces the offset with `pixels`, x right and y down.
+    pub const fn set(&mut self, pixels: Vec2) {
+        self.pixels = pixels;
+    }
+
+    /// The offset that drawing and picking use: zero when it is not finite.
+    pub(super) fn effective_pixels(&self) -> Vec2 {
+        if self.pixels.is_finite() {
+            self.pixels
+        } else {
+            Vec2::ZERO
+        }
+    }
+}
 
 /// The world z the renderer last sorted a drawing at.
 ///
@@ -368,6 +411,9 @@ fn spawn_drawing(
     ));
     let mesh =
         assets_mut::<Mesh>(world)?.add(Rectangle::from_size(specification.pixel_size.as_vec2()));
+    let offset = world
+        .get::<LayerOffset>(grid_entity)
+        .map_or(Vec2::ZERO, LayerOffset::effective_pixels);
     world.spawn((
         ChildOf(grid_entity),
         RebuiltChild,
@@ -378,7 +424,7 @@ fn spawn_drawing(
         CellDataImage(cell_data),
         Mesh2d(mesh),
         MeshMaterial2d(material),
-        Transform::from_translation(drawing_translation(specification.pixel_size)),
+        Transform::from_translation(offset_drawing_translation(specification.pixel_size, offset)),
         Visibility::Inherited,
     ));
     Ok(())
@@ -541,6 +587,45 @@ fn drawing_translation(pixel_size: UVec2) -> Vec3 {
     Vec3::new(half.x, -half.y, 0.0)
 }
 
+/// [`drawing_translation`] moved by a layer's pixel offset (x right, y down).
+fn offset_drawing_translation(pixel_size: UVec2, offset: Vec2) -> Vec3 {
+    drawing_translation(pixel_size) + Vec3::new(offset.x, -offset.y, 0.0)
+}
+
+/// Keeps every drawing child at its layer's [`LayerOffset`], and at the right place for the
+/// layer's current pixel size. Runs before transform propagation. Writes only when the wanted
+/// translation differs, so unchanged drawings are not flagged changed.
+pub(super) fn apply_layer_offsets(
+    layers: Query<(&TerminalGrid, &GridFont, Option<&LayerOffset>)>,
+    mut drawings: Query<(&ChildOf, &mut Transform), With<GridDrawing>>,
+    fonts: Res<GlyphFonts>,
+) {
+    for (parent, mut transform) in &mut drawings {
+        let Ok((grid, font, offset)) = layers.get(parent.parent()) else {
+            continue;
+        };
+        let Some(pixel_size) = fonts
+            .get(font)
+            .and_then(|loaded| grid_pixel_size(grid, loaded.cell_size()))
+        else {
+            continue;
+        };
+        let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
+        let wanted = offset_drawing_translation(pixel_size, offset);
+        if transform.translation != wanted {
+            transform.translation = wanted;
+        }
+    }
+}
+
+/// Saves [`LayerOffset`] with savestates and keeps drawings at their layer's offset.
+pub(super) fn add_layer_offset_systems(app: &mut App) {
+    app.register_saved_component::<LayerOffset>().add_systems(
+        PostUpdate,
+        apply_layer_offsets.before(bevy::transform::TransformSystems::Propagate),
+    );
+}
+
 /// The cell data bytes of the whole grid, rows top-down, or `None` if the grid's cell count does
 /// not match its size.
 fn packed_cell_data(
@@ -653,6 +738,29 @@ mod tests {
         assert!(sync_result.is_ok());
         assert!(world.get_entity(drawing).is_err());
         assert!(world.get_entity(grid).is_ok());
+    }
+
+    #[test]
+    fn a_layer_offset_moves_the_drawing_right_and_down() {
+        let size = UVec2::new(640, 400);
+        let base = drawing_translation(size);
+        assert_eq!(offset_drawing_translation(size, Vec2::ZERO), base);
+        assert_eq!(
+            offset_drawing_translation(size, Vec2::new(-5.0, 3.0)),
+            base + Vec3::new(-5.0, -3.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_non_finite_layer_offset_counts_as_none() {
+        assert_eq!(
+            LayerOffset::new(Vec2::new(f32::NAN, 1.0)).effective_pixels(),
+            Vec2::ZERO
+        );
+        assert_eq!(
+            LayerOffset::new(Vec2::new(2.0, -1.0)).effective_pixels(),
+            Vec2::new(2.0, -1.0)
+        );
     }
 
     #[test]

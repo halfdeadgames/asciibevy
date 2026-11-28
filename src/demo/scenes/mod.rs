@@ -13,6 +13,7 @@ mod junction_gallery;
 mod layer_stack;
 mod line_styles;
 mod lines_and_distances;
+mod map_window;
 mod mixed_borders;
 mod off_edge_and_ovals;
 mod pointer_picking;
@@ -77,5 +78,6 @@ impl Plugin for ScenesPlugin {
         viewport_picking::register(app);
         word_wrap::register(app);
         color_keyed_sheets::register(app);
+        map_window::register(app);
     }
 }

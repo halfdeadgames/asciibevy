@@ -1,0 +1,33 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":25},"equals":"Demos > Maps > Map window"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":18,"column":0,"length":10},"equals":"Origin -1,"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":19,"column":0,"length":21},"equals":"Pointer map cell none"}
+{"command":"screenshot","path":"screenshots/map-window/01-start.png"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowRight","hold_frames":52}
+{"command":"key_tap","key":"ArrowDown","hold_frames":52}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window text","row":18,"column":0,"length":10},"equals":"Origin 9,9"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window","row":1,"column":0,"length":12},"equals":".......|...."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window","row":3,"column":0,"length":12},"equals":"...2...|...3"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map window","row":7,"column":0,"length":12},"equals":"-------+----"}
+{"command":"screenshot","path":"screenshots/map-window/02-moved.png"}
+{"command":"key_tap","key":"ArrowLeft","hold_frames":104}
+{"command":"key_tap","key":"ArrowUp","hold_frames":104}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/map-window/03-negative-origin.png"}
+{"command":"time_real"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"quit"}
