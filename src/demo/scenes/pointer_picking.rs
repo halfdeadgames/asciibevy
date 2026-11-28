@@ -9,6 +9,7 @@
 
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectComponent, system::SystemParam},
+    input::common_conditions::input_just_pressed,
     picking::{
         backend::HitData,
         pointer::{PointerId, PointerLocation},
@@ -30,20 +31,31 @@ use crate::{
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::PointerPicking);
 const STACK_COLUMNS: u32 = 40;
-const STACK_ROWS: u32 = 20;
+const STACK_ROWS: u32 = 21;
 const LAYER_NAME_PREFIX: &str = "Pointer picking ";
 const HELPER_ROW: u32 = 16;
 const EVENT_ROW: u32 = 17;
 const CLICK_ROW: u32 = 18;
 const IGNORED_ROW: u32 = 19;
+const BLOCKING_ROW: u32 = 20;
 const EVENT_LABEL: &str = "Event:";
 const CLICK_LABEL: &str = "Click:";
-const INITIAL_READOUT: [(u32, &str); 4] = [
+const INITIAL_READOUT: [(u32, &str); 5] = [
     (HELPER_ROW, "Helper: none"),
     (EVENT_ROW, "Event: none"),
     (CLICK_ROW, "Click: none"),
     (IGNORED_ROW, "Ignored: none"),
+    (BLOCKING_ROW, "Blocking: on (B toggles)"),
 ];
+/// The bottom layer cells that draw a dot over the sprite: two cells wide, one tall.
+const SPRITE_CELLS: CellRectangle = CellRectangle::new(16, 13, 2, 1);
+/// The sprite's size in pixels: `SPRITE_CELLS` at 16 pixels a drawing cell.
+const SPRITE_SIZE: Vec2 = Vec2::new(32.0, 16.0);
+/// The middle of `SPRITE_CELLS` in pixels from the stack's top-left corner, y down.
+const SPRITE_CENTER_IN_PIXELS: Vec2 = Vec2::new(272.0, 216.0);
+/// The sprite's world z relative to the stack: behind the bottom layer, which sits at 0.
+const SPRITE_Z_OFFSET: f32 = -0.5;
+const SPRITE_COLOR: Color = Color::srgb(1.0, 0.6, 0.1);
 const FILLED_BLOCKS: [(CellRectangle, Color); 3] = [
     (CellRectangle::new(2, 2, 8, 6), Color::srgb(0.15, 0.3, 0.6)),
     (
@@ -85,9 +97,15 @@ pub struct PointerPickingText;
 #[reflect(Component, Default)]
 pub struct PointerPickingIgnored;
 
+/// Marks the bottom layer, the one over the sprite, whose blocking the B key toggles.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+pub struct PointerPickingBlocker;
+
 /// Registers the pointer picking scene.
 pub fn register(app: &mut App) {
     app.register_saved_component::<PointerPickingStack>()
+        .register_saved_component::<PointerPickingBlocker>()
         .register_saved_component::<PointerPickingLayer>()
         .register_saved_component::<PointerPickingText>()
         .register_saved_component::<PointerPickingIgnored>()
@@ -101,6 +119,10 @@ pub fn register(app: &mut App) {
             (show_helper_readout, write_readout_rows)
                 .chain()
                 .run_if(in_state(SCREEN)),
+        )
+        .add_systems(
+            Update,
+            toggle_blocking.run_if(in_state(SCREEN).and_then(input_just_pressed(KeyCode::KeyB))),
         );
 }
 
@@ -122,6 +144,7 @@ fn spawn_pointer_picking_demo(mut commands: Commands, fonts: Res<GlyphFonts>) ->
             DRAWING_FONT,
         ),
         PointerPickingLayer,
+        PointerPickingBlocker,
     ));
     stack.push_layer((
         stack_layer(format!("{LAYER_NAME_PREFIX}text"), text.canvas, text.font),
@@ -138,7 +161,51 @@ fn spawn_pointer_picking_demo(mut commands: Commands, fonts: Res<GlyphFonts>) ->
         PointerPickingIgnored,
         Pickable::IGNORE,
     ));
+    // Not Saved: `Sprite` is not registered for savestates, and the scene respawns it on entry.
+    commands.spawn((
+        Name::new("Pointer picking sprite"),
+        Sprite::from_color(SPRITE_COLOR, SPRITE_SIZE),
+        Transform::from_translation(sprite_center()),
+        Pickable::default(),
+        DemoScreenContent,
+    ));
     Ok(())
+}
+
+/// The world position of the sprite's center: the middle of its cells, a little behind the stack.
+fn sprite_center() -> Vec3 {
+    Vec3::new(
+        SCENE_TOP_LEFT.x + SPRITE_CENTER_IN_PIXELS.x,
+        SCENE_TOP_LEFT.y - SPRITE_CENTER_IN_PIXELS.y,
+        SCENE_TOP_LEFT.z + SPRITE_Z_OFFSET,
+    )
+}
+
+/// Toggles whether the bottom layer blocks the layers and sprites below it.
+fn toggle_blocking(
+    mut commands: Commands,
+    layers: Query<(Entity, Option<&Pickable>), With<PointerPickingBlocker>>,
+    mut rows: MessageWriter<ReadoutRow>,
+) -> Result {
+    let (layer, pickable) = layers.single()?;
+    let was_blocking = pickable.is_none_or(|pickable| pickable.should_block_lower);
+    let now_blocking = !was_blocking;
+    commands.entity(layer).insert(Pickable {
+        should_block_lower: now_blocking,
+        is_hoverable: true,
+    });
+    rows.write(ReadoutRow {
+        row: BLOCKING_ROW,
+        text: blocking_text(now_blocking),
+    });
+    Ok(())
+}
+
+fn blocking_text(is_blocking: bool) -> String {
+    format!(
+        "Blocking: {} (B toggles)",
+        if is_blocking { "on" } else { "off" }
+    )
 }
 
 fn transparent_canvas() -> GridCanvas {
@@ -155,6 +222,8 @@ fn build_bottom_layer() -> GridCanvas {
     for (rectangle, color) in FILLED_BLOCKS {
         canvas.fill_rectangle(rectangle, Cell::new(' ', Color::WHITE, color));
     }
+    // A glyph without a background is hit by picking but lets the sprite behind it show.
+    canvas.fill_rectangle(SPRITE_CELLS, Cell::new('.', Color::WHITE, Color::NONE));
     canvas
 }
 
@@ -398,7 +467,7 @@ mod tests {
 
     #[test]
     fn readout_rows_fit_the_layers() {
-        const { assert!(IGNORED_ROW < STACK_ROWS) };
+        const { assert!(BLOCKING_ROW < STACK_ROWS) };
         for (rectangle, _) in FILLED_BLOCKS {
             let bottom = rectangle.y.saturating_add_unsigned(rectangle.height);
             assert!(bottom <= HELPER_ROW.cast_signed());

@@ -1,0 +1,28 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Input"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":31},"equals":"Demos > Input > Pointer picking"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":20,"length":24},"equals":"Blocking: on (B toggles)"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Pointer picking bottom","row":13,"column":16}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"hovered_entities","equals":["Pointer picking bottom"]}
+{"command":"screenshot","path":"screenshots/picking_blocking_on.png"}
+{"command":"key_tap","key":"KeyB"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":20,"length":25},"equals":"Blocking: off (B toggles)"}
+{"command":"expect","check":"hovered_entities","equals":["Pointer picking bottom","Pointer picking sprite"]}
+{"command":"screenshot","path":"screenshots/picking_blocking.png"}
+{"command":"key_tap","key":"KeyB"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":20,"length":24},"equals":"Blocking: on (B toggles)"}
+{"command":"expect","check":"hovered_entities","equals":["Pointer picking bottom"]}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Input"}
+{"command":"quit"}
