@@ -29,8 +29,13 @@
 //!
 //! `TerminalPlugin` adds a backend to `PickingSystems::Backend` that sends `PointerHits` for every
 //! layer the pointer is over, for every active `Camera2d`: the `TerminalGrid` entity of each layer,
-//! never its drawing child. The hit's depth is measured from the camera's near plane the way Bevy's
-//! sprite backend does, so a layer higher in its stack is nearer. Equal depths are ordered by layer
+//! never its drawing child. Like Bevy's sprite backend, it casts the camera's ray through the
+//! pointer and meets it with each layer's plane (the layer's local z = 0 plane), so a layer tilted
+//! about the x or y axis is hit where the ray really crosses it. A layer is missed when the ray is
+//! parallel to its plane or the crossing lies outside the camera's near to far range. The hit's
+//! depth is measured from the camera's near plane at that crossing, so a layer higher in its stack
+//! is nearer. [`GridPointer`]'s own methods stay flat: they place a viewport point on the layer at
+//! the layer's z and ignore the camera's range. Equal depths are ordered by layer
 //! index within one stack, higher is nearer. Equal-depth grids that are in different stacks or
 //! outside any stack have no defined order; they are ordered by entity, which is stable within a
 //! run only. Give a layer `Pickable { should_block_lower: false, is_hoverable: true }` to let the
@@ -66,9 +71,21 @@ use super::{
 /// The layer's `GlobalTransform` is the corner, and its scale and rotation are honored: a layer
 /// scaled by 2 reports half the pixels. A transform that cannot be inverted gives NaN, which
 /// [`cell_at_layer_point`] treats as outside.
+///
+/// This is flat 2D math: the point is taken to lie at the layer's own z, which is right for a layer
+/// that faces the camera. The picking backend instead intersects the camera ray with the layer's
+/// plane, so it also handles tilted layers.
 pub fn layer_point_from_world(grid_transform: &GlobalTransform, world_point: Vec2) -> Vec2 {
-    let world = world_point.extend(grid_transform.translation().z);
-    let local = grid_transform.affine().inverse().transform_point3(world);
+    layer_point_at_position(
+        grid_transform,
+        world_point.extend(grid_transform.translation().z),
+    )
+}
+
+/// The position of a world `position` on a layer, in pixels from the layer's top-left corner, with
+/// y growing downward. A position off the layer's plane is projected along the layer's own z axis.
+fn layer_point_at_position(grid_transform: &GlobalTransform, position: Vec3) -> Vec2 {
+    let local = grid_transform.affine().inverse().transform_point3(position);
     Vec2::new(local.x, -local.y)
 }
 
@@ -107,17 +124,16 @@ fn cell_draws_something(cell: &Cell) -> bool {
     cell.glyph != ' ' || cell.background.alpha() > 0.0
 }
 
-/// The cell of `grid` under `world_point` when that cell draws something. `offset` is the layer's
-/// [`LayerOffset`] in pixels.
+/// The cell of `grid` under `layer_point` (pixels from the layer's corner, y down) when that cell
+/// draws something. `offset` is the layer's [`LayerOffset`] in pixels.
 fn drawn_cell_at(
     grid: &TerminalGrid,
-    grid_transform: &GlobalTransform,
     offset: Vec2,
     cell_size: UVec2,
-    world_point: Vec2,
+    layer_point: Vec2,
 ) -> Option<UVec2> {
     let cell = cell_at_layer_point(
-        point_on_drawing(layer_point_from_world(grid_transform, world_point), offset),
+        point_on_drawing(layer_point, offset),
         cell_size,
         grid.width(),
         grid.height(),
@@ -183,14 +199,15 @@ impl LayerVisibility<'_, '_> {
 }
 
 impl HitLayerItem<'_, '_> {
-    /// How the layer takes part at `world_point`, or `None` when it is hidden, ignored, draws
-    /// nothing there, its effects make it fully transparent, or its font is not loaded.
+    /// How the layer takes part at `layer_point` (pixels from its corner, y down), or `None` when
+    /// it is hidden, ignored, draws nothing there, its effects make it fully transparent, or its
+    /// font is not loaded.
     fn contact_at(
         &self,
         visibility: &LayerVisibility,
         effect_hiding: &EffectHiding,
         fonts: &GlyphFonts,
-        world_point: Vec2,
+        layer_point: Vec2,
     ) -> Option<LayerContact> {
         if !visibility.is_visible(self.entity)
             || effect_hiding.hides_layer(self.effect, self.parent)
@@ -205,7 +222,7 @@ impl HitLayerItem<'_, '_> {
         let offset = self
             .offset
             .map_or(Vec2::ZERO, LayerOffset::effective_pixels);
-        let cell = drawn_cell_at(self.grid, self.transform, offset, cell_size, world_point)?;
+        let cell = drawn_cell_at(self.grid, offset, cell_size, layer_point)?;
         Some(LayerContact {
             cell,
             is_hoverable: pickable.is_hoverable,
@@ -374,17 +391,32 @@ impl GridPointer<'_, '_> {
     /// It uses only `hit.position`, the world point, so it works with a hit from any camera, and
     /// it reads the layer's current transform and size, not the ones at the time of the hit. Call
     /// it in an observer of `PointerClick`, `PointerMove`, or any other pointer event on a layer,
-    /// with `event.entity` and `event.hit`.
+    /// with `event.entity` and `event.hit`. The position is projected along the layer's own z axis,
+    /// so a tilted layer gives the cell the ray hit.
     pub fn cell_at_hit(&self, grid: Entity, hit: &HitData) -> Option<UVec2> {
-        self.cell_at_world_point(grid, hit.position?.truncate())
+        let position = hit.position?;
+        self.cell_with(grid, |transform| {
+            layer_point_at_position(transform, position)
+        })
     }
 
     fn cell_at_world_point(&self, grid: Entity, world_point: Vec2) -> Option<UVec2> {
+        self.cell_with(grid, |transform| {
+            layer_point_from_world(transform, world_point)
+        })
+    }
+
+    /// The cell of `grid` under the point that `layer_point` finds from the layer's transform.
+    fn cell_with(
+        &self,
+        grid: Entity,
+        layer_point: impl FnOnce(&GlobalTransform) -> Vec2,
+    ) -> Option<UVec2> {
         let (transform, terminal_grid, font, offset) = self.geometry.get(grid).ok()?;
         let cell_size = self.fonts.get(font)?.cell_size();
         let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
         cell_at_layer_point(
-            point_on_drawing(layer_point_from_world(transform, world_point), offset),
+            point_on_drawing(layer_point(transform), offset),
             cell_size,
             terminal_grid.width(),
             terminal_grid.height(),
@@ -392,11 +424,12 @@ impl GridPointer<'_, '_> {
     }
 
     fn contact_at(&self, grid: Entity, world_point: Vec2) -> Option<LayerContact> {
-        self.layers.get(grid).ok()?.contact_at(
+        let layer = self.layers.get(grid).ok()?;
+        layer.contact_at(
             &self.visibility,
             &self.effect_hiding,
             &self.fonts,
-            world_point,
+            layer_point_from_world(layer.transform, world_point),
         )
     }
 
@@ -425,16 +458,57 @@ impl GridPointer<'_, '_> {
     }
 }
 
-/// The hit of a layer under a point seen by `camera_transform`. The depth counts from the camera's
-/// near plane like Bevy's sprite backend, so a layer with a higher z is nearer.
+/// A ray closer to parallel with a layer's plane than this (the ratio of the ray's local z change
+/// to its local length, which is the cosine of the angle to the layer's z axis) misses the layer,
+/// which is seen edge-on.
+const MINIMUM_RAY_ALIGNMENT: f32 = 1e-6;
+
+/// Where a camera ray meets a layer's plane.
+struct LayerPlaneHit {
+    position: Vec3,
+    /// In pixels from the layer's corner, y down.
+    layer_point: Vec2,
+}
+
+/// Where `ray` meets the plane of the layer at `layer_transform` (its local z = 0 plane), or `None`
+/// when the ray is parallel to the plane or the hit lies farther than `length` along the ray. The
+/// ray starts on the camera's near plane and `length` reaches its far plane, like the segment of
+/// Bevy's sprite backend, so layers outside the camera's range are missed.
+fn layer_plane_hit(
+    ray: Ray3d,
+    length: f32,
+    layer_transform: &GlobalTransform,
+) -> Option<LayerPlaneHit> {
+    // Local space, not a world-space normal: under a sheared transform (non-uniform scale below a
+    // rotation) the transformed z axis is not perpendicular to the layer's x and y axes.
+    let affine = layer_transform.affine();
+    let to_local = affine.inverse();
+    let start = to_local.transform_point3(ray.origin);
+    let end = to_local.transform_point3(ray.get_point(length));
+    let local_segment = end - start;
+    if local_segment.z.abs() < MINIMUM_RAY_ALIGNMENT * local_segment.length() {
+        return None;
+    }
+    let fraction = start.z / (start.z - end.z);
+    if !(0.0..=1.0).contains(&fraction) {
+        return None;
+    }
+    let local_hit = start.lerp(end, fraction).with_z(0.0);
+    Some(LayerPlaneHit {
+        position: affine.transform_point3(local_hit),
+        layer_point: Vec2::new(local_hit.x, -local_hit.y),
+    })
+}
+
+/// The hit of a layer at world `position` seen by `camera_transform`. The depth counts from the
+/// camera's near plane like Bevy's sprite backend, so a layer nearer the camera has less depth.
 fn hit_data(
     camera: Entity,
     camera_transform: &GlobalTransform,
     near: f32,
     layer_transform: &GlobalTransform,
-    world_point: Vec2,
+    position: Vec3,
 ) -> HitData {
-    let position = world_point.extend(layer_transform.translation().z);
     let in_camera = camera_transform
         .affine()
         .inverse()
@@ -452,6 +526,10 @@ struct PickingView<'a> {
     entity: Entity,
     transform: &'a GlobalTransform,
     near: f32,
+    /// From the pointer, starting on the near plane.
+    ray: Ray3d,
+    /// From the near plane to the far plane.
+    ray_length: f32,
 }
 
 /// A layer under the pointer, before ordering.
@@ -484,31 +562,28 @@ struct PickableGridLayers<'w, 's> {
     fonts: Res<'w, GlyphFonts>,
 }
 
-/// The layers under `world_point`, nearest first, stopping after the first layer that blocks the
+/// The layers the view's ray hits, nearest first, stopping after the first layer that blocks the
 /// ones below it. A layer that only blocks is in the list too, so it also blocks sprites, UI, and
 /// meshes of other backends; Bevy's hover map skips it as not hoverable but still stops there.
-fn picks_at(
-    view: &PickingView,
-    world_point: Vec2,
-    grid_layers: &PickableGridLayers,
-) -> Vec<(Entity, HitData)> {
+fn picks_at(view: &PickingView, grid_layers: &PickableGridLayers) -> Vec<(Entity, HitData)> {
     let stack_layers = &grid_layers.stack_layers;
     let mut candidates: Vec<Candidate> = grid_layers
         .layers
         .iter()
         .filter_map(|layer| {
+            let plane_hit = layer_plane_hit(view.ray, view.ray_length, layer.transform)?;
             let contact = layer.contact_at(
                 &grid_layers.visibility,
                 &grid_layers.effect_hiding,
                 &grid_layers.fonts,
-                world_point,
+                plane_hit.layer_point,
             )?;
             let hit = hit_data(
                 view.entity,
                 view.transform,
                 view.near,
                 layer.transform,
-                world_point,
+                plane_hit.position,
             );
             let stack_key = stack_layers
                 .position_of(layer.entity, layer.parent)
@@ -564,15 +639,17 @@ fn pick_grid_layers(
                 continue;
             }
             // The camera has no size or matrix until its first update.
-            let Ok(world_point) = camera.viewport_to_world_2d(transform, location.position) else {
+            let Ok(ray) = camera.viewport_to_world(transform, location.position) else {
                 continue;
             };
             let view = PickingView {
                 entity,
                 transform,
                 near: orthographic.near,
+                ray,
+                ray_length: orthographic.far - orthographic.near,
             };
-            let picks = picks_at(&view, world_point, &grid_layers);
+            let picks = picks_at(&view, &grid_layers);
             if !picks.is_empty() {
                 pointer_hits.write(PointerHits::new(*pointer_id, picks, camera.order as f32));
             }
@@ -593,7 +670,7 @@ pub(super) fn add_picking_systems(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::FRAC_PI_2;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6};
 
     use bevy::{
         camera::{OrthographicProjection, RenderTargetInfo},
@@ -640,6 +717,12 @@ mod tests {
     /// The world point at the middle of cell `x`, `y` of a layer whose corner is the origin.
     fn cell_center(x: u32, y: u32) -> Vec2 {
         Vec2::new((x as f32 + 0.5) * 8.0, -(y as f32 + 0.5) * 16.0)
+    }
+
+    /// The middle of cell `x`, `y` as pixels from the layer's corner, y down.
+    fn cell_corner_point(x: u32, y: u32) -> Vec2 {
+        let world_point = cell_center(x, y);
+        layer_point_from_world(&GlobalTransform::default(), world_point)
     }
 
     fn world_with_fonts() -> World {
@@ -724,17 +807,32 @@ mod tests {
         assert_close(center_world_point(&mut world).unwrap(), Vec2::ZERO);
     }
 
+    const NEAR: f32 = -1000.0;
+    const FAR: f32 = 1000.0;
+
+    /// The ray of a camera at the origin looking down -z, through world `point`, starting on the
+    /// near plane.
+    fn ray_through(point: Vec2) -> Ray3d {
+        Ray3d::new(point.extend(-NEAR), Dir3::NEG_Z)
+    }
+
     /// The layers `picks_at` reports at `point` for a camera at the origin, nearest first.
     fn picked_layers(world: &mut World, point: Vec2) -> Vec<Entity> {
+        picked_layers_along(world, ray_through(point))
+    }
+
+    fn picked_layers_along(world: &mut World, ray: Ray3d) -> Vec<Entity> {
         world
             .run_system_once(move |grid_layers: PickableGridLayers| {
                 let camera_transform = GlobalTransform::default();
                 let view = PickingView {
                     entity: Entity::PLACEHOLDER,
                     transform: &camera_transform,
-                    near: -1000.0,
+                    near: NEAR,
+                    ray,
+                    ray_length: FAR - NEAR,
                 };
-                picks_at(&view, point, &grid_layers)
+                picks_at(&view, &grid_layers)
                     .into_iter()
                     .map(|(entity, _)| entity)
                     .collect::<Vec<_>>()
@@ -832,9 +930,7 @@ mod tests {
         canvas.set(1, 1, plain_cell('x', Color::NONE));
         canvas.set(2, 1, plain_cell(' ', Color::BLACK));
         let grid = TerminalGrid::from(canvas);
-        let origin = GlobalTransform::default();
-        let drawn_at =
-            |x, y| drawn_cell_at(&grid, &origin, Vec2::ZERO, CELL_SIZE, cell_center(x, y));
+        let drawn_at = |x, y| drawn_cell_at(&grid, Vec2::ZERO, CELL_SIZE, cell_corner_point(x, y));
         assert_eq!(drawn_at(1, 1), Some(UVec2::new(1, 1)));
         assert_eq!(drawn_at(2, 1), Some(UVec2::new(2, 1)));
         assert_eq!(drawn_at(0, 0), None);
@@ -845,16 +941,15 @@ mod tests {
     #[test]
     fn a_layer_offset_moves_the_cell_the_pointer_finds() {
         let grid = TerminalGrid::from(filled_canvas());
-        let origin = GlobalTransform::default();
         // The drawing sits 8 pixels right and 16 down, so the pointer over layer cell 1,1 is over
         // drawing cell 0,0, and one pixel left of the drawing is outside.
         let offset = Vec2::new(8.0, 16.0);
-        let found = drawn_cell_at(&grid, &origin, offset, CELL_SIZE, cell_center(1, 1));
+        let found = drawn_cell_at(&grid, offset, CELL_SIZE, cell_corner_point(1, 1));
         assert_eq!(found, Some(UVec2::ZERO));
-        let left_of_drawing = drawn_cell_at(&grid, &origin, offset, CELL_SIZE, cell_center(0, 1));
+        let left_of_drawing = drawn_cell_at(&grid, offset, CELL_SIZE, cell_corner_point(0, 1));
         assert_eq!(left_of_drawing, None);
         let shifted_left = Vec2::new(-4.0, 0.0);
-        let far_column = drawn_cell_at(&grid, &origin, shifted_left, CELL_SIZE, cell_center(3, 0));
+        let far_column = drawn_cell_at(&grid, shifted_left, CELL_SIZE, cell_corner_point(3, 0));
         assert_eq!(far_column, None);
         assert_close(
             point_on_drawing(Vec2::new(10.0, 20.0), Vec2::new(4.0, -6.0)),
@@ -1314,17 +1409,163 @@ mod tests {
             &camera,
             -1000.0,
             &GlobalTransform::from_xyz(0.0, 0.0, 0.0),
-            point,
+            point.extend(0.0),
         );
         let higher = hit_data(
             Entity::PLACEHOLDER,
             &camera,
             -1000.0,
             &GlobalTransform::from_xyz(0.0, 0.0, 1.0 / 1024.0),
-            point,
+            point.extend(1.0 / 1024.0),
         );
         assert!(higher.depth < lower.depth);
         assert_eq!(lower.position, Some(Vec3::new(3.0, -4.0, 0.0)));
         assert_eq!(lower.normal, Some(Vec3::Z));
+    }
+
+    fn layer_transformed_by(world: &mut World, layer: Entity, transform: Transform) {
+        world
+            .entity_mut(layer)
+            .insert(GlobalTransform::from(transform));
+    }
+
+    fn only_cell_two_in_row_two() -> GridCanvas {
+        let mut canvas = empty_canvas();
+        canvas.set(1, 2, plain_cell('x', Color::NONE));
+        canvas
+    }
+
+    #[test]
+    fn a_stack_tilted_about_the_x_axis_picks_the_cell_the_ray_hits() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            only_cell_two_in_row_two(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        layer_transformed_by(
+            &mut world,
+            layer,
+            Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_4)),
+        );
+        // The layer's local point (12, -40) maps to world (12, -40 cos 45, -40 sin 45), so a ray
+        // straight down through x = 12, y = -40 cos 45 meets cell 1, 2 (pixels 12, 40). The flat
+        // math would read y = 28.28, which is row 1 and draws nothing.
+        let hit_point = Vec2::new(12.0, -40.0 * FRAC_PI_4.cos());
+        assert_eq!(picked_layers(&mut world, hit_point), [layer]);
+        let flat_row = Vec2::new(12.0, -40.0);
+        assert!(picked_layers(&mut world, flat_row).is_empty());
+    }
+
+    #[test]
+    fn a_sheared_layer_picks_the_cell_the_ray_hits() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            only_cell_two_in_row_two(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let parent = Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_6));
+        let child = Transform::from_scale(Vec3::new(2.0, 1.0, 1.0));
+        world
+            .entity_mut(layer)
+            .insert(GlobalTransform::from(parent) * child);
+        // Local (12, -40) maps to world (24, -40 cos 30, -40 sin 30), so a ray straight down
+        // through x = 24, y = -40 cos 30 meets cell 1, 2.
+        let hit_point = Vec2::new(24.0, -40.0 * FRAC_PI_6.cos());
+        assert_eq!(picked_layers(&mut world, hit_point), [layer]);
+        assert!(picked_layers(&mut world, Vec2::new(12.0, -40.0)).is_empty());
+    }
+
+    #[test]
+    fn a_tilted_hit_reports_the_cell_through_the_hit_position() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let transform = Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_4));
+        layer_transformed_by(&mut world, layer, transform);
+        let position =
+            GlobalTransform::from(transform).transform_point(Vec3::new(12.0, -40.0, 0.0));
+        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, Some(position), None);
+        let cell = world
+            .run_system_once(move |pointer: GridPointer| pointer.cell_at_hit(layer, &hit))
+            .unwrap();
+        assert_eq!(cell, Some(UVec2::new(1, 2)));
+    }
+
+    #[test]
+    fn a_layer_seen_edge_on_is_not_hit() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        layer_transformed_by(
+            &mut world,
+            layer,
+            Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2)),
+        );
+        for point in [Vec2::ZERO, Vec2::new(0.0, -8.0), Vec2::new(4.0, -8.0)] {
+            assert!(picked_layers(&mut world, point).is_empty());
+        }
+    }
+
+    #[test]
+    fn layers_outside_the_camera_range_are_not_hit() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let spawn_at = |world: &mut World, z: f32| {
+            let layer = spawn_layer(
+                world,
+                stack,
+                filled_canvas(),
+                InheritedVisibility::VISIBLE,
+                Some(HIT_WITHOUT_BLOCKING),
+            );
+            layer_transformed_by(world, layer, Transform::from_xyz(0.0, 0.0, z));
+            layer
+        };
+        let inside = spawn_at(&mut world, 0.0);
+        // The camera looks down -z, so its near plane is at z = -NEAR and its far plane at -FAR.
+        spawn_at(&mut world, -FAR - 1.0);
+        spawn_at(&mut world, -NEAR + 1.0);
+        let on_far_plane = spawn_at(&mut world, -FAR);
+        let point = cell_center(1, 1);
+        assert_eq!(picked_layers(&mut world, point), [inside, on_far_plane]);
+    }
+
+    #[test]
+    fn a_flat_layer_is_hit_as_before_at_any_ray_that_reaches_its_plane() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            only_cell_two_in_row_two(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let point = cell_center(1, 2);
+        assert_eq!(picked_layers(&mut world, point), [layer]);
+        assert!(picked_layers(&mut world, cell_center(1, 1)).is_empty());
+        let plane_hit =
+            layer_plane_hit(ray_through(point), FAR - NEAR, &GlobalTransform::default()).unwrap();
+        assert_close(plane_hit.layer_point, Vec2::new(12.0, 40.0));
     }
 }
