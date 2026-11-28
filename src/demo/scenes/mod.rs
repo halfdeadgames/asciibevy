@@ -9,6 +9,7 @@ mod eighth_block_bars;
 mod fallback_sheet;
 mod fill_and_dim;
 mod font_cycle;
+mod hyphenated_wrap;
 mod junction_gallery;
 mod layer_color_effects;
 mod layer_stack;
@@ -81,5 +82,6 @@ impl Plugin for ScenesPlugin {
         color_keyed_sheets::register(app);
         map_window::register(app);
         layer_color_effects::register(app);
+        hyphenated_wrap::register(app);
     }
 }

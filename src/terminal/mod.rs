@@ -97,6 +97,7 @@ pub mod glyph_sheet;
 mod grid;
 mod grid_material;
 mod growing_atlas;
+mod hyphenation;
 mod layers;
 mod line;
 // Public so `split_camera_position` and `CameraSplit` stay reachable by path without unused
@@ -130,6 +131,8 @@ pub(crate) use font_atlas::FontAtlases;
 pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GlyphTint, GridCanvas, GridWriter, TerminalGrid};
+#[expect(unused_imports, reason = "public API that no game code uses yet")]
+pub use hyphenation::{HyphenationError, Hyphenator};
 pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use map_view::{MapView, MapViewWriter, PendingFill};

@@ -125,10 +125,12 @@ pub enum DemoScene {
     MapWindow,
     /// Saturation, tint, mix, invert, and alpha on a layer, its stack, and the screen.
     LayerColorEffects,
+    /// The same paragraph wrapped with and without hyphenation, side by side.
+    Hyphenation,
 }
 
 impl DemoScene {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -152,6 +154,7 @@ impl DemoScene {
         Self::ColorKeyedSheets,
         Self::MapWindow,
         Self::LayerColorEffects,
+        Self::Hyphenation,
     ];
 }
 
@@ -373,7 +376,10 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
         MenuNode {
             id: DemoMenu::Text,
             title: "Text",
-            entries: &[scene("Word wrap", DemoScene::WordWrap)],
+            entries: &[
+                scene("Word wrap", DemoScene::WordWrap),
+                scene("Hyphenation", DemoScene::Hyphenation),
+            ],
         },
         MenuNode {
             id: DemoMenu::Maps,

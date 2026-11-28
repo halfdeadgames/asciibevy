@@ -408,6 +408,7 @@ fn draw_caret_paragraph(
         end,
         start_column,
         end_column,
+        ..
     } = layouts
         .caret
         .line(line)

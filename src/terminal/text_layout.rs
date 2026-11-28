@@ -13,8 +13,16 @@
 
 use bevy::prelude::*;
 
+use super::hyphenation::Hyphenator;
+
 /// The character drawn where text is cut off, unless the rules or the style name another one.
 pub const DEFAULT_ELLIPSIS: char = '…';
+
+/// The hyphen that hyphenation inserts, and the character that already counts as one in the text.
+pub(super) const HYPHEN: char = '-';
+
+/// Two letters and the hyphen: the narrowest line that can hold a hyphenated piece.
+const MINIMUM_HYPHENATED_WIDTH: usize = 3;
 
 /// Where a wrapped line may break.
 ///
@@ -27,6 +35,9 @@ pub enum BreakMode {
     Word,
     /// Take as many characters as fit.
     Character,
+    /// Wrap words as in [`Word`](Self::Word), but split a word that does not fit at the last
+    /// hyphenation point where the piece and a hyphen fit. The rules are in [`WrapLayout`].
+    Hyphenate,
 }
 
 /// Which line a text position belongs to when it lies at a soft wrap, where one line ends and the
@@ -46,7 +57,8 @@ pub enum WrapAffinity {
 /// through 20, a width of 17 cells. Columns may lie outside the grid; drawing clips them.
 ///
 /// Defaults: wrapped lines use the same columns as the first line, there is no line limit, the
-/// break mode is [`BreakMode::Word`], and the ellipsis is [`DEFAULT_ELLIPSIS`].
+/// break mode is [`BreakMode::Word`], the ellipsis is [`DEFAULT_ELLIPSIS`], and
+/// [`BreakMode::Hyphenate`] uses [`Hyphenator::english_us`].
 ///
 /// ```ignore
 /// let rules = WrapRules::between(2, 31).with_maximum_lines(4);
@@ -60,6 +72,7 @@ pub struct WrapRules {
     maximum_lines: usize,
     break_mode: BreakMode,
     ellipsis: char,
+    hyphenator: Option<&'static Hyphenator>,
 }
 
 impl WrapRules {
@@ -77,6 +90,7 @@ impl WrapRules {
             maximum_lines: usize::MAX,
             break_mode: BreakMode::default(),
             ellipsis: DEFAULT_ELLIPSIS,
+            hyphenator: None,
         }
     }
 
@@ -114,6 +128,20 @@ impl WrapRules {
         Self { ellipsis, ..self }
     }
 
+    /// A copy that finds hyphenation points with `hyphenator` in [`BreakMode::Hyphenate`], instead
+    /// of [`Hyphenator::english_us`]. Other break modes ignore it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    #[must_use]
+    pub fn with_hyphenator(self, hyphenator: &'static Hyphenator) -> Self {
+        Self {
+            hyphenator: Some(hyphenator),
+            ..self
+        }
+    }
+
     pub(super) fn ellipsis(&self) -> char {
         self.ellipsis
     }
@@ -125,6 +153,15 @@ fn column_width(start_column: i32, end_column: i32) -> usize {
     usize::try_from(width.max(1)).unwrap_or(usize::MAX)
 }
 
+fn is_word_boundary(glyph: char) -> bool {
+    glyph == ' ' || glyph == '\n'
+}
+
+/// Whether the line content from `line_start` to `break_index`, plus `hyphen_cells`, fits `width`.
+fn fits(line_start: usize, break_index: usize, hyphen_cells: usize, width: usize) -> bool {
+    break_index > line_start && break_index - line_start + hyphen_cells <= width
+}
+
 /// `start_column` plus `cells`, held at the largest column.
 fn column_after(start_column: i32, cells: usize) -> i32 {
     let cells = i64::try_from(cells).unwrap_or(i64::MAX);
@@ -134,6 +171,7 @@ fn column_after(start_column: i32, cells: usize) -> i32 {
 
 /// One laid-out line: where its content lies in the text and which columns it may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WrappedLine {
     /// Byte offset of the first character of the content.
     pub start: usize,
@@ -144,6 +182,11 @@ pub struct WrappedLine {
     pub start_column: i32,
     /// Last column of the line's area, included.
     pub end_column: i32,
+    /// Whether the line ends in a hyphen that hyphenation inserted. Drawing puts the hyphen in
+    /// the cell right after the content, which always lies inside the line's columns. A split
+    /// right after a hyphen that is already in the text adds none, and a truncated last line is
+    /// never hyphenated, because its ellipsis takes that cell.
+    pub hyphenated: bool,
 }
 
 /// The result of wrapping one text into lines, kept between calls so that laying out again
@@ -161,10 +204,18 @@ pub struct WrappedLine {
 ///   line is split at a character. In [`BreakMode::Character`] a line takes as many characters as
 ///   fit. In both modes the spaces at a wrap are dropped: the trailing spaces of the wrapped line
 ///   and the leading spaces of the next line.
+/// - In [`BreakMode::Hyphenate`] words wrap as in word mode, but a word that does not fit the
+///   room left is split at the last hyphenation point where the piece plus a hyphen fits, and
+///   the line is [`hyphenated`](WrappedLine::hyphenated). A word needs at least 2 letters before
+///   and 3 after a point. A split right after a `'-'` already in the text adds no hyphen.
+///   Punctuation at the ends of a word stays with it, and a word with any other non-letter
+///   inside its letters is never split. If no point fits, or the line is narrower than 3
+///   cells, the word is handled as in word mode.
 /// - If text remains after the last allowed line, ignoring spaces and newlines, the layout is
 ///   truncated: the last line is shortened to at most its width minus one cell, its trailing
 ///   spaces are trimmed, and drawing puts the ellipsis in the cell after the content. On a line
-///   of width 1 only the ellipsis shows.
+///   of width 1 only the ellipsis shows. On a hyphenated last line the ellipsis takes the
+///   hyphen's cell.
 ///
 /// Before the first `lay_out` there are no lines and every mapping method returns `None`.
 ///
@@ -359,8 +410,11 @@ impl WrapLayout {
                 return index + newline_length;
             }
             if cells == width {
-                // A new break mode adds one case in `choose_break_index`; a hyphen break would be
-                // tried here first.
+                if let Some(hyphen_break) = self.find_hyphen_break(rules, start, index, width) {
+                    let adds_hyphen = self.glyph_at(hyphen_break - 1) != HYPHEN;
+                    self.push_line(start, hyphen_break, start_column, end_column, adds_hyphen);
+                    return hyphen_break;
+                }
                 let break_index =
                     self.choose_break_index(rules.break_mode, index, last_space_break);
                 let line_end = self.trim_trailing_spaces(start, break_index);
@@ -387,11 +441,111 @@ impl WrapLayout {
         last_space_break: Option<usize>,
     ) -> usize {
         match mode {
-            BreakMode::Word if self.glyph_at(overflow_index) != ' ' => {
+            BreakMode::Word | BreakMode::Hyphenate if self.glyph_at(overflow_index) != ' ' => {
                 last_space_break.unwrap_or(overflow_index)
             }
-            BreakMode::Word | BreakMode::Character => overflow_index,
+            BreakMode::Word | BreakMode::Hyphenate | BreakMode::Character => overflow_index,
         }
+    }
+
+    /// Picks the character where the overflowing word is split, or `None` when the mode does not
+    /// hyphenate or no hyphenation point fits the line.
+    fn find_hyphen_break(
+        &self,
+        rules: &WrapRules,
+        line_start: usize,
+        overflow_index: usize,
+        width: usize,
+    ) -> Option<usize> {
+        if rules.break_mode != BreakMode::Hyphenate
+            || width < MINIMUM_HYPHENATED_WIDTH
+            || self.glyph_at(overflow_index) == ' '
+        {
+            return None;
+        }
+        let hyphenator = rules.hyphenator.unwrap_or_else(Hyphenator::english_us);
+        let word_start = self.word_start(overflow_index);
+        let word_end = self.word_end(overflow_index);
+        let mut best = None;
+        let mut run_start = word_start;
+        while run_start < word_end {
+            let run_end = self.run_end(run_start, word_end);
+            let in_run = self.last_fitting_break(hyphenator, run_start, run_end, line_start, width);
+            best = in_run.or(best);
+            let hyphen_inside_word = run_end > run_start && run_end + 1 < word_end;
+            if hyphen_inside_word && fits(line_start, run_end + 1, 0, width) {
+                best = Some(run_end + 1);
+            }
+            run_start = run_end + 1;
+        }
+        best
+    }
+
+    /// The first character of the word that holds `index`, ignoring where the line starts.
+    fn word_start(&self, index: usize) -> usize {
+        let mut word_start = index;
+        while word_start > 0 && !is_word_boundary(self.glyph_at(word_start - 1)) {
+            word_start -= 1;
+        }
+        word_start
+    }
+
+    /// The character after the word that holds `index`.
+    fn word_end(&self, index: usize) -> usize {
+        let mut word_end = index;
+        while word_end < self.glyphs.len()
+            && !is_word_boundary(self.glyph_at(word_end))
+            && self.newline_length_at(word_end) == 0
+        {
+            word_end += 1;
+        }
+        word_end
+    }
+
+    /// The end of the part of a word that has no existing hyphen.
+    fn run_end(&self, run_start: usize, word_end: usize) -> usize {
+        let mut run_end = run_start;
+        while run_end < word_end && self.glyph_at(run_end) != HYPHEN {
+            run_end += 1;
+        }
+        run_end
+    }
+
+    /// The last hyphenation point inside the letters of a run where the piece and a hyphen fit
+    /// the line. Punctuation around the letters stays out of the hyphenator's word.
+    fn last_fitting_break(
+        &self,
+        hyphenator: &Hyphenator,
+        run_start: usize,
+        run_end: usize,
+        line_start: usize,
+        width: usize,
+    ) -> Option<usize> {
+        let letters_start = (run_start..run_end).find(|&index| self.is_letter_at(index))?;
+        let letters_end = (letters_start..run_end)
+            .rev()
+            .find(|&index| self.is_letter_at(index))?
+            + 1;
+        let letters = self
+            .text
+            .get(self.byte_offset(letters_start)..self.byte_offset(letters_end))
+            .unwrap_or_default();
+        hyphenator
+            .find_breaks(letters)
+            .into_iter()
+            .map(|offset| letters_start + letters[..offset].chars().count())
+            .rfind(|&index| fits(line_start, index, 1, width))
+    }
+
+    fn is_letter_at(&self, index: usize) -> bool {
+        self.glyph_at(index).is_alphabetic()
+    }
+
+    /// The byte offset of character `index`, or the text length past the last character.
+    fn byte_offset(&self, index: usize) -> usize {
+        self.glyphs
+            .get(index)
+            .map_or(self.text.len(), |&(offset, _)| offset)
     }
 
     fn glyph_at(&self, index: usize) -> char {
@@ -431,16 +585,23 @@ impl WrapLayout {
 
     /// Stores a line whose content is the characters `start` to `end` (end exclusive).
     fn append_line(&mut self, start: usize, end: usize, start_column: i32, end_column: i32) {
-        let byte_offset = |index: usize| {
-            self.glyphs
-                .get(index)
-                .map_or(self.text.len(), |&(offset, _)| offset)
-        };
+        self.push_line(start, end, start_column, end_column, false);
+    }
+
+    fn push_line(
+        &mut self,
+        start: usize,
+        end: usize,
+        start_column: i32,
+        end_column: i32,
+        hyphenated: bool,
+    ) {
         let line = WrappedLine {
-            start: byte_offset(start),
-            end: byte_offset(end),
+            start: self.byte_offset(start),
+            end: self.byte_offset(end),
             start_column,
             end_column,
+            hyphenated,
         };
         self.lines.push(line);
     }
@@ -462,6 +623,7 @@ impl WrapLayout {
             .nth(room)
             .map_or(content.len(), |(offset, _)| offset);
         last.end = last.start + content[..kept].trim_end_matches(' ').len();
+        last.hyphenated = false;
         self.truncated = true;
     }
 }
@@ -680,6 +842,8 @@ impl TextStyle {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
     use super::*;
 
     fn line_texts(layout: &WrapLayout, text: &str) -> Vec<String> {
@@ -898,7 +1062,8 @@ mod tests {
                 start: 0,
                 end: 2,
                 start_column: 0,
-                end_column: 9
+                end_column: 9,
+                hyphenated: false
             })
         );
     }
@@ -1020,6 +1185,104 @@ mod tests {
         let rules = WrapRules::between(0, 3).with_ellipsis('~');
         assert_eq!(rules.ellipsis(), '~');
         assert_eq!(WrapRules::between(0, 3).ellipsis(), DEFAULT_ELLIPSIS);
+    }
+
+    /// Breaks before the letters b to f, so the breaks of a word are easy to predict.
+    fn simple_hyphenator() -> &'static Hyphenator {
+        static SIMPLE: OnceLock<Hyphenator> = OnceLock::new();
+        SIMPLE.get_or_init(|| {
+            Hyphenator::from_tex_patterns("\\patterns{ 1b 1c 1d 1e 1f }")
+                .expect("the test patterns are valid")
+        })
+    }
+
+    fn hyphenating(end_column: i32) -> WrapRules {
+        WrapRules::between(0, end_column)
+            .with_break_mode(BreakMode::Hyphenate)
+            .with_hyphenator(simple_hyphenator())
+    }
+
+    /// The lines as drawn: the content, plus the hyphen that hyphenation inserted.
+    fn displayed(text: &str, rules: &WrapRules) -> Vec<String> {
+        let layout = laid_out(text, rules);
+        (0..layout.line_count())
+            .filter_map(|line| {
+                let laid_out = layout.line(line)?;
+                let hyphen = if laid_out.hyphenated { "-" } else { "" };
+                Some(format!("{}{hyphen}", &text[laid_out.start..laid_out.end]))
+            })
+            .collect()
+    }
+
+    fn hyphenated_flags(text: &str, rules: &WrapRules) -> Vec<bool> {
+        let layout = laid_out(text, rules);
+        (0..layout.line_count())
+            .filter_map(|line| layout.line(line).map(|laid_out| laid_out.hyphenated))
+            .collect()
+    }
+
+    #[test]
+    fn a_word_that_does_not_fit_is_split_at_the_last_point_that_fits() {
+        let rules = hyphenating(4);
+        assert_eq!(displayed("abcdefg", &rules), ["abcd-", "efg"]);
+        assert_eq!(hyphenated_flags("abcdefg", &rules), [true, false]);
+    }
+
+    #[test]
+    fn hyphenation_leaves_words_that_fit_whole() {
+        assert_eq!(displayed("abc defg", &hyphenating(7)), ["abc defg"]);
+    }
+
+    #[test]
+    fn the_english_patterns_are_the_default_hyphenator() {
+        let rules = WrapRules::between(0, 7).with_break_mode(BreakMode::Hyphenate);
+        assert_eq!(displayed("hyphenation", &rules), ["hyphen-", "ation"]);
+    }
+
+    #[test]
+    fn a_split_after_an_existing_hyphen_adds_none() {
+        let rules = hyphenating(5);
+        assert_eq!(displayed("ab-xyzwvu", &rules), ["ab-", "xyzwvu"]);
+        assert_eq!(hyphenated_flags("ab-xyzwvu", &rules), [false, false]);
+    }
+
+    #[test]
+    fn punctuation_stays_attached_to_its_word() {
+        assert_eq!(
+            displayed("(abcdefg),", &hyphenating(5)),
+            ["(abcd-", "efg),"]
+        );
+    }
+
+    #[test]
+    fn a_line_narrower_than_three_cells_never_hyphenates() {
+        let rules = hyphenating(1);
+        assert_eq!(displayed("abcdefg", &rules), ["ab", "cd", "ef", "g"]);
+        assert_eq!(hyphenated_flags("abcdefg", &rules), [false; 4]);
+    }
+
+    #[test]
+    fn a_word_with_a_non_letter_inside_is_never_hyphenated() {
+        let rules = hyphenating(4);
+        assert_eq!(displayed("abcd3efg", &rules), ["abcd3", "efg"]);
+        assert_eq!(hyphenated_flags("abcd3efg", &rules), [false, false]);
+    }
+
+    #[test]
+    fn an_ellipsis_takes_the_hyphen_cell() {
+        let text = "abcdefg hijklmn";
+        let layout = laid_out(text, &hyphenating(4).with_maximum_lines(1));
+        assert!(layout.is_truncated());
+        assert_eq!(layout.line(0).map(|line| line.hyphenated), Some(false));
+        assert_eq!(line_texts(&layout, text), ["abcd"]);
+    }
+
+    #[test]
+    fn the_caret_at_a_hyphenated_line_end_sits_on_the_hyphen_cell() {
+        let layout = laid_out("abcdefg", &hyphenating(4));
+        assert_position(&layout, 4, WrapAffinity::LineEnd, 0, 4);
+        assert_position(&layout, 4, WrapAffinity::NextLineStart, 1, 0);
+        assert_eq!(layout.line(0).map(|line| line.end_column), Some(4));
     }
 
     fn offset_of(scroll: &TextScroll, seconds: f32) -> usize {

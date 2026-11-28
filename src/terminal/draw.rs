@@ -24,7 +24,9 @@ use super::{
     grid::{Cell, GridCanvas, GridWriterItem},
     line::{LineSteps, line_cells},
     shape::{CellShape, ShapeFill, shape_cells_within},
-    text_layout::{DEFAULT_ELLIPSIS, TextLine, TextScroll, TextStyle, WrapLayout, WrapRules},
+    text_layout::{
+        DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, TextStyle, WrapLayout, WrapRules,
+    },
 };
 
 /// A rectangle of cells with its top-left corner at `x`, `y`.
@@ -550,10 +552,12 @@ pub trait DrawTarget {
             };
             let content = text.get(line.start..line.end).unwrap_or_default();
             let ends_with_ellipsis = layout.is_truncated() && line_number + 1 == line_count;
+            let hyphen = line.hyphenated.then_some(HYPHEN);
             let mut column = i64::from(line.start_column);
             for glyph in content
                 .chars()
                 .chain(ends_with_ellipsis.then_some(ellipsis))
+                .chain(hyphen)
             {
                 set_if_on_grid(self, column, y, Cell::new(glyph, foreground, background));
                 column += 1;

@@ -1,0 +1,34 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":4,"column":1,"length":13},"equals":"> Hyphenation"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":1,"column":1,"length":19},"equals":"Without hyphenation"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":1,"column":41,"length":16},"equals":"With hyphenation"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":3,"column":1,"length":11},"equals":"Hyphenation"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":4,"column":1,"length":15},"equals":"table associate"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":5,"column":1,"length":7},"equals":"project"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":6,"column":1,"length":11},"equals":"hyphenation"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":3,"column":41,"length":15},"equals":"Hyphenation ta-"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":4,"column":41,"length":13},"equals":"ble associate"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":5,"column":41,"length":15},"equals":"project hyphen-"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":6,"column":41,"length":5},"equals":"ation"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":20,"column":1,"length":35},"equals":"Width 16 cells, hyphenated lines: 2"}
+{"command":"screenshot","path":"screenshots/hyphenation/01-start.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":20,"column":1,"length":14},"equals":"Width 17 cells"}
+{"command":"screenshot","path":"screenshots/hyphenation/02-wider.png"}
+{"command":"key_tap","key":"ArrowLeft"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Hyphenation text","row":20,"column":1,"length":35},"equals":"Width 16 cells, hyphenated lines: 2"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}
