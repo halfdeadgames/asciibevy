@@ -48,6 +48,8 @@ pub enum TweenError {
         /// The most items a staggered binding covers.
         maximum: usize,
     },
+    /// A soft limit was asked for a maximum that is not above its knee.
+    KneeNotBelowMaximum,
 }
 
 /// The most items one staggered binding covers; a binding of exactly this many is allowed. Each
@@ -67,6 +69,9 @@ impl fmt::Display for TweenError {
                 formatter,
                 "a staggered binding covers at most {maximum} items, but {count} were asked for"
             ),
+            Self::KneeNotBelowMaximum => {
+                write!(formatter, "a soft limit needs its knee below its maximum")
+            }
         }
     }
 }
@@ -226,6 +231,282 @@ impl FloatTrack for Tween {
 
     fn end_seconds(&self) -> f32 {
         self.start_seconds + self.duration_seconds
+    }
+}
+
+/// A damping ratio this close to 1 counts as critically damped, so the closed forms never divide
+/// by a number near zero.
+const CRITICAL_DAMPING_EPSILON: f32 = 1.0e-3;
+
+/// The settle tolerance [`SpringTrack::new`] callers can use when they have no better value.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "public API that no game code uses yet")
+)]
+pub const DEFAULT_SPRING_SETTLE_TOLERANCE: f32 = 1.0e-3;
+
+/// A spring released at an offset of 1 with no speed, pulling toward 0 with friction. It
+/// describes motion that overshoots and settles, as a function of time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "public API that no game code uses yet")
+)]
+pub struct DampedSpring {
+    frequency_hertz: f32,
+    damping_ratio: f32,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "public API that no game code uses yet")
+)]
+impl DampedSpring {
+    /// A spring that swings `frequency_hertz` times a second when undamped. A damping ratio below
+    /// 1 overshoots and rings, exactly 1 settles fastest without overshoot, and above 1 creeps
+    /// without overshoot. Ratios within 0.001 of 1 are treated as exactly 1.
+    ///
+    /// # Errors
+    /// Returns [`TweenError`] when a number is NaN, infinite, or not above zero.
+    pub fn new(frequency_hertz: f32, damping_ratio: f32) -> Result<Self, TweenError> {
+        require_positive("frequency_hertz", frequency_hertz)?;
+        require_positive("damping_ratio", damping_ratio)?;
+        Ok(Self {
+            frequency_hertz,
+            damping_ratio,
+        })
+    }
+
+    fn angular_frequency(&self) -> f32 {
+        std::f32::consts::TAU * self.frequency_hertz
+    }
+
+    fn is_critical(&self) -> bool {
+        (self.damping_ratio - 1.0).abs() < CRITICAL_DAMPING_EPSILON
+    }
+
+    /// The offset at `seconds` of a spring released at offset 1 with zero velocity: 1 at time 0
+    /// and below, then settling toward 0. Under-damped springs cross below 0 and ring.
+    pub fn impulse_offset_at(&self, seconds: f32) -> f32 {
+        if seconds <= 0.0 {
+            return 1.0;
+        }
+        let omega = self.angular_frequency();
+        let zeta = self.damping_ratio;
+        if self.is_critical() {
+            let scaled = omega * seconds;
+            (1.0 + scaled) * (-scaled).exp()
+        } else if zeta < 1.0 {
+            let damped_omega = omega * (1.0 - zeta * zeta).sqrt();
+            let decay = (-zeta * omega * seconds).exp();
+            let angle = damped_omega * seconds;
+            decay * (angle.cos() + zeta * omega / damped_omega * angle.sin())
+        } else {
+            let inverse = self.over_damped_inverse();
+            let slow_rate = -omega * inverse;
+            let fast_rate = -omega / inverse;
+            let squared = inverse * inverse;
+            let slow_weight = 1.0 / (1.0 - squared);
+            let fast_weight = squared / (1.0 - squared);
+            slow_weight * (slow_rate * seconds).exp() - fast_weight * (fast_rate * seconds).exp()
+        }
+    }
+
+    /// For an over-damped spring, the inverse of `zeta + sqrt(zeta^2 - 1)`, in (0, 1). The slow
+    /// root is `-omega * inverse` and the fast root is `-omega / inverse`. Computing the roots
+    /// this way avoids the cancellation in `-zeta + sqrt(zeta^2 - 1)` and the overflow of
+    /// `zeta^2` for huge ratios.
+    fn over_damped_inverse(&self) -> f32 {
+        let zeta = self.damping_ratio;
+        let root = if zeta > 1.0e9 {
+            zeta
+        } else {
+            ((zeta - 1.0) * (zeta + 1.0)).sqrt()
+        };
+        1.0 / (zeta + root)
+    }
+
+    /// The progress at `seconds` of a step from 0 toward 1: 0 at time 0 and below, 1 minus
+    /// [`impulse_offset_at`](Self::impulse_offset_at). Under-damped springs overshoot above 1.
+    pub fn step_progress_at(&self, seconds: f32) -> f32 {
+        1.0 - self.impulse_offset_at(seconds)
+    }
+
+    /// The time after which [`impulse_offset_at`](Self::impulse_offset_at) stays within
+    /// `tolerance` of 0 for good. This is a safe bound from the decay envelope, exact for
+    /// under-damped springs and slightly late for critical ones, so the curve is always inside
+    /// the tolerance from this time on, and 0 when it never leaves it.
+    ///
+    /// # Errors
+    /// Returns [`TweenError`] when the tolerance is NaN, infinite, or not above zero.
+    pub fn impulse_settle_seconds(&self, tolerance: f32) -> Result<f32, TweenError> {
+        require_positive("tolerance", tolerance)?;
+        // The envelope touches the curve at its peaks, so without a margin `f32` rounding could
+        // put a sample a hair above the tolerance at the settle time.
+        let tolerance = tolerance * 0.99;
+        let omega = self.angular_frequency();
+        let zeta = self.damping_ratio;
+        let seconds = if self.is_critical() {
+            // (1 + u) * e^-u never exceeds 1.22 * e^(-u / 2).
+            2.0 * (1.22 / tolerance).ln() / omega
+        } else if zeta < 1.0 {
+            // The ringing never exceeds e^(-zeta * omega * t) / sqrt(1 - zeta^2).
+            let amplitude = 1.0 / (1.0 - zeta * zeta).sqrt();
+            (amplitude / tolerance).ln() / (zeta * omega)
+        } else {
+            // The slow term dominates, with a weight just above 1.
+            let inverse = self.over_damped_inverse();
+            let weight = 1.0 / (1.0 - inverse * inverse);
+            (weight / tolerance).ln() / (omega * inverse)
+        };
+        Ok(seconds.max(0.0))
+    }
+
+    /// The time after which [`step_progress_at`](Self::step_progress_at) stays within
+    /// `tolerance` of 1 for good. The bound is the same as
+    /// [`impulse_settle_seconds`](Self::impulse_settle_seconds).
+    ///
+    /// # Errors
+    /// Returns [`TweenError`] when the tolerance is NaN, infinite, or not above zero.
+    pub fn step_settle_seconds(&self, tolerance: f32) -> Result<f32, TweenError> {
+        self.impulse_settle_seconds(tolerance)
+    }
+}
+
+/// A value that moves from one number to another like a damped spring, overshooting when the
+/// spring is under-damped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "public API that no game code uses yet")
+)]
+pub struct SpringTrack {
+    start_seconds: f32,
+    end_seconds: f32,
+    from: f32,
+    to: f32,
+    spring: DampedSpring,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "public API that no game code uses yet")
+)]
+impl SpringTrack {
+    /// A track that follows `spring` from `from` toward `to` starting at `start_seconds`. It
+    /// holds exactly `to` from the time the spring stays within `settle_tolerance` of its rest
+    /// (as a share of the distance), which is also its end. See
+    /// [`DEFAULT_SPRING_SETTLE_TOLERANCE`].
+    ///
+    /// # Errors
+    /// Returns [`TweenError`] when a number is NaN or infinite, the tolerance is not above zero,
+    /// or the end time is not finite (a tiny frequency or a huge start).
+    pub fn new(
+        start_seconds: f32,
+        from: f32,
+        to: f32,
+        spring: DampedSpring,
+        settle_tolerance: f32,
+    ) -> Result<Self, TweenError> {
+        require_finite("start_seconds", start_seconds)?;
+        require_finite("from", from)?;
+        require_finite("to", to)?;
+        let end_seconds = start_seconds + spring.step_settle_seconds(settle_tolerance)?;
+        require_finite("end_seconds", end_seconds)?;
+        Ok(Self {
+            start_seconds,
+            end_seconds,
+            from,
+            to,
+            spring,
+        })
+    }
+}
+
+impl FloatTrack for SpringTrack {
+    fn value_at(&self, seconds: f32) -> f32 {
+        if seconds >= self.end_seconds {
+            self.to
+        } else if seconds <= self.start_seconds {
+            self.from
+        } else {
+            let progress = self.spring.step_progress_at(seconds - self.start_seconds);
+            self.from + (self.to - self.from) * progress
+        }
+    }
+
+    fn start_seconds(&self) -> f32 {
+        self.start_seconds
+    }
+
+    fn end_seconds(&self) -> f32 {
+        self.end_seconds
+    }
+}
+
+/// Bends large numbers toward a maximum without a hard edge: unchanged up to the knee, then a
+/// tanh curve that approaches the maximum and never passes it. The slope is 1 at the knee, so
+/// there is no kink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "public API that no game code uses yet")
+)]
+pub struct SoftLimit {
+    knee: f32,
+    maximum: f32,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "public API that no game code uses yet")
+)]
+impl SoftLimit {
+    /// A limit that leaves magnitudes up to `knee` alone and bends larger ones toward `maximum`.
+    ///
+    /// # Errors
+    /// Returns [`TweenError`] when a number is NaN or infinite or the knee is negative, and
+    /// [`TweenError::KneeNotBelowMaximum`] when the maximum is not above the knee.
+    pub fn new(knee: f32, maximum: f32) -> Result<Self, TweenError> {
+        require_not_negative("knee", knee)?;
+        require_finite("maximum", maximum)?;
+        if maximum <= knee {
+            return Err(TweenError::KneeNotBelowMaximum);
+        }
+        Ok(Self { knee, maximum })
+    }
+
+    /// The limited number, with the sign of `value`.
+    pub fn apply(&self, value: f32) -> f32 {
+        let magnitude = value.abs();
+        if magnitude <= self.knee {
+            return value;
+        }
+        let room = self.maximum - self.knee;
+        let limited = self.knee + room * ((magnitude - self.knee) / room).tanh();
+        // Rounding can land one unit above the maximum.
+        limited.min(self.maximum).copysign(value)
+    }
+
+    /// The vector with its length limited like [`apply`](Self::apply), keeping its direction,
+    /// even for vectors so long that their length does not fit in an `f32`. A vector with a NaN
+    /// or infinite component has no usable direction and gives [`Vec2::NAN`].
+    pub fn apply_to_vector(&self, vector: Vec2) -> Vec2 {
+        if !vector.is_finite() {
+            return Vec2::NAN;
+        }
+        // Measuring the scaled vector avoids overflow when squaring huge components.
+        let scale = vector.x.abs().max(vector.y.abs());
+        if scale == 0.0 {
+            return vector;
+        }
+        let scaled = vector / scale;
+        let scaled_length = scaled.length();
+        let length = scale * scaled_length;
+        if length <= self.knee {
+            return vector;
+        }
+        scaled / scaled_length * self.apply(length)
     }
 }
 
@@ -866,6 +1147,199 @@ mod tests {
             (actual - expected).abs() <= TOLERANCE,
             "{actual} is not close to {expected}"
         );
+    }
+
+    fn spring(damping_ratio: f32) -> DampedSpring {
+        DampedSpring::new(2.0, damping_ratio).expect("valid spring")
+    }
+
+    #[test]
+    fn spring_starts_at_one_and_decays() {
+        for ratio in [0.2, 1.0, 1.0005, 3.0] {
+            let spring = spring(ratio);
+            assert_close(spring.impulse_offset_at(0.0), 1.0);
+            assert_close(spring.impulse_offset_at(-5.0), 1.0);
+            assert_close(spring.step_progress_at(0.0), 0.0);
+            assert!(spring.impulse_offset_at(10.0).abs() < 1.0e-4);
+        }
+    }
+
+    #[test]
+    fn spring_overshoots_only_when_under_damped() {
+        let samples = || (1..400).map(|step| step as f32 * 0.005);
+        assert!(samples().any(|seconds| spring(0.2).step_progress_at(seconds) > 1.1));
+        for ratio in [1.0, 2.0, 5.0] {
+            assert!(samples().all(|seconds| spring(ratio).step_progress_at(seconds) <= 1.0001));
+        }
+    }
+
+    #[test]
+    fn spring_known_value() {
+        // Critical at omega * t = 1: 2 / e.
+        let spring = DampedSpring::new(1.0 / std::f32::consts::TAU, 1.0).expect("valid");
+        assert_close(spring.impulse_offset_at(1.0), 2.0 / std::f32::consts::E);
+    }
+
+    #[test]
+    fn spring_settle_times_are_honored() {
+        for ratio in [0.1, 0.5, 1.0, 2.0, 8.0] {
+            let spring = spring(ratio);
+            let tolerance = 0.01;
+            let settle = spring.impulse_settle_seconds(tolerance).expect("valid");
+            assert_eq!(spring.step_settle_seconds(tolerance), Ok(settle));
+            for step in 0..200 {
+                let seconds = settle + step as f32 * 0.01;
+                assert!(spring.impulse_offset_at(seconds).abs() <= tolerance);
+            }
+        }
+        assert_eq!(spring(1.0).impulse_settle_seconds(10.0), Ok(0.0));
+    }
+
+    #[test]
+    fn spring_rejects_bad_numbers() {
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(DampedSpring::new(bad, 1.0).is_err());
+            assert!(DampedSpring::new(1.0, bad).is_err());
+            assert!(spring(1.0).impulse_settle_seconds(bad).is_err());
+        }
+        assert_eq!(
+            DampedSpring::new(1.0, -1.0),
+            Err(TweenError::NotPositive {
+                name: "damping_ratio"
+            })
+        );
+        assert_eq!(
+            DampedSpring::new(f32::NAN, 1.0),
+            Err(TweenError::NotFinite {
+                name: "frequency_hertz"
+            })
+        );
+    }
+
+    #[test]
+    fn spring_track_before_inside_and_after() {
+        let track = SpringTrack::new(
+            1.0,
+            10.0,
+            20.0,
+            spring(0.3),
+            DEFAULT_SPRING_SETTLE_TOLERANCE,
+        )
+        .expect("valid");
+        assert_eq!(track.start_seconds(), 1.0);
+        assert!(track.end_seconds() > 1.0);
+        assert_eq!(track.value_at(0.0), 10.0);
+        assert_eq!(track.value_at(1.0), 10.0);
+        assert!(track.value_at(1.2) > 10.0);
+        assert!((1..100).any(|step| track.value_at(1.0 + step as f32 * 0.01) > 20.0));
+        assert_eq!(track.value_at(track.end_seconds()), 20.0);
+        assert_eq!(track.value_at(1000.0), 20.0);
+        assert!(SpringTrack::new(f32::NAN, 0.0, 1.0, spring(1.0), 0.1).is_err());
+        assert!(SpringTrack::new(0.0, 0.0, 1.0, spring(1.0), 0.0).is_err());
+    }
+
+    #[test]
+    fn spring_with_huge_damping_ratio_still_moves_and_settles() {
+        for ratio in [1.0e3, 1.0e4, 1.0e6] {
+            let spring = spring(ratio);
+            let offset = spring.impulse_offset_at(1.0);
+            assert!((0.0..1.0).contains(&offset), "ratio {ratio} gave {offset}");
+            let settle = spring.impulse_settle_seconds(0.01).expect("valid");
+            assert!(
+                settle.is_finite() && settle > 0.0,
+                "ratio {ratio} gave {settle}"
+            );
+            assert!(spring.impulse_offset_at(settle).abs() <= 0.01);
+        }
+    }
+
+    #[test]
+    fn spring_track_rejects_a_non_finite_end() {
+        let slow = DampedSpring::new(f32::MIN_POSITIVE, 0.1).expect("valid");
+        assert_eq!(
+            SpringTrack::new(0.0, 0.0, 1.0, slow, 1.0e-3),
+            Err(TweenError::NotFinite {
+                name: "end_seconds"
+            })
+        );
+    }
+
+    #[test]
+    fn soft_limit_never_rounds_above_the_maximum() {
+        for (knee, maximum) in [(0.1, 0.3), (1.1, 3.3), (0.7, 1.3), (2.3, 2.4)] {
+            let limit = SoftLimit::new(knee, maximum).expect("valid limit");
+            for value in [knee + 0.001, maximum, 10.0, 1.0e6, f32::MAX] {
+                assert!(limit.apply(value) <= maximum);
+                assert!(limit.apply(-value) >= -maximum);
+            }
+        }
+    }
+
+    #[test]
+    fn soft_limit_vector_survives_huge_and_bad_components() {
+        let limit = soft_limit();
+        for huge in [1.0e30, f32::MAX] {
+            let limited = limit.apply_to_vector(Vec2::new(huge, huge));
+            assert!(limited.length() <= 5.0 && limited.length() > 4.9);
+            assert_close(limited.x, limited.y);
+            assert!(limited.x > 0.0);
+        }
+        let negative = limit.apply_to_vector(Vec2::new(0.0, -1.0e30));
+        assert_close(negative.y, -5.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(limit.apply_to_vector(Vec2::new(bad, 1.0)).is_nan());
+            assert!(limit.apply_to_vector(Vec2::new(1.0, bad)).is_nan());
+        }
+    }
+
+    fn soft_limit() -> SoftLimit {
+        SoftLimit::new(2.0, 5.0).expect("valid limit")
+    }
+
+    #[test]
+    fn soft_limit_is_continuous_and_bounded() {
+        let limit = soft_limit();
+        assert_eq!(limit.apply(1.5), 1.5);
+        assert_eq!(limit.apply(2.0), 2.0);
+        assert_close(limit.apply(2.0 + 1.0e-4), 2.0 + 1.0e-4);
+        assert!(limit.apply(3.0) > 2.0 && limit.apply(3.0) < 3.0);
+        assert!(limit.apply(1.0e6) <= 5.0);
+        assert!(limit.apply(f32::MAX) <= 5.0);
+        assert_close(limit.apply(1.0e6), 5.0);
+    }
+
+    #[test]
+    fn soft_limit_keeps_the_sign() {
+        let limit = soft_limit();
+        for value in [0.5, 3.0, 40.0] {
+            assert_eq!(limit.apply(-value), -limit.apply(value));
+        }
+    }
+
+    #[test]
+    fn soft_limit_vector_keeps_direction() {
+        let limit = soft_limit();
+        assert_eq!(limit.apply_to_vector(Vec2::ZERO), Vec2::ZERO);
+        assert_eq!(
+            limit.apply_to_vector(Vec2::new(1.0, 1.0)),
+            Vec2::new(1.0, 1.0)
+        );
+        let limited = limit.apply_to_vector(Vec2::new(30.0, 40.0));
+        assert!(limited.length() <= 5.0);
+        assert_close(limited.y / limited.x, 40.0 / 30.0);
+        assert!(limit.apply_to_vector(Vec2::new(-30.0, 0.0)).x < -4.9);
+    }
+
+    #[test]
+    fn soft_limit_rejects_bad_numbers() {
+        assert_eq!(
+            SoftLimit::new(5.0, 5.0),
+            Err(TweenError::KneeNotBelowMaximum)
+        );
+        assert!(SoftLimit::new(-1.0, 5.0).is_err());
+        assert!(SoftLimit::new(f32::NAN, 5.0).is_err());
+        assert!(SoftLimit::new(1.0, f32::INFINITY).is_err());
+        assert!(SoftLimit::new(0.0, 1.0).is_ok());
     }
 
     fn linear(start: f32, duration: f32, from: f32, to: f32) -> Tween {

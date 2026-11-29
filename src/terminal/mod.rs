@@ -148,6 +148,8 @@ pub use text_layout::{
 pub use tween::{
     ColorTrack, StaggeredTrack, Timeline, Tween, TweenClock, TweenError, TweenSequence,
 };
+#[expect(unused_imports, reason = "public API that no game code uses yet")]
+pub use tween::{DampedSpring, SoftLimit, SpringTrack};
 
 /// A startup schedule that runs once, before every other startup schedule and before the first
 /// state transition. The fonts load here, so grids spawned in `OnEnter` of the initial state, or
