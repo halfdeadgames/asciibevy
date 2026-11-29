@@ -24,6 +24,7 @@ mod off_edge_and_ovals;
 mod pointer_picking;
 mod resize_and_scroll;
 mod shapes;
+mod subcell_drawing;
 mod test_card;
 mod text_paint;
 mod true_type_font;
@@ -95,5 +96,6 @@ impl Plugin for ScenesPlugin {
         layer_placement::register(app);
         true_type_font::register(app);
         camera_framing::register(app);
+        subcell_drawing::register(app);
     }
 }

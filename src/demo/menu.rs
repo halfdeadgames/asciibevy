@@ -142,10 +142,12 @@ pub enum DemoScene {
     TrueTypeFont,
     /// A marker on a finite map that a camera frames, clamps at the edges, and zooms.
     CameraFraming,
+    /// Curves, circles, and shapes drawn in dots and blocks smaller than a cell.
+    SubCellDrawing,
 }
 
 impl DemoScene {
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 31] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -176,6 +178,7 @@ impl DemoScene {
         Self::LayerPlacement,
         Self::TrueTypeFont,
         Self::CameraFraming,
+        Self::SubCellDrawing,
     ];
 }
 
@@ -386,6 +389,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Resize and scroll", DemoScene::ResizeAndScroll),
                 scene("Color mixing and gradients", DemoScene::ColorGradients),
                 scene("Layer color effects", DemoScene::LayerColorEffects),
+                scene("Sub-cell drawing", DemoScene::SubCellDrawing),
             ],
         },
         MenuNode {

@@ -17,14 +17,17 @@
 //!     fallback_glyph: '?',
 //!     color_key: Some((255, 0, 255)),
 //!     glyph_colors: White,
+//!     dot_shape: Square,
 //! )
 //! ```
 //!
-//! `margin` and `spacing` default to 0, `fallback_glyph` to `?`, `color_key` to none, and
-//! `glyph_colors` to `AsDrawn`. A `color_key` turns every pixel of exactly that RGB into a fully
-//! transparent one, and `glyph_colors: White` then makes every pixel white while keeping its
-//! alpha, so the glyphs can be tinted. Paths are relative to the assets folder. Register the
-//! file with [`GlyphSheetAppExt::register_glyph_sheet`].
+//! `margin` and `spacing` default to 0, `fallback_glyph` to `?`, `color_key` to none,
+//! `glyph_colors` to `AsDrawn`, and `dot_shape` to `Round`. A `color_key` turns every pixel of
+//! exactly that RGB into a fully transparent one, and `glyph_colors: White` then makes every
+//! pixel white while keeping its alpha, so the glyphs can be tinted. `dot_shape` is the shape
+//! (`Round` or `Square`) of the dots in the Braille and square-font dot glyphs the font gets
+//! generated for characters it lacks; block glyphs are always solid. Paths are relative to the
+//! assets folder. Register the file with [`GlyphSheetAppExt::register_glyph_sheet`].
 //!
 //! A font with no sheet at all, whose glyphs a [`GlyphGenerator`] draws in code, is registered with
 //! [`GlyphSheetAppExt::register_generated_font`].
@@ -103,6 +106,20 @@ pub struct GlyphSheetLayout {
     /// What happens to the colors of the glyph pixels, after the color key is applied.
     #[serde(default)]
     pub glyph_colors: GlyphColors,
+    /// The shape of the dots in generated Braille and square-font dot glyphs.
+    #[serde(default)]
+    pub dot_shape: DotShape,
+}
+
+/// The shape of one dot in a generated dot glyph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub enum DotShape {
+    /// A round dot: the largest circle that fits the dot's area, minus a margin.
+    #[default]
+    Round,
+    /// A square dot: the dot's area minus the same margin.
+    Square,
 }
 
 /// What a sheet load does to the colors of the glyph pixels.
@@ -297,10 +314,6 @@ pub enum GlyphSheetSource {
     /// A RON layout file, relative to the assets folder.
     LayoutFile(PathBuf),
     /// A layout built in code.
-    #[expect(
-        dead_code,
-        reason = "public API; the game itself only uses layout files"
-    )]
     Layout(GlyphSheetLayout),
 }
 
@@ -635,6 +648,33 @@ mod tests {
         let text = include_str!("../../assets/fonts/test-12x12/test-12x12.ron");
         let layout: GlyphSheetLayout = ron::from_str(text).unwrap();
         assert!(layout.colors().is_identity());
+    }
+
+    #[test]
+    fn dot_shape_is_round_when_the_field_is_absent() {
+        let text = r#"(image: "a.png", cell_size: (8, 8), character_order: CodePage437)"#;
+        let layout: GlyphSheetLayout = ron::from_str(text).unwrap();
+        assert_eq!(layout.dot_shape, DotShape::Round);
+    }
+
+    #[test]
+    fn dot_shape_square_parses() {
+        let text = r#"(image: "a.png", cell_size: (8, 8), character_order: CodePage437,
+            dot_shape: Square)"#;
+        let layout: GlyphSheetLayout = ron::from_str(text).unwrap();
+        assert_eq!(layout.dot_shape, DotShape::Square);
+    }
+
+    #[test]
+    fn the_existing_test_sheet_layouts_keep_round_dots() {
+        for text in [
+            include_str!("../../assets/fonts/test-12x12/test-12x12.ron"),
+            include_str!("../../assets/fonts/test-12x12-keyed/test-12x12-keyed.ron"),
+            include_str!("../../assets/fonts/test-12x12-colors/test-12x12-colors.ron"),
+        ] {
+            let layout: GlyphSheetLayout = ron::from_str(text).unwrap();
+            assert_eq!(layout.dot_shape, DotShape::Round);
+        }
     }
 
     #[test]

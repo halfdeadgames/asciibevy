@@ -103,6 +103,13 @@
 //! keeps the map edges out of view, aligns a map smaller than the view, and zooms about a point.
 //! [`snap_to_pixels`] rounds a position to whole screen pixels. It is pure arithmetic in map pixels.
 //!
+//! # Sub-cell drawing
+//!
+//! A [`SubCellCanvas`] holds dots smaller than a cell (2 by 2 or 2 by 4 per cell) that you draw
+//! lines and rectangles on, then stamp onto a grid as Braille, square-font dot, quadrant, or octant
+//! characters. Every font gets those glyphs drawn at load for the characters it lacks, in the
+//! shape set by the layout's `dot_shape` (`Round` or `Square`).
+//!
 //! # Pointers
 //!
 //! [`GridPointer`] turns a point in logical window pixels, such as the cursor or a touch, into the
@@ -118,6 +125,7 @@ mod cell_data;
 mod cell_effects;
 mod character_list;
 mod color;
+mod dot_glyphs;
 mod draw;
 mod effects;
 // Public so the types the game does not import (`LoadedFont`, `GlyphSheetLayout`,
@@ -143,6 +151,7 @@ mod pixel_fit;
 mod shape;
 // Public so `LAYER_DEPTH_STEP` stays reachable by path without an unused re-export.
 pub mod stack;
+mod subcell;
 mod text_layout;
 mod text_paint;
 mod ttf_font;
@@ -191,6 +200,7 @@ pub use picking::{GridPointer, LayerHit};
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};
 pub use stack::{GridStack, GridStackCommands};
+pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
 pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, TextStyle, WrapAffinity, WrapLayout,
     WrapRules, WrappedLine,

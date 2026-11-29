@@ -240,3 +240,14 @@ Only the 142 code points in this table are used. A test in `src/terminal/draw.rs
 | U+F00FA | heavy | heavy | double | double |
 | U+F00FB | heavy | heavy | double | heavy |
 | U+F00FE | heavy | heavy | heavy | double |
+
+### Generated dot and block glyphs
+
+When a font loads, it gets generated glyphs for sub-cell drawing, drawn at its own cell size. A font's own glyph for one of these characters always wins, so a sheet can restyle any of them.
+
+- Braille, `U+2800` to `U+28FF`: 2 by 4 dots in Unicode's Braille dot order.
+- Square-font dots, `U+F1000` to `U+F100F` (Supplementary Private Use Area-A, kept clear of the junctions above): 2 by 2 dots. The code point is `U+F1000` plus the dot bits, read left to right and top to bottom: top left = 1, top right = 2, bottom left = 4, and bottom right = 8.
+- Quadrant blocks: `▘▝▀▖▌▞▛▗▚▐▜▄▙▟█`.
+- Octant blocks: the 2 by 4 block characters from Unicode 16 (`U+1CD00` to `U+1CDE5`), plus the older block characters that show the same shapes.
+
+Dots are round unless the sheet's layout says otherwise. To draw square dots, add `dot_shape: Square,` to the layout file.

@@ -37,10 +37,11 @@ use super::atlas::{AtlasError, AtlasLimits};
 use super::character_list::{
     CharacterListError, first_row_with_wrong_length, first_slot_per_character, parse_character_list,
 };
+use super::dot_glyphs;
 use super::font_atlas::{FontAtlas, FontAtlases};
 use super::glyph_generator::{GeneratedFontRegistrations, SharedGenerator};
 use super::glyph_sheet::{
-    CODE_PAGE_437_SLOT_COUNT, CharacterOrder, GlyphSheetLayout, GlyphSheetRegistrations,
+    CODE_PAGE_437_SLOT_COUNT, CharacterOrder, DotShape, GlyphSheetLayout, GlyphSheetRegistrations,
     GlyphSheetSource, SheetColors, SheetGeometry, code_page_437_slots, resize_nearest,
     restack_sheet,
 };
@@ -810,13 +811,15 @@ fn build_embedded_set(embedded: &EmbeddedFont) -> Result<GlyphSet, FontLoadError
         path,
         text: embedded.list,
     };
-    build_glyph_set(
+    let mut set = build_glyph_set(
         &sheet,
         geometry,
         &characters,
         FALLBACK_GLYPH,
         SheetColors::default(),
-    )
+    )?;
+    append_dot_glyphs(&mut set, DotShape::default());
+    Ok(set)
 }
 
 fn build_registered_set(
@@ -833,6 +836,7 @@ fn build_registered_set(
         }
     };
     let mut set = build_custom_set(layout, assets_folder)?;
+    append_dot_glyphs(&mut set, layout.dot_shape);
     append_donor_glyphs(&mut set, builtins);
     Ok(set)
 }
@@ -846,8 +850,23 @@ fn build_generated_set(cell_size: UVec2, builtins: &[(GridFont, GlyphSet)]) -> G
         slots: Vec::new(),
         pixels: Vec::new(),
     };
+    append_dot_glyphs(&mut set, DotShape::default());
     append_donor_glyphs(&mut set, builtins);
     set
+}
+
+/// Draws the Braille, square-font dot, quadrant, and octant glyphs this set lacks at its own cell
+/// size. Own glyphs are never replaced. Runs before the donor glyphs are added, so these are drawn
+/// natively instead of resized.
+fn append_dot_glyphs(set: &mut GlyphSet, dot_shape: DotShape) {
+    let mut known: HashSet<char> = set.slots.iter().flatten().copied().collect();
+    for glyph in dot_glyphs::generated_glyphs() {
+        if known.insert(glyph.character) {
+            set.slots.push(Some(glyph.character));
+            set.pixels
+                .extend_from_slice(&glyph.render(set.cell_size, dot_shape));
+        }
+    }
 }
 
 fn append_donor_glyphs(set: &mut GlyphSet, builtins: &[(GridFont, GlyphSet)]) {
@@ -1365,6 +1384,128 @@ mod tests {
         assert_eq!(own.layer(3), &[11u8; 16][..]);
         assert_eq!(own.layer(4), &[14u8; 16][..]);
         assert_eq!(own.pixels.len(), 5 * 16);
+    }
+
+    #[test]
+    fn dot_glyphs_never_replace_a_sets_own_glyphs() {
+        let mut set = glyph_set(UVec2::new(2, 4), &[Some('\u{2580}'), Some('\u{2800}')], 7);
+        append_dot_glyphs(&mut set, DotShape::Round);
+        assert_eq!(set.layer(0), &[7u8; 32][..]);
+        assert_eq!(set.layer(1), &[8u8; 32][..]);
+        for character in ['\u{2580}', '\u{2800}'] {
+            let count = set
+                .slots
+                .iter()
+                .filter(|slot| **slot == Some(character))
+                .count();
+            assert_eq!(count, 1, "{character:?}");
+        }
+        assert_eq!(set.pixels.len(), set.slots.len() * 32);
+        assert!(set.slots.contains(&Some('\u{1CD00}')));
+        assert!(set.slots.contains(&Some('\u{F100F}')));
+        assert!(!set.slots.contains(&Some(' ')));
+    }
+
+    #[test]
+    fn dot_glyphs_come_before_donor_glyphs_and_use_the_sets_cell_size() {
+        let builtins = build_builtin_sets();
+        let set = build_generated_set(UVec2::new(8, 16), &builtins);
+        let braille_slot = set.slots.iter().position(|slot| *slot == Some('\u{2801}'));
+        let donor_slot = set.slots.iter().position(|slot| *slot == Some('A'));
+        assert!(braille_slot.is_some());
+        assert!(braille_slot < donor_slot);
+        assert_eq!(set.pixels.len(), set.slots.len() * set.layer_length());
+        let braille_slot = braille_slot.unwrap();
+        let lit = set
+            .layer(braille_slot)
+            .chunks(4)
+            .filter(|pixel| pixel[3] == 255)
+            .count();
+        assert!(lit > 0);
+    }
+
+    #[test]
+    fn square_dot_shape_draws_larger_dots_than_round() {
+        let lit_pixels = |dot_shape| {
+            let mut set = glyph_set(UVec2::new(16, 16), &[], 0);
+            append_dot_glyphs(&mut set, dot_shape);
+            let slot = set
+                .slots
+                .iter()
+                .position(|slot| *slot == Some('\u{F1001}'))
+                .unwrap();
+            set.layer(slot)
+                .chunks(4)
+                .filter(|pixel| pixel[3] == 255)
+                .count()
+        };
+        assert!(lit_pixels(DotShape::Square) > lit_pixels(DotShape::Round));
+    }
+
+    #[test]
+    fn every_generated_character_is_in_all_four_saiksistt_fonts() {
+        let builtins = build_builtin_sets();
+        assert_eq!(builtins.len(), 4);
+        for (font, set) in &builtins {
+            let known: HashSet<char> = set.slots.iter().flatten().copied().collect();
+            for glyph in dot_glyphs::generated_glyphs() {
+                assert!(
+                    known.contains(&glyph.character),
+                    "{} lacks {:?}",
+                    font.name(),
+                    glyph.character
+                );
+            }
+        }
+    }
+
+    /// A dot character that a Saiksistt font already owns would keep the font's own glyph, so the
+    /// canvas would draw that glyph instead of dots. This once hit the custom junctions at
+    /// U+F0000 to U+F00FF.
+    #[test]
+    fn no_saiksistt_font_owns_a_dot_character() {
+        use super::super::subcell::{SubCellGrid, SubCellMode, pattern_character};
+        let dot_characters: Vec<char> = (0..=u8::MAX)
+            .map(|bits| pattern_character(SubCellGrid::TwoByFour, SubCellMode::Dots, bits))
+            .chain(
+                (0..=0x0F)
+                    .map(|bits| pattern_character(SubCellGrid::TwoByTwo, SubCellMode::Dots, bits)),
+            )
+            .collect();
+        for embedded in &EMBEDDED_FONTS {
+            let own: HashSet<char> = parse_character_list(embedded.list)
+                .unwrap()
+                .into_iter()
+                .flatten()
+                .collect();
+            for character in &dot_characters {
+                assert!(
+                    !own.contains(character),
+                    "{} already owns {:?} (U+{:X})",
+                    embedded.name,
+                    character,
+                    u32::from(*character)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_saiksistt_quadrant_glyphs_stay_their_own() {
+        let builtins = build_builtin_sets();
+        let (_, set) = &builtins[1];
+        let own_slots = parse_character_list(EMBEDDED_FONTS[1].list).unwrap();
+        let slot = own_slots
+            .iter()
+            .position(|character| *character == Some('\u{2580}'))
+            .unwrap();
+        assert_eq!(set.slots[slot], Some('\u{2580}'));
+        let count = set
+            .slots
+            .iter()
+            .filter(|slot| **slot == Some('\u{2580}'))
+            .count();
+        assert_eq!(count, 1);
     }
 
     const fn budget(maximum_bytes: u64) -> AtlasBudget {
