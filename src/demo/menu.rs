@@ -134,10 +134,12 @@ pub enum DemoScene {
     TweenTimeline,
     /// Gradients, highlights, kept backgrounds, and a typewriter reveal on painted text.
     TextPaint,
+    /// Animated wave, pulse, flash, rainbow, glyph cycle, and ripple effects over shapes of cells.
+    CellEffects,
 }
 
 impl DemoScene {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 27] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -164,6 +166,7 @@ impl DemoScene {
         Self::Hyphenation,
         Self::TweenTimeline,
         Self::TextPaint,
+        Self::CellEffects,
     ];
 }
 
@@ -400,7 +403,10 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
         MenuNode {
             id: DemoMenu::Animation,
             title: "Animation",
-            entries: &[scene("Tweens and timelines", DemoScene::TweenTimeline)],
+            entries: &[
+                scene("Tweens and timelines", DemoScene::TweenTimeline),
+                scene("Cell effects", DemoScene::CellEffects),
+            ],
         },
     ],
 };

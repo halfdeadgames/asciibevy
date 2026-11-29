@@ -2,6 +2,7 @@
 //! only act while that scene is showing.
 
 mod atlas_stress;
+mod cell_effects;
 mod color_gradients;
 mod color_keyed_sheets;
 mod crossings;
@@ -87,5 +88,6 @@ impl Plugin for ScenesPlugin {
         hyphenated_wrap::register(app);
         tween_timeline::register(app);
         text_paint::register(app);
+        cell_effects::register(app);
     }
 }

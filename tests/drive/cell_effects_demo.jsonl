@@ -1,0 +1,74 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":17},"equals":"Demos > Animation"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":4,"column":1,"length":14},"equals":"> Cell effects"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":32},"equals":"Demos > Animation > Cell effects"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":2,"column":2,"length":4},"equals":"Wave"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":2,"column":54,"length":12},"equals":"Pulse (oval)"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":2,"column":106,"length":5},"equals":"Flash"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":12,"column":2,"length":21},"equals":"Rainbow line and band"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":12,"column":54,"length":11},"equals":"Glyph cycle"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":12,"column":106,"length":16},"equals":"Ripple (diamond)"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":22,"column":2,"length":28},"equals":"Two stacked effects (circle)"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":22,"column":54,"length":17},"equals":"Map-anchored wave"}
+{"command":"time_fixed_step","milliseconds":15.625}
+{"command":"key_tap","key":"KeyR"}
+{"command":"wait_frames","frames":64}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":31,"column":1,"length":8},"equals":"Time 1.0"}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/01-playing.png"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"KeyR"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":31,"column":1,"length":18},"equals":"Time 0.0 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":13,"column":27,"length":3},"equals":"..."}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/02-time-zero.png"}
+{"command":"key_tap","key":"Period"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"Period"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":31,"column":1,"length":18},"equals":"Time 1.0 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":13,"column":27,"length":3},"equals":"..."}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/03-one-second.png"}
+{"command":"key_tap","key":"Period"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":31,"column":1,"length":18},"equals":"Time 1.5 s, paused"}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/04-one-and-a-half-seconds.png"}
+{"command":"key_tap","key":"Comma"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":31,"column":1,"length":18},"equals":"Time 1.0 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":32,"column":1,"length":22},"equals":"Map origin 1000, 500  "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":23,"column":27,"length":4},"equals":"..+."}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":32,"column":1,"length":22},"equals":"Map origin 1001, 500  "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":23,"column":27,"length":4},"equals":".+.."}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/05-map-scrolled.png"}
+{"command":"save_state","path":"savestates/cell-effects-a.ron"}
+{"command":"key_tap","key":"ArrowLeft"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"ArrowLeft"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":32,"column":1,"length":22},"equals":"Map origin 999, 500   "}
+{"command":"load_state","path":"savestates/cell-effects-a.ron"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":31,"column":1,"length":18},"equals":"Time 1.0 s, paused"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":32,"column":1,"length":22},"equals":"Map origin 1001, 500  "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":23,"column":27,"length":4},"equals":".+.."}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/06-after-load.png"}
+{"command":"time_real"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":17},"equals":"Demos > Animation"}
+{"command":"quit"}

@@ -296,6 +296,91 @@ fn write_cell_data(
     Ok(sync_cell_data(grid, loaded, font_atlas, dirty_cells, data))
 }
 
+/// One cell to draw in place of the grid's own cell at `index`.
+///
+/// The grid keeps its own cell; only the GPU copy differs. `index` counts cells row by row from
+/// the top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CellPatch {
+    pub(super) index: usize,
+    pub(super) cell: super::grid::Cell,
+}
+
+/// The seam between grid cells and the GPU copy that lets code draw a cell other than the one the
+/// grid holds, with nothing to undo in the grid.
+///
+/// [`patch`](Self::patch) packs the given cells into the drawing's cell data exactly like normal
+/// drawing does (so a patched glyph still gets its atlas spot), and flags the texture for upload
+/// only when a byte really changed. To undo a patch, patch the same index with the grid's own
+/// cell. A patch is not remembered: a later redraw of that cell (the cell was edited, or the
+/// drawing was rebuilt) writes the grid's own value again, so a caller that wants a patch to stay
+/// patches every frame, after [`sync_changed_grids`]. The cell effects use this; a later per-cell
+/// overrides feature can reuse it.
+///
+/// This is visible across the terminal module only, because its fields use module-private types.
+#[derive(SystemParam)]
+pub(super) struct CellPatcher<'w, 's> {
+    glyph_fonts: Res<'w, GlyphFonts>,
+    font_atlases: ResMut<'w, FontAtlases>,
+    images: ResMut<'w, Assets<Image>>,
+    materials: ResMut<'w, Assets<GridMaterial>>,
+    drawings: Query<'w, 's, DrawingHandles, With<GridDrawing>>,
+}
+
+impl CellPatcher<'_, '_> {
+    /// Draws each patch's cell at its index on the drawing of `grid`, which has the font `font`
+    /// and the entity children `children`. Returns whether any byte changed.
+    ///
+    /// A grid with no drawing that matches its size yet, or whose font is not loaded, has nothing
+    /// to patch: the plain redraw (which logs its own warning for a missing font) comes first, and
+    /// the caller patches again on the next frame. Indices past the grid's cells are ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the drawing's image or material is gone from its asset collection.
+    pub(super) fn patch(
+        &mut self,
+        grid: &TerminalGrid,
+        font: &GridFont,
+        children: Option<&Children>,
+        patches: &[CellPatch],
+    ) -> Result<bool> {
+        let (Some(loaded), Some(font_atlas)) =
+            (self.glyph_fonts.get(font), self.font_atlases.get_mut(font))
+        else {
+            return Ok(false);
+        };
+        let children = children.map(|children| &children[..]).unwrap_or_default();
+        let Some((cell_data, material)) =
+            matching_drawing(children, grid, &self.drawings, &self.images)
+        else {
+            return Ok(false);
+        };
+        let image = self
+            .images
+            .get_mut_untracked(&cell_data.0)
+            .ok_or(MissingDrawingPart::CellDataImage)?;
+        let data = image.data.as_mut().ok_or(MissingDrawingPart::CellData)?;
+        let mut any_byte_changed = false;
+        for patch in patches {
+            any_byte_changed |= rewrite_cell(data, patch.index, &patch.cell, loaded, font_atlas);
+        }
+        if any_byte_changed {
+            flag_modified(
+                &mut self.images,
+                &cell_data.0,
+                MissingDrawingPart::CellDataImage,
+            )?;
+            flag_modified(
+                &mut self.materials,
+                &material.0,
+                MissingDrawingPart::Material,
+            )?;
+        }
+        Ok(any_byte_changed)
+    }
+}
+
 /// Flags the asset changed so the renderer picks it up (see Bevy's `TilemapChunk`, which does
 /// the same for its tile data image and material).
 fn flag_modified<AssetType: Asset>(

@@ -73,6 +73,13 @@
 //! holds a [`ColorEffect`] for the glyphs and one for the backgrounds. See [`ColorEffect`] for the
 //! order of the steps and [`LayerEffect`] for the order of the three levels.
 //!
+//! # Cell effects
+//!
+//! A [`CellEffectZone`] child of a layer animates the colors and glyphs of a [`ZoneShape`] of
+//! cells (wave, pulse, flash, rainbow, glyph cycle, ripple) as they are packed for the GPU, so the
+//! grid's own cells never change and removing the zone needs no cleanup. See [`CellEffect`] and
+//! [`CellEffectRegistry`], which builds effects from text.
+//!
 //! # Pointers
 //!
 //! [`GridPointer`] turns a point in logical window pixels, such as the cursor or a touch, into the
@@ -84,6 +91,7 @@
 mod atlas;
 mod atlas_upload;
 mod cell_data;
+mod cell_effects;
 mod character_list;
 mod color;
 mod draw;
@@ -121,6 +129,14 @@ use bevy_save_state::SaveStateAppExt;
 
 #[cfg(feature = "input_driver")]
 pub(crate) use atlas_upload::{RenderedAtlasStates, TextureSize};
+pub use cell_effects::{
+    CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, ZoneShape,
+};
+#[expect(unused_imports, reason = "public API that no game code uses yet")]
+pub use cell_effects::{
+    EffectContext, EffectParameters, EffectSpecification, ParameterKind, ParameterSpecification,
+    ParameterValue, cell_hash, hash_to_unit,
+};
 pub use color::{
     CellColorPart, ColorPalette, GradientDirection, OklabGradient, PerceptualMix,
     oklch_in_srgb_gamut,
@@ -217,6 +233,7 @@ impl Plugin for TerminalPlugin {
         stack::add_stack_systems(app);
         picking::add_picking_systems(app);
         effects::add_effect_systems(app);
+        cell_effects::add_cell_effect_systems(app);
         map_view::add_map_view_support(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
