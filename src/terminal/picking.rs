@@ -3,9 +3,10 @@
 //!
 //! A viewport point is a position in logical window pixels, not physical ones, the way
 //! `CursorMoved` and touch events give it: origin at the top-left, y down. [`GridPointer`] turns it
-//! into a world point with the single `Camera2d`, then into a point on a layer (pixels from the
-//! layer's top-left corner, y down) and a cell. [`layer_point_from_world`] and
-//! [`cell_at_layer_point`] are the same math as plain functions.
+//! into a camera ray with the single `Camera2d`, then into a point on a layer (pixels from the
+//! layer's top-left corner, y down) and a cell, the same way the picking backend does.
+//! [`layer_point_from_world`] is the flat 2D version as a plain function: it ignores tilt and the
+//! camera's range. [`cell_at_layer_point`] turns a layer point into a cell.
 //!
 //! # Hit rule
 //!
@@ -34,8 +35,8 @@
 //! about the x or y axis is hit where the ray really crosses it. A layer is missed when the ray is
 //! parallel to its plane or the crossing lies outside the camera's near to far range. The hit's
 //! depth is measured from the camera's near plane at that crossing, so a layer higher in its stack
-//! is nearer. [`GridPointer`]'s own methods stay flat: they place a viewport point on the layer at
-//! the layer's z and ignore the camera's range. Equal depths are ordered by layer
+//! is nearer. [`GridPointer`]'s layer methods use the same ray and plane math, so for one viewport
+//! point they agree with what a click hits. Equal depths are ordered by layer
 //! index within one stack, higher is nearer. Equal-depth grids that are in different stacks or
 //! outside any stack have no defined order; they are ordered by entity, which is stable within a
 //! run only. Give a layer `Pickable { should_block_lower: false, is_hoverable: true }` to let the
@@ -73,8 +74,12 @@ use super::{
 /// [`cell_at_layer_point`] treats as outside.
 ///
 /// This is flat 2D math: the point is taken to lie at the layer's own z, which is right for a layer
-/// that faces the camera. The picking backend instead intersects the camera ray with the layer's
-/// plane, so it also handles tilted layers.
+/// that faces the camera. The picking backend and [`GridPointer`]'s layer methods instead
+/// intersect the camera ray with the layer's plane, so they also handle tilted layers.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "public API that no game code uses yet")
+)]
 pub fn layer_point_from_world(grid_transform: &GlobalTransform, world_point: Vec2) -> Vec2 {
     layer_point_at_position(
         grid_transform,
@@ -285,9 +290,18 @@ pub struct LayerHit {
 /// It needs exactly one active `Camera2d` that draws to the primary window: every method returns
 /// `None` or `false` with zero or several. Inactive cameras and cameras that render to an image or
 /// another window are not counted. The picking backend, in contrast, serves every active
-/// `Camera2d` with its own order, viewport, and render target. It also returns `None` or `false` when the camera cannot convert the point
-/// yet, when the layer or its font is missing, or when the point is outside the layer. The grid's
-/// width and height are read on every call, so resized grids are always current.
+/// `Camera2d` with its own order, viewport, and render target.
+///
+/// A method also returns `None` or `false` when the camera cannot convert the point yet, when its
+/// projection is not orthographic, when the layer or its font is missing, or when the point is
+/// outside the layer.
+///
+/// The layer methods ([`Self::layer_point`], [`Self::cell_at`], [`Self::map_cell_at`],
+/// [`Self::is_pickable_at`], and [`Self::topmost_layer_at`]) cast the camera's ray through the
+/// viewport point and meet it with each layer's plane, exactly like the picking backend. A tilted
+/// layer gives the point the ray really crosses, and a layer seen edge-on or outside the camera's
+/// near to far range gives `None` or `false`. The grid's width and height are read on every call,
+/// so resized grids are always current.
 #[derive(SystemParam)]
 pub struct GridPointer<'w, 's> {
     cameras: Query<
@@ -297,6 +311,7 @@ pub struct GridPointer<'w, 's> {
             &'static Camera,
             &'static RenderTarget,
             &'static GlobalTransform,
+            &'static Projection,
         ),
         With<Camera2d>,
     >,
@@ -323,36 +338,45 @@ impl GridPointer<'_, '_> {
     }
 
     /// The one active `Camera2d` that draws to the primary window, or `None` for none or several.
-    fn window_camera(&self) -> Option<(&Camera, &GlobalTransform)> {
+    fn window_camera(&self) -> Option<(&Camera, &GlobalTransform, &Projection)> {
         let mut matching = self
             .cameras
             .iter()
-            .filter(|(camera, render_target, _)| {
+            .filter(|(camera, render_target, _, _)| {
                 camera.is_active && self.draws_to_primary_window(render_target)
             })
-            .map(|(camera, _, transform)| (camera, transform));
+            .map(|(camera, _, transform, projection)| (camera, transform, projection));
         let only = matching.next()?;
         matching.next().is_none().then_some(only)
     }
 
-    /// The world position under `viewport_point`.
+    /// The window camera's ray through `viewport_point`, as the picking backend casts it.
+    fn camera_ray(&self, viewport_point: Vec2) -> Option<CameraRay> {
+        let (camera, camera_transform, projection) = self.window_camera()?;
+        CameraRay::through(camera, camera_transform, projection, viewport_point)
+    }
+
+    /// The flat 2D world position under `viewport_point`, ignoring any tilt of layers and the
+    /// camera's near and far planes. The layer methods of this type do not use it; they cast the
+    /// camera's ray instead.
     pub fn world_point(&self, viewport_point: Vec2) -> Option<Vec2> {
-        let (camera, camera_transform) = self.window_camera()?;
+        let (camera, camera_transform, _) = self.window_camera()?;
         camera
             .viewport_to_world_2d(camera_transform, viewport_point)
             .ok()
     }
 
     /// The position under `viewport_point` on the layer `grid`, in pixels from the corner of the
-    /// drawn mesh with y down. It may lie outside the layer. The mesh's corner includes the
-    /// layer's [`LayerOffset`], so with an offset this differs from the layer entity's corner.
+    /// drawn mesh with y down, where the camera's ray crosses the layer's plane. It may lie outside
+    /// the layer. The mesh's corner includes the layer's [`LayerOffset`], so with an offset this
+    /// differs from the layer entity's corner. `None` when the ray misses the plane or the
+    /// crossing is outside the camera's near to far range.
     pub fn layer_point(&self, grid: Entity, viewport_point: Vec2) -> Option<Vec2> {
+        let ray = self.camera_ray(viewport_point)?;
         let (transform, _, _, offset) = self.geometry.get(grid).ok()?;
         let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
-        Some(point_on_drawing(
-            layer_point_from_world(transform, self.world_point(viewport_point)?),
-            offset,
-        ))
+        let plane_hit = layer_plane_hit(ray.ray, ray.length, transform)?;
+        Some(point_on_drawing(plane_hit.layer_point, offset))
     }
 
     /// The map cell under `viewport_point` on the layer `grid`, for a layer with a [`MapView`].
@@ -365,25 +389,30 @@ impl GridPointer<'_, '_> {
             .map(|cell| view.map_cell(cell))
     }
 
-    /// The cell of `grid` under `viewport_point`, whether or not that cell draws anything.
+    /// The cell of `grid` under `viewport_point`, whether or not that cell draws anything. It is
+    /// the cell where the camera's ray crosses the layer, so a tilted layer gives the cell the
+    /// ray hits, and `None` when the layer is outside the camera's near to far range or seen
+    /// edge-on.
     pub fn cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<UVec2> {
-        self.cell_at_world_point(grid, self.world_point(viewport_point)?)
+        self.cell_on_ray(grid, &self.camera_ray(viewport_point)?)
     }
 
     /// Whether `grid` itself is hit at `viewport_point`: the layer is visible, its `Pickable` is
-    /// hoverable, and the cell under the point draws something. Other layers above it are not
-    /// considered; use [`Self::topmost_layer_at`] for that.
+    /// hoverable, and the cell under the point draws something, found with the camera's ray like
+    /// the picking backend. Other layers above it are not considered; use
+    /// [`Self::topmost_layer_at`] for that.
     pub fn is_pickable_at(&self, grid: Entity, viewport_point: Vec2) -> bool {
-        self.world_point(viewport_point)
-            .and_then(|world_point| self.pickable_cell_at(grid, world_point))
+        self.camera_ray(viewport_point)
+            .and_then(|ray| self.pickable_cell_on_ray(grid, &ray))
             .is_some()
     }
 
-    /// The highest layer of `stack` that is hit at `viewport_point`. A visible layer above it that
-    /// draws there and blocks lower layers without being hoverable hides it, so the result is then
-    /// `None`.
+    /// The highest layer of `stack` that is hit at `viewport_point`, with each layer's point found
+    /// by the camera's ray. A visible layer above it that draws there and blocks lower layers
+    /// without being hoverable hides it, so the result is then `None`. The order is the stack's
+    /// order, bottom to top, not the depth order of the ray's crossings.
     pub fn topmost_layer_at(&self, stack: Entity, viewport_point: Vec2) -> Option<LayerHit> {
-        self.topmost_layer_at_world_point(stack, self.world_point(viewport_point)?)
+        self.topmost_layer_on_ray(stack, &self.camera_ray(viewport_point)?)
     }
 
     /// The cell of the layer `grid` that a pointer hit reported.
@@ -396,13 +425,13 @@ impl GridPointer<'_, '_> {
     pub fn cell_at_hit(&self, grid: Entity, hit: &HitData) -> Option<UVec2> {
         let position = hit.position?;
         self.cell_with(grid, |transform| {
-            layer_point_at_position(transform, position)
+            Some(layer_point_at_position(transform, position))
         })
     }
 
-    fn cell_at_world_point(&self, grid: Entity, world_point: Vec2) -> Option<UVec2> {
+    fn cell_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<UVec2> {
         self.cell_with(grid, |transform| {
-            layer_point_from_world(transform, world_point)
+            layer_plane_hit(ray.ray, ray.length, transform).map(|plane_hit| plane_hit.layer_point)
         })
     }
 
@@ -410,41 +439,42 @@ impl GridPointer<'_, '_> {
     fn cell_with(
         &self,
         grid: Entity,
-        layer_point: impl FnOnce(&GlobalTransform) -> Vec2,
+        layer_point: impl FnOnce(&GlobalTransform) -> Option<Vec2>,
     ) -> Option<UVec2> {
         let (transform, terminal_grid, font, offset) = self.geometry.get(grid).ok()?;
         let cell_size = self.fonts.get(font)?.cell_size();
         let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
         cell_at_layer_point(
-            point_on_drawing(layer_point(transform), offset),
+            point_on_drawing(layer_point(transform)?, offset),
             cell_size,
             terminal_grid.width(),
             terminal_grid.height(),
         )
     }
 
-    fn contact_at(&self, grid: Entity, world_point: Vec2) -> Option<LayerContact> {
+    fn contact_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<LayerContact> {
         let layer = self.layers.get(grid).ok()?;
+        let plane_hit = layer_plane_hit(ray.ray, ray.length, layer.transform)?;
         layer.contact_at(
             &self.visibility,
             &self.effect_hiding,
             &self.fonts,
-            layer_point_from_world(layer.transform, world_point),
+            plane_hit.layer_point,
         )
     }
 
-    fn pickable_cell_at(&self, grid: Entity, world_point: Vec2) -> Option<UVec2> {
-        self.contact_at(grid, world_point)
+    fn pickable_cell_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<UVec2> {
+        self.contact_on_ray(grid, ray)
             .filter(|contact| contact.is_hoverable)
             .map(|contact| contact.cell)
     }
 
-    fn topmost_layer_at_world_point(&self, stack: Entity, world_point: Vec2) -> Option<LayerHit> {
+    fn topmost_layer_on_ray(&self, stack: Entity, ray: &CameraRay) -> Option<LayerHit> {
         self.stack_layers
             .layers(stack)?
             .enumerate()
             .fold(None, |topmost, (layer_index, layer)| {
-                match self.contact_at(layer, world_point) {
+                match self.contact_on_ray(layer, ray) {
                     None => topmost,
                     Some(contact) if contact.is_hoverable => Some(LayerHit {
                         layer,
@@ -455,6 +485,39 @@ impl GridPointer<'_, '_> {
                     Some(_) => None,
                 }
             })
+    }
+}
+
+/// A camera's ray through a viewport point, and where it ends.
+struct CameraRay {
+    /// Starts on the camera's near plane.
+    ray: Ray3d,
+    near: f32,
+    /// From the near plane to the far plane.
+    length: f32,
+}
+
+impl CameraRay {
+    /// The ray of `camera` through `viewport_point`, or `None` for a non-orthographic projection
+    /// or a camera that cannot convert the point yet (it has no size or matrix until its first
+    /// update).
+    fn through(
+        camera: &Camera,
+        camera_transform: &GlobalTransform,
+        projection: &Projection,
+        viewport_point: Vec2,
+    ) -> Option<Self> {
+        let Projection::Orthographic(orthographic) = projection else {
+            return None;
+        };
+        let ray = camera
+            .viewport_to_world(camera_transform, viewport_point)
+            .ok()?;
+        Some(Self {
+            ray,
+            near: orthographic.near,
+            length: orthographic.far - orthographic.near,
+        })
     }
 }
 
@@ -631,23 +694,21 @@ fn pick_grid_layers(
             continue;
         };
         for (entity, camera, render_target, transform, projection) in &cameras {
-            let Projection::Orthographic(orthographic) = projection else {
-                continue;
-            };
             if !camera.is_active || !location.is_in_viewport(camera, render_target, &primary_window)
             {
                 continue;
             }
-            // The camera has no size or matrix until its first update.
-            let Ok(ray) = camera.viewport_to_world(transform, location.position) else {
+            let Some(camera_ray) =
+                CameraRay::through(camera, transform, projection, location.position)
+            else {
                 continue;
             };
             let view = PickingView {
                 entity,
                 transform,
-                near: orthographic.near,
-                ray,
-                ray_length: orthographic.far - orthographic.near,
+                near: camera_ray.near,
+                ray: camera_ray.ray,
+                ray_length: camera_ray.length,
             };
             let picks = picks_at(&view, &grid_layers);
             if !picks.is_empty() {
@@ -816,6 +877,14 @@ mod tests {
         Ray3d::new(point.extend(-NEAR), Dir3::NEG_Z)
     }
 
+    fn camera_ray_through(point: Vec2) -> CameraRay {
+        CameraRay {
+            ray: ray_through(point),
+            near: NEAR,
+            length: FAR - NEAR,
+        }
+    }
+
     /// The layers `picks_at` reports at `point` for a camera at the origin, nearest first.
     fn picked_layers(world: &mut World, point: Vec2) -> Vec<Entity> {
         picked_layers_along(world, ray_through(point))
@@ -980,9 +1049,9 @@ mod tests {
         let (covered, open, outside) = world
             .run_system_once(move |pointer: GridPointer| {
                 (
-                    pointer.topmost_layer_at_world_point(stack, cell_center(1, 1)),
-                    pointer.topmost_layer_at_world_point(stack, cell_center(2, 2)),
-                    pointer.topmost_layer_at_world_point(stack, Vec2::new(-5.0, 5.0)),
+                    pointer.topmost_layer_on_ray(stack, &camera_ray_through(cell_center(1, 1))),
+                    pointer.topmost_layer_on_ray(stack, &camera_ray_through(cell_center(2, 2))),
+                    pointer.topmost_layer_on_ray(stack, &camera_ray_through(Vec2::new(-5.0, 5.0))),
                 )
             })
             .unwrap();
@@ -1032,12 +1101,12 @@ mod tests {
         );
         let (topmost, hidden_cell, ignored_cell, bottom_cell) = world
             .run_system_once(move |pointer: GridPointer| {
-                let point = cell_center(1, 1);
+                let ray = camera_ray_through(cell_center(1, 1));
                 (
-                    pointer.topmost_layer_at_world_point(stack, point),
-                    pointer.pickable_cell_at(hidden, point),
-                    pointer.pickable_cell_at(ignored, point),
-                    pointer.pickable_cell_at(bottom, point),
+                    pointer.topmost_layer_on_ray(stack, &ray),
+                    pointer.pickable_cell_on_ray(hidden, &ray),
+                    pointer.pickable_cell_on_ray(ignored, &ray),
+                    pointer.pickable_cell_on_ray(bottom, &ray),
                 )
             })
             .unwrap();
@@ -1116,11 +1185,12 @@ mod tests {
         );
         let (under_blocker, beside_blocker, blocker_cell, bottom_cell) = world
             .run_system_once(move |pointer: GridPointer| {
+                let covered = camera_ray_through(cell_center(1, 1));
                 (
-                    pointer.topmost_layer_at_world_point(stack, cell_center(1, 1)),
-                    pointer.topmost_layer_at_world_point(stack, cell_center(2, 1)),
-                    pointer.pickable_cell_at(blocker, cell_center(1, 1)),
-                    pointer.pickable_cell_at(bottom, cell_center(1, 1)),
+                    pointer.topmost_layer_on_ray(stack, &covered),
+                    pointer.topmost_layer_on_ray(stack, &camera_ray_through(cell_center(2, 1))),
+                    pointer.pickable_cell_on_ray(blocker, &covered),
+                    pointer.pickable_cell_on_ray(bottom, &covered),
                 )
             })
             .unwrap();
@@ -1158,7 +1228,9 @@ mod tests {
         world.entity_mut(layer).insert(LayerEffect::both(clear));
         assert!(picked_layers(&mut world, point).is_empty());
         let helper_cell = world
-            .run_system_once(move |pointer: GridPointer| pointer.pickable_cell_at(layer, point))
+            .run_system_once(move |pointer: GridPointer| {
+                pointer.pickable_cell_on_ray(layer, &camera_ray_through(point))
+            })
             .unwrap();
         assert_eq!(helper_cell, None);
         // The two parts may be cleared at different levels.
@@ -1198,7 +1270,7 @@ mod tests {
         );
         let topmost = world
             .run_system_once(move |pointer: GridPointer| {
-                pointer.topmost_layer_at_world_point(stack, cell_center(1, 1))
+                pointer.topmost_layer_on_ray(stack, &camera_ray_through(cell_center(1, 1)))
             })
             .unwrap();
         assert_eq!(topmost.map(|hit| hit.layer), Some(top));
@@ -1249,7 +1321,7 @@ mod tests {
         );
         let hit = world
             .run_system_once(move |pointer: GridPointer| {
-                pointer.topmost_layer_at_world_point(stack, cell_center(0, 0))
+                pointer.topmost_layer_on_ray(stack, &camera_ray_through(cell_center(0, 0)))
             })
             .unwrap();
         assert_eq!(
@@ -1277,7 +1349,7 @@ mod tests {
         let cell_at = move |world: &mut World| {
             world
                 .run_system_once(move |pointer: GridPointer| {
-                    pointer.cell_at_world_point(layer, cell_center(5, 0))
+                    pointer.cell_on_ray(layer, &camera_ray_through(cell_center(5, 0)))
                 })
                 .unwrap()
         };
@@ -1567,5 +1639,156 @@ mod tests {
         let plane_hit =
             layer_plane_hit(ray_through(point), FAR - NEAR, &GlobalTransform::default()).unwrap();
         assert_close(plane_hit.layer_point, Vec2::new(12.0, 40.0));
+    }
+
+    /// The viewport point of `spawn_sized_camera` that looks at world `point`.
+    fn viewport_of(point: Vec2) -> Vec2 {
+        Vec2::new(640.0 + point.x, 360.0 - point.y)
+    }
+
+    #[test]
+    fn every_helper_follows_the_ray_on_a_tilted_layer() {
+        let mut world = world_with_fonts();
+        spawn_sized_camera(&mut world);
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            only_cell_two_in_row_two(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        world
+            .entity_mut(layer)
+            .insert(MapView::new(IVec2::new(10, 20)));
+        layer_transformed_by(
+            &mut world,
+            layer,
+            Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_4)),
+        );
+        let hit = viewport_of(Vec2::new(12.0, -40.0 * FRAC_PI_4.cos()));
+        let flat_row = viewport_of(Vec2::new(12.0, -40.0));
+        let (point, cell, map_cell, pickable, topmost) = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.layer_point(layer, hit),
+                    pointer.cell_at(layer, hit),
+                    pointer.map_cell_at(layer, hit),
+                    pointer.is_pickable_at(layer, hit),
+                    pointer.topmost_layer_at(stack, hit),
+                )
+            })
+            .unwrap();
+        assert_close(point.unwrap(), Vec2::new(12.0, 40.0));
+        assert_eq!(cell, Some(UVec2::new(1, 2)));
+        assert_eq!(map_cell, Some(IVec2::new(11, 22)));
+        assert!(pickable);
+        assert_eq!(
+            topmost,
+            Some(LayerHit {
+                layer,
+                layer_index: 0,
+                cell: UVec2::new(1, 2)
+            })
+        );
+        // The flat point is row 1 of the layer's local plane, which draws nothing.
+        let (flat_pickable, flat_topmost) = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.is_pickable_at(layer, flat_row),
+                    pointer.topmost_layer_at(stack, flat_row),
+                )
+            })
+            .unwrap();
+        assert!(!flat_pickable);
+        assert_eq!(flat_topmost, None);
+    }
+
+    #[test]
+    fn a_layer_outside_the_camera_range_gives_nothing() {
+        let mut world = world_with_fonts();
+        spawn_sized_camera(&mut world);
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        layer_transformed_by(&mut world, layer, Transform::from_xyz(0.0, 0.0, -FAR - 1.0));
+        let point = viewport_of(cell_center(1, 1));
+        let (layer_point, cell, pickable, topmost) = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.layer_point(layer, point),
+                    pointer.cell_at(layer, point),
+                    pointer.is_pickable_at(layer, point),
+                    pointer.topmost_layer_at(stack, point),
+                )
+            })
+            .unwrap();
+        assert_eq!(layer_point, None);
+        assert_eq!(cell, None);
+        assert!(!pickable);
+        assert_eq!(topmost, None);
+        layer_transformed_by(&mut world, layer, Transform::default());
+        let cell = world
+            .run_system_once(move |pointer: GridPointer| pointer.cell_at(layer, point))
+            .unwrap();
+        assert_eq!(cell, Some(UVec2::new(1, 1)));
+    }
+
+    #[test]
+    fn cell_at_agrees_with_the_cell_the_backend_reports() {
+        let mut world = world_with_fonts();
+        spawn_sized_camera(&mut world);
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        layer_transformed_by(
+            &mut world,
+            layer,
+            Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_6))
+                .with_translation(Vec3::new(0.0, 0.0, 5.0)),
+        );
+        for world_point in [
+            Vec2::new(3.0, -4.0),
+            Vec2::new(20.0, -30.0),
+            Vec2::new(28.0, -10.0),
+            Vec2::new(-5.0, -5.0),
+            Vec2::new(100.0, -5.0),
+        ] {
+            let backend_hits = world
+                .run_system_once(move |grid_layers: PickableGridLayers| {
+                    let camera_transform = GlobalTransform::default();
+                    let view = PickingView {
+                        entity: Entity::PLACEHOLDER,
+                        transform: &camera_transform,
+                        near: NEAR,
+                        ray: ray_through(world_point),
+                        ray_length: FAR - NEAR,
+                    };
+                    picks_at(&view, &grid_layers)
+                })
+                .unwrap();
+            let (cell, backend_cell) = world
+                .run_system_once(move |pointer: GridPointer| {
+                    let backend_cell = backend_hits
+                        .first()
+                        .and_then(|(_, hit)| pointer.cell_at_hit(layer, hit));
+                    (
+                        pointer.cell_at(layer, viewport_of(world_point)),
+                        backend_cell,
+                    )
+                })
+                .unwrap();
+            assert_eq!(cell, backend_cell, "at {world_point}");
+        }
     }
 }
