@@ -22,6 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt, fs, io,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use bevy::{
@@ -44,6 +45,7 @@ use super::glyph_sheet::{
     restack_sheet,
 };
 use super::growing_atlas::{AtlasBudget, GrowingAtlas};
+use super::ttf_font::{TrueTypeError, TrueTypeGlyphGenerator, TrueTypeSettings};
 
 /// Largest slot count the cell data texture's `u32` glyph channel can address.
 const MAXIMUM_SLOT_COUNT: usize = u32::MAX as usize;
@@ -362,6 +364,13 @@ pub enum FontLoadError {
     },
     /// The font name is a built-in name or was registered before.
     DuplicateName,
+    /// A TrueType file was read but cannot be used as a font.
+    TrueType {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it.
+        source: TrueTypeError,
+    },
 }
 
 impl fmt::Display for FontLoadError {
@@ -474,6 +483,9 @@ impl fmt::Display for FontLoadError {
                 formatter,
                 "the name is a built-in font or was registered before; keeping the first"
             ),
+            Self::TrueType { path, source } => {
+                write!(formatter, "bad TrueType font {}: {source}", path.display())
+            }
         }
     }
 }
@@ -485,6 +497,7 @@ impl std::error::Error for FontLoadError {
             Self::Decode { source, .. } => Some(source.as_ref()),
             Self::CharacterList { source, .. } => Some(source),
             Self::LayoutParse { source, .. } => Some(source.as_ref()),
+            Self::TrueType { source, .. } => Some(source),
             Self::MissingPixelData
             | Self::NotRgba8 { .. }
             | Self::UnsafePath { .. }
@@ -689,6 +702,20 @@ pub fn load_glyph_fonts(
         let generator = SharedGenerator::new(generator.clone());
         customs.push((font.clone(), set, Some(generator)));
     }
+    for (font, relative, settings) in &generated_registrations.true_type_entries {
+        if !taken_names.insert(font.clone()) {
+            error!(
+                "failed to load font {}: {}",
+                font.name(),
+                FontLoadError::DuplicateName
+            );
+            continue;
+        }
+        match build_true_type_font(relative, *settings, &assets_folder, limits, &builtins) {
+            Ok((set, generator)) => customs.push((font.clone(), set, Some(generator))),
+            Err(error) => error!("failed to load font {}: {error}", font.name()),
+        }
+    }
     let builtins = builtins.into_iter().map(|(font, set)| (font, set, None));
     for (font, set, generator) in builtins.chain(customs) {
         match finish_font_with(font.name(), set, generator, limits, budget, &mut images) {
@@ -722,6 +749,28 @@ pub fn load_glyph_fonts(
     }
     registrations.fonts_loaded = true;
     generated_registrations.fonts_loaded = true;
+}
+
+/// Reads a TrueType file and builds its glyph set and generator, which flow through the same
+/// path as a generated font.
+fn build_true_type_font(
+    relative: &Path,
+    settings: TrueTypeSettings,
+    assets_folder: &Path,
+    limits: AtlasLimits,
+    builtins: &[(GridFont, GlyphSet)],
+) -> Result<(GlyphSet, SharedGenerator), FontLoadError> {
+    let path = join_asset_path(assets_folder, relative)?;
+    let bytes = fs::read(&path).map_err(|source| FontLoadError::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let generator = TrueTypeGlyphGenerator::from_bytes(bytes, settings)
+        .map_err(|source| FontLoadError::TrueType { path, source })?;
+    let cell_size = generator.cell_size();
+    check_generated_cell_size(cell_size, limits)?;
+    let set = build_generated_set(cell_size, builtins);
+    Ok((set, SharedGenerator::new(Arc::new(generator))))
 }
 
 /// Rejects a size before any glyph is resized to it, so a huge size cannot allocate.

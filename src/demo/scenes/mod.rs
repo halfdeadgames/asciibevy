@@ -25,6 +25,7 @@ mod resize_and_scroll;
 mod shapes;
 mod test_card;
 mod text_paint;
+mod true_type_font;
 mod tween_timeline;
 mod viewport_picking;
 mod word_wrap;
@@ -91,5 +92,6 @@ impl Plugin for ScenesPlugin {
         text_paint::register(app);
         cell_effects::register(app);
         layer_placement::register(app);
+        true_type_font::register(app);
     }
 }

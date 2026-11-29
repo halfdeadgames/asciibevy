@@ -6,11 +6,11 @@
 //! Saiksistt font whose cells look most like the font's own, and characters nobody has draw the
 //! fallback glyph.
 
-use std::{fmt, sync::Arc};
+use std::{fmt, path::PathBuf, sync::Arc};
 
 use bevy::prelude::*;
 
-use super::font::GridFont;
+use super::{font::GridFont, ttf_font::TrueTypeSettings};
 
 const BYTES_PER_PIXEL: usize = 4;
 
@@ -121,6 +121,8 @@ impl fmt::Debug for SharedGenerator {
 #[derive(Resource, Default)]
 pub(crate) struct GeneratedFontRegistrations {
     pub(crate) entries: Vec<(GridFont, UVec2, Arc<dyn GlyphGenerator>)>,
+    /// TrueType fonts, whose files are read at load because their cell size comes from the file.
+    pub(crate) true_type_entries: Vec<(GridFont, PathBuf, TrueTypeSettings)>,
     /// Set once `load_glyph_fonts` has read the entries.
     pub(crate) fonts_loaded: bool,
 }

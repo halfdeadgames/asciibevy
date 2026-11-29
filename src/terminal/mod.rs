@@ -40,6 +40,11 @@
 //! generator draws each glyph the first time a grid shows it; characters it declines come from
 //! the closest Saiksistt font like a sheet's missing glyphs.
 //!
+//! A TrueType file is a glyph source too: `app.register_true_type_font(font, "fonts/x/x.ttf",
+//! TrueTypeSettings::new(pixel_height))` (see [`TrueTypeSettings`]) draws its outlines at that
+//! pixel height into cells sized from the font, on demand, with smooth or hard edges. Characters
+//! the file lacks come from Saiksistt as for any generated font.
+//!
 //! Each font's atlas may use at most [`font::GlyphAtlasSettings::memory_budget_bytes_per_font`]
 //! bytes of texture memory; insert that resource before the app runs to change it. When an atlas
 //! is full (that budget or the GPU's texture limits), characters it has no room for draw the
@@ -133,6 +138,7 @@ mod shape;
 pub mod stack;
 mod text_layout;
 mod text_paint;
+mod ttf_font;
 // Public so `FloatTrack` and `SequenceBuilder` stay reachable by path without unused re-exports.
 pub mod tween;
 
@@ -184,6 +190,9 @@ pub use text_layout::{
 pub use text_paint::{GradientSpan, TextHighlight, TextPaint, TypewriterReveal};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
 pub use text_paint::{TextForeground, TextPaintError};
+pub use ttf_font::{TrueTypeEdges, TrueTypeSettings};
+#[expect(unused_imports, reason = "public API that no game code uses yet")]
+pub use ttf_font::{TrueTypeError, TrueTypeGlyphGenerator};
 pub use tween::{
     ColorTrack, StaggeredTrack, Timeline, Tween, TweenClock, TweenError, TweenSequence,
 };

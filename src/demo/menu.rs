@@ -138,10 +138,12 @@ pub enum DemoScene {
     CellEffects,
     /// Layers with an offset, parallax, zoom, and rotation that the keys change.
     LayerPlacement,
+    /// A TrueType font drawn with smooth and with hard edges, with Saiksistt as the fallback.
+    TrueTypeFont,
 }
 
 impl DemoScene {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -170,6 +172,7 @@ impl DemoScene {
         Self::TextPaint,
         Self::CellEffects,
         Self::LayerPlacement,
+        Self::TrueTypeFont,
     ];
 }
 
@@ -346,6 +349,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Custom sheet with fallback", DemoScene::FallbackSheet),
                 scene("Atlas stress", DemoScene::AtlasStress),
                 scene("Color-keyed sheets", DemoScene::ColorKeyedSheets),
+                scene("TrueType font", DemoScene::TrueTypeFont),
             ],
         },
         MenuNode {

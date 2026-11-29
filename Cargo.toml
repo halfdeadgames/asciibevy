@@ -9,6 +9,8 @@ rand = { version = "0.10.4", features = ["chacha"] }
 # Glyph sheet layout files. Already compiled for Bevy, so no extra build time.
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
+# TrueType glyph outlines to pixels. Already compiled for Bevy, so no extra build time.
+swash = "0.2"
 bevy-inspector-egui ={ version = "0.38.0", optional = true }
 # Shared crates (see their READMEs). Cargo.lock pins each commit; run
 # `cargo update -p bevy_save_state -p bevy_input_driver` to take newer pushes.

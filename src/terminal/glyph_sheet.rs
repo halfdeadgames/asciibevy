@@ -37,6 +37,7 @@ use serde::{Deserialize, Deserializer};
 use super::{
     font::GridFont,
     glyph_generator::{GeneratedFontRegistrations, GlyphGenerator},
+    ttf_font::TrueTypeSettings,
 };
 
 /// Slots in the standard code page 437 table.
@@ -347,6 +348,17 @@ pub trait GlyphSheetAppExt {
         cell_size: UVec2,
         generator: impl GlyphGenerator,
     ) -> &mut Self;
+
+    /// Registers a TrueType font file under `font`. `path` is relative to the assets folder and is
+    /// read when the fonts load, so register before the app runs. Cells are sized from the font at
+    /// the pixel height of `settings`; characters the font lacks come from the closest Saiksistt
+    /// font. A missing or unusable file, or a name that is taken, is reported at load and skipped.
+    fn register_true_type_font(
+        &mut self,
+        font: GridFont,
+        path: impl Into<String>,
+        settings: TrueTypeSettings,
+    ) -> &mut Self;
 }
 
 impl GlyphSheetAppExt for App {
@@ -372,6 +384,22 @@ impl GlyphSheetAppExt for App {
         registrations
             .entries
             .push((font, cell_size, Arc::new(generator)));
+        self
+    }
+
+    fn register_true_type_font(
+        &mut self,
+        font: GridFont,
+        path: impl Into<String>,
+        settings: TrueTypeSettings,
+    ) -> &mut Self {
+        let mut registrations = self
+            .world_mut()
+            .get_resource_or_insert_with(GeneratedFontRegistrations::default);
+        warn_if_registered_late(registrations.fonts_loaded, &font);
+        registrations
+            .true_type_entries
+            .push((font, PathBuf::from(path.into()), settings));
         self
     }
 }
