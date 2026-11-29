@@ -20,7 +20,7 @@ use crate::{
         SCENE_TOP_LEFT, TextLayer, stack_layer,
     },
     terminal::{
-        Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
         GridStackCommands, GridWriter, LayerOffset, LineStyle, MapView, MapViewWriter, PendingFill,
     },
 };
@@ -149,8 +149,16 @@ fn build_frame() -> GridCanvas {
     );
     let margin = FRAME_MARGIN_CELLS.cast_signed();
     let border = CellRectangle::new(margin - 1, margin - 1, VIEW_COLUMNS + 2, VIEW_ROWS + 2);
-    canvas.fill_rectangle(border.inset(1), Cell::new(' ', Color::WHITE, Color::NONE));
-    canvas.draw_box(border, LineStyle::Heavy, FRAME_COLOR, PANEL_COLOR);
+    canvas.fill_rectangle(
+        border.inset(1),
+        ' ',
+        CellPaint::new(Color::WHITE, Color::NONE),
+    );
+    canvas.draw_box(
+        border,
+        LineStyle::Heavy,
+        CellPaint::new(FRAME_COLOR, PANEL_COLOR),
+    );
     canvas
 }
 

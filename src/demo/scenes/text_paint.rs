@@ -16,7 +16,7 @@ use crate::{
         spawn_grid_pair,
     },
     terminal::{
-        Cell, CellColorPart, CellRectangle, DrawTarget, GlyphFonts, GradientDirection,
+        Cell, CellColorPart, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GradientDirection,
         GradientSpan, GridCanvas, GridWriter, OklabGradient, TextHighlight, TextLine, TextPaint,
         TextStyle, TypewriterReveal, WrapLayout, WrapRules,
     },
@@ -218,14 +218,18 @@ fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, seconds:
             .typewriter
             .lay_out(TYPEWRITER_TEXT, &column_rules(RIGHT_START));
     }
-    let empty = Cell::new(' ', Color::WHITE, Color::NONE);
+    let empty = CellPaint::new(Color::WHITE, Color::NONE);
     let grid_width = target.width();
     for (first_row, rows) in [
         (WHOLE_ROW, PARAGRAPH_ROWS),
         (EACH_ROW, PARAGRAPH_ROWS),
         (TYPEWRITER_ROW, TYPEWRITER_ROWS),
     ] {
-        target.fill_rectangle(CellRectangle::new(0, first_row, grid_width, rows), empty);
+        target.fill_rectangle(
+            CellRectangle::new(0, first_row, grid_width, rows),
+            ' ',
+            empty,
+        );
     }
 
     label(target, LEFT_START, WHOLE_LABEL_ROW, "Whole-text gradient");

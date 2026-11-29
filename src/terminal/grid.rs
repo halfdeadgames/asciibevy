@@ -13,6 +13,8 @@ use bevy::{
     prelude::*,
 };
 
+use super::paint::CellPaint;
+
 /// One character position of a terminal grid.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Cell {
@@ -58,6 +60,56 @@ impl Cell {
     #[must_use]
     pub const fn with_tint(self, tint: GlyphTint) -> Self {
         Self { tint, ..self }
+    }
+
+    /// The same cell with another glyph. The colors and the tint stay.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub const fn with_glyph(self, glyph: char) -> Self {
+        Self { glyph, ..self }
+    }
+
+    /// The same cell with another foreground (glyph) color.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub const fn with_foreground(self, foreground: Color) -> Self {
+        Self { foreground, ..self }
+    }
+
+    /// The same cell with another background color.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub const fn with_background(self, background: Color) -> Self {
+        Self { background, ..self }
+    }
+
+    /// The same cell with the foreground and background colors swapped.
+    #[must_use]
+    pub const fn inverted(self) -> Self {
+        Self {
+            foreground: self.background,
+            background: self.foreground,
+            ..self
+        }
+    }
+
+    /// The same cell after `paint` changed its colors. The glyph and tint stay.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn painted(self, paint: CellPaint) -> Self {
+        paint.apply(self, None)
     }
 }
 

@@ -21,8 +21,8 @@ use crate::{
         spawn_grid_pair,
     },
     terminal::{
-        Cell, CellRectangle, ColorTrack, DrawTarget, GlyphFonts, GridCanvas, GridError, GridWriter,
-        StaggeredTrack, TextLine, TextStyle, Timeline, Tween, TweenClock, TweenError,
+        Cell, CellPaint, CellRectangle, ColorTrack, DrawTarget, GlyphFonts, GridCanvas, GridError,
+        GridWriter, StaggeredTrack, TextLine, TextStyle, Timeline, Tween, TweenClock, TweenError,
         TweenSequence,
     },
 };
@@ -34,6 +34,7 @@ const ART_COLUMNS: u32 = 40;
 const ROWS: u32 = 16;
 const ART_BACKGROUND: Color = Color::srgb(0.07, 0.07, 0.12);
 const ART_FILL: Cell = Cell::new(' ', Color::WHITE, ART_BACKGROUND);
+const ART_PAINT: CellPaint = CellPaint::new(Color::WHITE, ART_BACKGROUND);
 const STYLE: TextStyle = TextStyle::new(Color::WHITE, Color::BLACK);
 const LINE_COLUMN: i32 = 1;
 const LINE_WIDTH: u32 = 78;
@@ -332,7 +333,7 @@ fn pulse_cells(pulse: f32) -> i32 {
 }
 
 fn draw_art(target: &mut impl DrawTarget, values: &AnimatedValues) -> Result<(), GridError> {
-    target.fill_rectangle(CellRectangle::new(0, 0, ART_COLUMNS, ROWS), ART_FILL);
+    target.fill_rectangle(CellRectangle::new(0, 0, ART_COLUMNS, ROWS), ' ', ART_PAINT);
     draw_glyph_row(target, values.glyph_x)?;
     draw_fade_row(target, values.fade)?;
     draw_stagger_row(target, &values.stagger)?;

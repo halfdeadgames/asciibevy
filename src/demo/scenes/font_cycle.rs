@@ -11,7 +11,7 @@ use crate::{
     demo::{
         BOX_FOREGROUND, DemoError, DemoScene, DemoScreen, SCENE_TOP_LEFT, put_cell, spawn_grid,
     },
-    terminal::{Cell, CellRectangle, DrawTarget, GridCanvas, GridFont, LineStyle},
+    terminal::{Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridFont, LineStyle},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FontCycle);
@@ -77,8 +77,7 @@ fn build_box_grid() -> Result<GridCanvas, DemoError> {
     grid.draw_box(
         CellRectangle::new(0, 0, BOX_COLUMNS, BOX_ROWS),
         LineStyle::Single,
-        BOX_FOREGROUND,
-        BOX_BACKGROUND,
+        CellPaint::new(BOX_FOREGROUND, BOX_BACKGROUND),
     );
     grid.write_text(
         IVec2::new(2, 0),

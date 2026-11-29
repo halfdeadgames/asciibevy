@@ -9,7 +9,7 @@ use crate::{
         BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer,
         spawn_grid_pair,
     },
-    terminal::{Cell, DrawTarget, GlyphFonts, GridCanvas, LineStyle},
+    terminal::{Cell, CellPaint, DrawTarget, GlyphFonts, GridCanvas, LineStyle},
 };
 
 const STANDARD_SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::StandardJunctions);
@@ -129,19 +129,12 @@ fn draw_arm(
 ) {
     let (left, top) = (corner.x, corner.y);
     let (x, y) = (left + 1, top + 1);
+    let paint = CellPaint::new(foreground, Color::BLACK);
     match direction {
-        Direction::Up => {
-            grid.draw_vertical_line(IVec2::new(x, top), 2, style, foreground, Color::BLACK);
-        }
-        Direction::Down => {
-            grid.draw_vertical_line(IVec2::new(x, y), 2, style, foreground, Color::BLACK);
-        }
-        Direction::Left => {
-            grid.draw_horizontal_line(IVec2::new(left, y), 2, style, foreground, Color::BLACK);
-        }
-        Direction::Right => {
-            grid.draw_horizontal_line(IVec2::new(x, y), 2, style, foreground, Color::BLACK);
-        }
+        Direction::Up => grid.draw_vertical_line(IVec2::new(x, top), 2, style, paint),
+        Direction::Down => grid.draw_vertical_line(IVec2::new(x, y), 2, style, paint),
+        Direction::Left => grid.draw_horizontal_line(IVec2::new(left, y), 2, style, paint),
+        Direction::Right => grid.draw_horizontal_line(IVec2::new(x, y), 2, style, paint),
     }
 }
 

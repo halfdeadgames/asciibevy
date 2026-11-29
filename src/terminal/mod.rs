@@ -156,6 +156,7 @@ mod line;
 // Public so `split_camera_position` and `CameraSplit` stay reachable by path without unused
 // re-exports.
 pub mod map_view;
+mod paint;
 // Public so `layer_point_from_world` and `cell_at_layer_point` stay reachable by path without
 // unused re-exports.
 pub mod picking;
@@ -207,6 +208,7 @@ pub use layer_placement::LayerPlacement;
 pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use map_view::{MapView, MapViewWriter, PendingFill};
+pub use paint::CellPaint;
 pub use picking::{GridPointer, LayerHit};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};

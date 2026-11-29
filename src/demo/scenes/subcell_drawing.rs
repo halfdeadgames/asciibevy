@@ -12,8 +12,8 @@ use crate::{
         label, spawn_grid, spawn_grid_pair,
     },
     terminal::{
-        Cell, GlyphFonts, GlyphSheetAppExt, GlyphSheetSource, GridCanvas, GridFont, SubCellCanvas,
-        SubCellGrid, SubCellMode,
+        Cell, CellPaint, GlyphFonts, GlyphSheetAppExt, GlyphSheetSource, GridCanvas, GridFont,
+        SubCellCanvas, SubCellGrid, SubCellMode,
         glyph_sheet::{CharacterOrder, DotShape, GlyphColors, GlyphSheetLayout},
     },
 };
@@ -149,15 +149,13 @@ fn build_pair_drawing(grid: SubCellGrid) -> GridCanvas {
         &mut drawing,
         IVec2::new(0, first_row),
         SubCellMode::Blocks,
-        QUADRANT_FOREGROUND,
-        Color::BLACK,
+        CellPaint::new(QUADRANT_FOREGROUND, Color::BLACK),
     );
     canvas.stamp_onto(
         &mut drawing,
         IVec2::new(ROUND_CANVAS_FIRST_COLUMN, first_row),
         SubCellMode::Dots,
-        ROUND_FOREGROUND,
-        Color::BLACK,
+        CellPaint::new(ROUND_FOREGROUND, Color::BLACK),
     );
     drawing
 }
@@ -181,8 +179,7 @@ fn spawn_square_dots(mut commands: Commands, grid: SubCellGrid) {
         &mut drawing,
         IVec2::ZERO,
         SubCellMode::Dots,
-        SQUARE_FOREGROUND,
-        Color::BLACK,
+        CellPaint::new(SQUARE_FOREGROUND, Color::BLACK),
     );
     spawn_grid(
         &mut commands,
@@ -223,7 +220,8 @@ fn spawn_curves(mut commands: Commands, grid: SubCellGrid) {
         );
         let mut drawing =
             GridCanvas::new(CURVE_CANVAS_CELLS.x, CURVE_CANVAS_CELLS.y, Cell::default());
-        canvas.stamp_onto(&mut drawing, IVec2::ZERO, mode, foreground, Color::BLACK);
+        let paint = CellPaint::new(foreground, Color::BLACK);
+        canvas.stamp_onto(&mut drawing, IVec2::ZERO, mode, paint);
         spawn_grid(
             &mut commands,
             format!("{name} drawing"),

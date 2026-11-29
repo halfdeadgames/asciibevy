@@ -11,7 +11,8 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{DemoError, label, spawn_grid};
 use crate::terminal::{
-    Cell, CellRectangle, DrawTarget, GridCanvas, GridFont, GridPointer, GridWriter, LineStyle,
+    Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridFont, GridPointer, GridWriter,
+    LineStyle,
 };
 
 const MENU_FONT: GridFont = GridFont::SAIKSISTT_8X16;
@@ -645,18 +646,17 @@ fn spawn_menu(
     let node = current_node(menu)?;
     let height = u32::try_from(node.entries.len())? + NON_ENTRY_ROWS;
     let mut canvas = GridCanvas::new(MENU_COLUMNS, height, Cell::default());
+    let frame_paint = CellPaint::new(FRAME_COLOR, Color::BLACK);
     canvas.draw_box(
         CellRectangle::new(0, 0, MENU_COLUMNS, height),
         LineStyle::Heavy,
-        FRAME_COLOR,
-        Color::BLACK,
+        frame_paint,
     );
     canvas.draw_horizontal_line(
         IVec2::new(0, TITLE_DIVIDER_ROW),
         MENU_COLUMNS,
         LineStyle::Double,
-        FRAME_COLOR,
-        Color::BLACK,
+        frame_paint,
     );
     label(
         &mut canvas,

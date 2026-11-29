@@ -343,6 +343,7 @@ mod tests {
     use crate::terminal::{
         DrawTarget,
         grid::{Cell, DirtyCells, GridCanvas, GridWriter, PendingCells, TerminalGrid},
+        paint::CellPaint,
     };
 
     const MEASURES: [DistanceMeasure; 3] = [
@@ -800,8 +801,8 @@ mod tests {
             for measure in MEASURES {
                 let shape = FittedShape::new(rectangle, measure);
                 let mut canvas = blank_canvas(5, 5);
-                canvas.draw_shape(shape, ShapeFill::Filled, star());
-                canvas.draw_shape(shape, ShapeFill::Outlined, star());
+                canvas.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
+                canvas.draw_shape(shape, ShapeFill::Outlined, '*', STAR_PAINT);
                 for cell in [IVec2::MIN, IVec2::MAX, IVec2::ZERO] {
                     let columns = i64::from(rectangle.x)..=rectangle.last_column();
                     let rows = i64::from(rectangle.y)..=rectangle.last_row();
@@ -818,10 +819,10 @@ mod tests {
     fn a_huge_fitted_oval_around_the_grid_fills_it() {
         let shape = FittedShape::oval(CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX));
         let mut canvas = blank_canvas(5, 5);
-        canvas.draw_shape(shape, ShapeFill::Filled, star());
+        canvas.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
         assert_eq!(star_positions(&canvas).len(), 25);
         let mut ring = blank_canvas(5, 5);
-        ring.draw_shape(shape, ShapeFill::Outlined, star());
+        ring.draw_shape(shape, ShapeFill::Outlined, '*', STAR_PAINT);
         assert!(star_positions(&ring).is_empty());
     }
 
@@ -844,9 +845,7 @@ mod tests {
         GridCanvas::new(width, height, Cell::default())
     }
 
-    fn star() -> Cell {
-        Cell::new('*', Color::WHITE, Color::BLACK)
-    }
+    const STAR_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
 
     fn star_positions(canvas: &GridCanvas) -> HashSet<IVec2> {
         let mut positions = HashSet::new();
@@ -889,7 +888,7 @@ mod tests {
             for fill in [ShapeFill::Filled, ShapeFill::Outlined] {
                 let shape = CenteredShape::circle(center, 2.0, 1.0);
                 let mut canvas = blank_canvas(6, 4);
-                canvas.draw_shape(shape, fill, star());
+                canvas.draw_shape(shape, fill, '*', STAR_PAINT);
                 let expected: HashSet<IVec2> = shape_cells(shape, fill)
                     .filter(|cell| is_on_the_grid(cell, 6, 4))
                     .collect();
@@ -900,7 +899,8 @@ mod tests {
         corner.draw_shape(
             CenteredShape::circle(IVec2::ZERO, 1.0, 1.0),
             ShapeFill::Filled,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(star_positions(&corner).len(), 4);
     }
@@ -909,11 +909,11 @@ mod tests {
     fn a_circle_centered_off_the_grid_shows_only_its_visible_part() {
         let shape = CenteredShape::circle(IVec2::new(-1, -1), 2.0, 1.0);
         let mut filled = blank_canvas(6, 4);
-        filled.draw_shape(shape, ShapeFill::Filled, star());
+        filled.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
         let expected = HashSet::from([IVec2::new(0, 0), IVec2::new(1, 0), IVec2::new(0, 1)]);
         assert_eq!(star_positions(&filled), expected);
         let mut outlined = blank_canvas(6, 4);
-        outlined.draw_shape(shape, ShapeFill::Outlined, star());
+        outlined.draw_shape(shape, ShapeFill::Outlined, '*', STAR_PAINT);
         // The visible corner cell has all four neighbors inside the shape, even those off the grid.
         let ring = HashSet::from([IVec2::new(1, 0), IVec2::new(0, 1)]);
         assert_eq!(star_positions(&outlined), ring);
@@ -923,7 +923,7 @@ mod tests {
     fn an_outline_at_the_grid_edge_is_not_closed_by_the_grid() {
         let mut canvas = blank_canvas(6, 4);
         let shape = CenteredShape::circle(IVec2::ZERO, 3.0, 1.0);
-        canvas.draw_shape(shape, ShapeFill::Outlined, star());
+        canvas.draw_shape(shape, ShapeFill::Outlined, '*', STAR_PAINT);
         let drawn = star_positions(&canvas);
         for row in 0..3 {
             assert!(!drawn.contains(&IVec2::new(0, row)), "row {row}");
@@ -935,7 +935,7 @@ mod tests {
     fn draw_shape_overwrites_what_is_already_in_the_cells() {
         let mut canvas = GridCanvas::new(3, 1, Cell::new('─', Color::WHITE, Color::BLACK));
         let shape = CenteredShape::new(IVec2::new(1, 0), 1.0, 1.0, DistanceMeasure::Chebyshev);
-        canvas.draw_shape(shape, ShapeFill::Filled, star());
+        canvas.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
         assert_eq!(star_positions(&canvas).len(), 3);
     }
 
@@ -945,10 +945,10 @@ mod tests {
             for center in [IVec2::new(3, 2), IVec2::ZERO, IVec2::MAX, IVec2::MIN] {
                 let shape = CenteredShape::circle(center, radius, 0.5);
                 let mut filled = blank_canvas(6, 4);
-                filled.draw_shape(shape, ShapeFill::Filled, star());
+                filled.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
                 assert_eq!(star_positions(&filled).len(), 24, "{radius} at {center}");
                 let mut outlined = blank_canvas(6, 4);
-                outlined.draw_shape(shape, ShapeFill::Outlined, star());
+                outlined.draw_shape(shape, ShapeFill::Outlined, '*', STAR_PAINT);
                 assert!(star_positions(&outlined).is_empty());
             }
         }
@@ -960,7 +960,8 @@ mod tests {
         canvas.draw_shape(
             CenteredShape::circle(IVec2::ZERO, f32::INFINITY, 1.0),
             ShapeFill::Filled,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(canvas.width(), 0);
     }
@@ -969,7 +970,7 @@ mod tests {
     fn a_fitted_shape_partly_off_the_left_and_top_edges_is_clipped() {
         let shape = FittedShape::oval(CellRectangle::new(-3, -2, 10, 6));
         let mut canvas = blank_canvas(7, 4);
-        canvas.draw_shape(shape, ShapeFill::Filled, star());
+        canvas.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
         let expected: HashSet<IVec2> = shape_cells(shape, ShapeFill::Filled)
             .filter(|cell| is_on_the_grid(cell, 7, 4))
             .collect();
@@ -1001,10 +1002,10 @@ mod tests {
                 let faraway = CenteredShape::circle(IVec2::new(40, 40), 3.0, 1.0);
                 let negative = FittedShape::oval(CellRectangle::new(-50, -50, 4, 4));
                 for mut writer in &mut writers {
-                    writer.draw_shape(diamond, ShapeFill::Filled, star());
-                    writer.draw_shape(diamond, ShapeFill::Filled, star());
-                    writer.draw_shape(faraway, ShapeFill::Filled, star());
-                    writer.draw_shape(negative, ShapeFill::Filled, star());
+                    writer.draw_shape(diamond, ShapeFill::Filled, '*', STAR_PAINT);
+                    writer.draw_shape(diamond, ShapeFill::Filled, '*', STAR_PAINT);
+                    writer.draw_shape(faraway, ShapeFill::Filled, '*', STAR_PAINT);
+                    writer.draw_shape(negative, ShapeFill::Filled, '*', STAR_PAINT);
                 }
             })
             .expect("system runs");

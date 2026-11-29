@@ -11,8 +11,8 @@ use bevy_save_state::SaveStateAppExt;
 use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
     terminal::{
-        BreakMode, Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridWriter, TextLine,
-        TextStyle, WrapLayout, WrapRules,
+        BreakMode, Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridWriter,
+        TextLine, TextStyle, WrapLayout, WrapRules,
     },
 };
 
@@ -149,10 +149,11 @@ fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, width_ce
     layouts.plain.lay_out(PARAGRAPH, &plain_rules);
     layouts.hyphenated.lay_out(PARAGRAPH, &hyphenated_rules);
 
-    let empty = Cell::new(' ', Color::WHITE, Color::NONE);
+    let empty = CellPaint::new(Color::WHITE, Color::NONE);
     let grid_width = target.width();
     target.fill_rectangle(
         CellRectangle::new(0, TEXT_ROW, grid_width, TEXT_ROWS),
+        ' ',
         empty,
     );
     label(

@@ -282,6 +282,7 @@ mod tests {
     use crate::terminal::{
         DrawTarget,
         grid::{Cell, DirtyCells, GridCanvas, GridWriter, PendingCells, TerminalGrid},
+        paint::CellPaint,
     };
 
     const BOTH_STEPS: [LineSteps; 2] = [LineSteps::WithDiagonals, LineSteps::SidesOnly];
@@ -613,9 +614,8 @@ mod tests {
             .collect()
     }
 
-    fn star() -> Cell {
-        Cell::new('*', Color::WHITE, Color::BLACK)
-    }
+    const STAR_CELL: Cell = Cell::new('*', Color::WHITE, Color::BLACK);
+    const STAR_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
 
     fn count_stars(canvas: &GridCanvas) -> usize {
         (0..canvas.height())
@@ -630,7 +630,8 @@ mod tests {
             IVec2::new(0, 0),
             IVec2::new(5, 2),
             LineSteps::WithDiagonals,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(row_text(&canvas, 0), "**    ");
         assert_eq!(row_text(&canvas, 1), "  **  ");
@@ -644,7 +645,8 @@ mod tests {
             IVec2::new(0, 0),
             IVec2::new(2, 0),
             LineSteps::SidesOnly,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(row_text(&canvas, 0), "***");
     }
@@ -656,7 +658,8 @@ mod tests {
             IVec2::new(2, 1),
             IVec2::new(9, 1),
             LineSteps::SidesOnly,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(row_text(&leaving, 1), "  **");
         let mut diagonal = blank_canvas(4, 3);
@@ -664,7 +667,8 @@ mod tests {
             IVec2::new(0, 0),
             IVec2::new(7, 7),
             LineSteps::WithDiagonals,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(row_text(&diagonal, 0), "*   ");
         assert_eq!(row_text(&diagonal, 1), " *  ");
@@ -674,7 +678,8 @@ mod tests {
             IVec2::new(7, 1),
             IVec2::new(0, 1),
             LineSteps::WithDiagonals,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(row_text(&entering, 1), "****");
     }
@@ -683,10 +688,16 @@ mod tests {
     fn draw_line_fully_outside_the_grid_draws_nothing() {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(4, 3);
-            canvas.draw_line(IVec2::new(10, 10), IVec2::new(20, 20), steps, star());
-            canvas.draw_line(IVec2::new(0, 5), IVec2::new(5, 5), steps, star());
-            canvas.draw_line(IVec2::new(5, 0), IVec2::new(5, 9), steps, star());
-            canvas.draw_line(IVec2::MAX, IVec2::MAX, steps, star());
+            canvas.draw_line(
+                IVec2::new(10, 10),
+                IVec2::new(20, 20),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
+            canvas.draw_line(IVec2::new(0, 5), IVec2::new(5, 5), steps, '*', STAR_PAINT);
+            canvas.draw_line(IVec2::new(5, 0), IVec2::new(5, 9), steps, '*', STAR_PAINT);
+            canvas.draw_line(IVec2::MAX, IVec2::MAX, steps, '*', STAR_PAINT);
             assert_eq!(count_stars(&canvas), 0);
         }
     }
@@ -694,17 +705,30 @@ mod tests {
     #[test]
     fn draw_line_with_huge_endpoints_stops_once_it_leaves_the_grid() {
         let mut with_diagonals = blank_canvas(10, 10);
-        with_diagonals.draw_line(IVec2::ZERO, IVec2::MAX, LineSteps::WithDiagonals, star());
+        with_diagonals.draw_line(
+            IVec2::ZERO,
+            IVec2::MAX,
+            LineSteps::WithDiagonals,
+            '*',
+            STAR_PAINT,
+        );
         assert_eq!(count_stars(&with_diagonals), 10);
         let mut sides_only = blank_canvas(10, 10);
-        sides_only.draw_line(IVec2::ZERO, IVec2::MAX, LineSteps::SidesOnly, star());
+        sides_only.draw_line(
+            IVec2::ZERO,
+            IVec2::MAX,
+            LineSteps::SidesOnly,
+            '*',
+            STAR_PAINT,
+        );
         assert_eq!(count_stars(&sides_only), 19);
         let mut across = blank_canvas(10, 10);
         across.draw_line(
             IVec2::new(0, 3),
             IVec2::new(i32::MAX, 3),
             LineSteps::WithDiagonals,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(row_text(&across, 3), "**********");
     }
@@ -722,9 +746,15 @@ mod tests {
             .run_system_once(|mut writers: Query<GridWriter>| {
                 for mut writer in &mut writers {
                     let steps = LineSteps::SidesOnly;
-                    writer.draw_line(IVec2::new(1, 1), IVec2::new(3, 1), steps, star());
-                    writer.draw_line(IVec2::new(1, 1), IVec2::new(3, 1), steps, star());
-                    writer.draw_line(IVec2::new(20, 20), IVec2::new(30, 30), steps, star());
+                    writer.draw_line(IVec2::new(1, 1), IVec2::new(3, 1), steps, '*', STAR_PAINT);
+                    writer.draw_line(IVec2::new(1, 1), IVec2::new(3, 1), steps, '*', STAR_PAINT);
+                    writer.draw_line(
+                        IVec2::new(20, 20),
+                        IVec2::new(30, 30),
+                        steps,
+                        '*',
+                        STAR_PAINT,
+                    );
                 }
             })
             .expect("system runs");
@@ -736,10 +766,10 @@ mod tests {
 
     fn assert_draws_only_the_cells_inside(start: IVec2, end: IVec2, steps: LineSteps) {
         let mut canvas = blank_canvas(10, 10);
-        canvas.draw_line(start, end, steps, star());
+        canvas.draw_line(start, end, steps, '*', STAR_PAINT);
         let mut expected = blank_canvas(10, 10);
         for cell in line_cells(start, end, steps) {
-            expected.set(cell, star());
+            expected.set(cell, STAR_CELL);
         }
         for y in 0..10 {
             assert_eq!(
@@ -775,7 +805,7 @@ mod tests {
     fn draw_line_from_the_largest_corner_finishes_and_reaches_the_origin_cell() {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
-            canvas.draw_line(IVec2::MAX, IVec2::ZERO, steps, star());
+            canvas.draw_line(IVec2::MAX, IVec2::ZERO, steps, '*', STAR_PAINT);
             assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph), Some('*'));
             let expected_count = match steps {
                 LineSteps::WithDiagonals => 10,
@@ -789,9 +819,27 @@ mod tests {
     fn draw_line_passing_beside_the_grid_draws_nothing() {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
-            canvas.draw_line(IVec2::new(1000, 20), IVec2::new(0, 12), steps, star());
-            canvas.draw_line(IVec2::new(20, 1000), IVec2::new(12, 0), steps, star());
-            canvas.draw_line(IVec2::new(1000, 1000), IVec2::new(11, 11), steps, star());
+            canvas.draw_line(
+                IVec2::new(1000, 20),
+                IVec2::new(0, 12),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
+            canvas.draw_line(
+                IVec2::new(20, 1000),
+                IVec2::new(12, 0),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
+            canvas.draw_line(
+                IVec2::new(1000, 1000),
+                IVec2::new(11, 11),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
             assert_eq!(count_stars(&canvas), 0, "{steps:?}");
         }
     }
@@ -865,7 +913,7 @@ mod tests {
     fn draw_line_from_the_smallest_corner_runs_fast_and_draws_the_visible_cells() {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
-            canvas.draw_line(IVec2::MIN, IVec2::new(9, 9), steps, star());
+            canvas.draw_line(IVec2::MIN, IVec2::new(9, 9), steps, '*', STAR_PAINT);
             assert_eq!(
                 canvas.get(IVec2::new(9, 9)).map(|cell| cell.glyph),
                 Some('*')
@@ -881,7 +929,8 @@ mod tests {
             IVec2::new(i32::MIN, 3),
             IVec2::new(i32::MAX, 3),
             LineSteps::SidesOnly,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(row_text(&across, 3), "**********");
         assert_eq!(count_stars(&across), 10);
@@ -890,7 +939,8 @@ mod tests {
             IVec2::new(4, i32::MIN),
             IVec2::new(4, i32::MAX),
             LineSteps::WithDiagonals,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(count_stars(&down), 10);
     }
@@ -898,14 +948,21 @@ mod tests {
     #[test]
     fn draw_line_across_the_whole_signed_range_draws_only_the_cells_on_the_grid() {
         let mut through_the_corner = blank_canvas(10, 10);
-        through_the_corner.draw_line(IVec2::MIN, IVec2::MAX, LineSteps::WithDiagonals, star());
+        through_the_corner.draw_line(
+            IVec2::MIN,
+            IVec2::MAX,
+            LineSteps::WithDiagonals,
+            '*',
+            STAR_PAINT,
+        );
         assert_eq!(count_stars(&through_the_corner), 10);
         let mut above = blank_canvas(10, 10);
         above.draw_line(
             IVec2::new(i32::MIN, -100),
             IVec2::new(i32::MAX, -100),
             LineSteps::SidesOnly,
-            star(),
+            '*',
+            STAR_PAINT,
         );
         assert_eq!(count_stars(&above), 0);
     }
@@ -929,9 +986,21 @@ mod tests {
     fn draw_line_with_negative_endpoints_is_the_same_both_ways() {
         for steps in BOTH_STEPS {
             let mut forward = blank_canvas(10, 10);
-            forward.draw_line(IVec2::new(-12, -7), IVec2::new(8, 9), steps, star());
+            forward.draw_line(
+                IVec2::new(-12, -7),
+                IVec2::new(8, 9),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
             let mut backward = blank_canvas(10, 10);
-            backward.draw_line(IVec2::new(8, 9), IVec2::new(-12, -7), steps, star());
+            backward.draw_line(
+                IVec2::new(8, 9),
+                IVec2::new(-12, -7),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
             for y in 0..10 {
                 assert_eq!(
                     row_text(&forward, y),
@@ -947,10 +1016,34 @@ mod tests {
     fn draw_line_passing_beside_the_grid_on_the_left_or_top_draws_nothing() {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
-            canvas.draw_line(IVec2::new(-20, 3), IVec2::new(-1, 3), steps, star());
-            canvas.draw_line(IVec2::new(3, -20), IVec2::new(3, -1), steps, star());
-            canvas.draw_line(IVec2::new(-1000, -1000), IVec2::new(-11, 5), steps, star());
-            canvas.draw_line(IVec2::new(-5, -1000), IVec2::new(500, -1), steps, star());
+            canvas.draw_line(
+                IVec2::new(-20, 3),
+                IVec2::new(-1, 3),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
+            canvas.draw_line(
+                IVec2::new(3, -20),
+                IVec2::new(3, -1),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
+            canvas.draw_line(
+                IVec2::new(-1000, -1000),
+                IVec2::new(-11, 5),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
+            canvas.draw_line(
+                IVec2::new(-5, -1000),
+                IVec2::new(500, -1),
+                steps,
+                '*',
+                STAR_PAINT,
+            );
             assert_eq!(count_stars(&canvas), 0, "{steps:?}");
         }
     }

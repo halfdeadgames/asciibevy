@@ -24,7 +24,7 @@ use crate::{
         TextLayer, stack_layer,
     },
     terminal::{
-        Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
         GridStackCommands, GridWriter, LayerHit,
     },
 };
@@ -220,16 +220,20 @@ fn transparent_canvas() -> GridCanvas {
 fn build_bottom_layer() -> GridCanvas {
     let mut canvas = transparent_canvas();
     for (rectangle, color) in FILLED_BLOCKS {
-        canvas.fill_rectangle(rectangle, Cell::new(' ', Color::WHITE, color));
+        canvas.fill_rectangle(rectangle, ' ', CellPaint::new(Color::WHITE, color));
     }
     // A glyph without a background is hit by picking but lets the sprite behind it show.
-    canvas.fill_rectangle(SPRITE_CELLS, Cell::new('.', Color::WHITE, Color::NONE));
+    canvas.fill_rectangle(SPRITE_CELLS, '.', CellPaint::new(Color::WHITE, Color::NONE));
     canvas
 }
 
 fn build_ignored_layer() -> GridCanvas {
     let mut canvas = transparent_canvas();
-    canvas.fill_rectangle(IGNORED_BLOCK, Cell::new(' ', Color::WHITE, IGNORED_COLOR));
+    canvas.fill_rectangle(
+        IGNORED_BLOCK,
+        ' ',
+        CellPaint::new(Color::WHITE, IGNORED_COLOR),
+    );
     canvas
 }
 

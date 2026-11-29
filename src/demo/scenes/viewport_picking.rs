@@ -21,7 +21,9 @@ use crate::{
         DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
         TextLayer, spawn_grid_pair,
     },
-    terminal::{Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridWriter},
+    terminal::{
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridWriter,
+    },
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ViewportPicking);
@@ -134,7 +136,7 @@ fn build_drawing() -> GridCanvas {
         Cell::new(' ', Color::WHITE, Color::NONE),
     );
     for (rectangle, color) in BLOCKS {
-        canvas.fill_rectangle(rectangle, Cell::new(' ', Color::WHITE, color));
+        canvas.fill_rectangle(rectangle, ' ', CellPaint::new(Color::WHITE, color));
     }
     canvas
 }

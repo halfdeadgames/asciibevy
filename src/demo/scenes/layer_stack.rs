@@ -14,8 +14,8 @@ use crate::{
         SCENE_TOP_LEFT, TextLayer, put_cell, spawn_grid, stack_layer,
     },
     terminal::{
-        Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridStackCommands,
-        GridWriter, LayerPosition, LineStyle, TerminalGrid,
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
+        GridStackCommands, GridWriter, LayerPosition, LineStyle, TerminalGrid,
     },
 };
 
@@ -167,7 +167,7 @@ fn build_sky() -> Result<GridCanvas, DemoError> {
     let mut canvas = GridCanvas::new(STACK_COLUMNS, STACK_ROWS, Cell::default());
     for y in 0..STACK_ROWS.cast_signed() {
         let row = CellRectangle::new(0, y, STACK_COLUMNS, 1);
-        canvas.fill_rectangle(row, Cell::new(' ', STAR_COLOR, sky_color(y)));
+        canvas.fill_rectangle(row, ' ', CellPaint::new(STAR_COLOR, sky_color(y)));
     }
     for (x, y, glyph) in STARS {
         put_cell(
@@ -190,8 +190,12 @@ fn transparent_canvas() -> GridCanvas {
 fn build_box() -> GridCanvas {
     let mut canvas = transparent_canvas();
     let rectangle = CellRectangle::new(6, 6, 14, 10);
-    canvas.fill_rectangle(rectangle, Cell::new(' ', Color::WHITE, BOX_BACKGROUND));
-    canvas.draw_box(rectangle, LineStyle::Single, BOX_BORDER, BOX_BACKGROUND);
+    canvas.fill_rectangle(rectangle, ' ', CellPaint::new(Color::WHITE, BOX_BACKGROUND));
+    canvas.draw_box(
+        rectangle,
+        LineStyle::Single,
+        CellPaint::new(BOX_BORDER, BOX_BACKGROUND),
+    );
     canvas.write_text(IVec2::new(11, 10), "Box", Color::WHITE, BOX_BACKGROUND);
     canvas
 }
@@ -207,7 +211,7 @@ fn build_added_layer(number: u32) -> GridCanvas {
         ADDED_BOX_COLUMNS,
         ADDED_BOX_ROWS,
     );
-    canvas.fill_rectangle(rectangle, Cell::new(' ', Color::WHITE, color));
+    canvas.fill_rectangle(rectangle, ' ', CellPaint::new(Color::WHITE, color));
     canvas
 }
 

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
-    terminal::{Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas},
+    terminal::{Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FillAndDim);
@@ -39,12 +39,14 @@ fn build_fill_and_dim(text: &mut TextLayer) -> GridCanvas {
     text.label(IVec2::ZERO, "Filled rectangle");
     grid.fill_rectangle(
         CellRectangle::new(0, 1, 8, 3),
-        Cell::new('▒', FILL_FOREGROUND, FILL_BACKGROUND),
+        '▒',
+        CellPaint::new(FILL_FOREGROUND, FILL_BACKGROUND),
     );
     text.label(IVec2::new(DIM_COLUMN, 0), "Dimmed area");
     grid.fill_rectangle(
         CellRectangle::new(DIM_COLUMN, 1, 9, 3),
-        Cell::new(' ', Color::WHITE, DIM_BACKGROUND),
+        ' ',
+        CellPaint::new(Color::WHITE, DIM_BACKGROUND),
     );
     // No text background, so the dimmed part of the area shows behind the words.
     text.write(

@@ -4,8 +4,7 @@ use bevy::prelude::*;
 
 use crate::{
     demo::{
-        BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer,
-        spawn_grid_pair,
+        BOX_PAINT, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair,
     },
     terminal::{Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, LineStyle},
 };
@@ -56,8 +55,7 @@ fn draw_style_boxes(grid: &mut GridCanvas, text: &mut TextLayer) {
         grid.draw_box(
             CellRectangle::new(column, 1, STYLE_BOX_WIDTH, 4),
             style,
-            BOX_FOREGROUND,
-            Color::BLACK,
+            BOX_PAINT,
         );
         text.label(IVec2::new(column, 5), name);
     }
@@ -66,12 +64,11 @@ fn draw_style_boxes(grid: &mut GridCanvas, text: &mut TextLayer) {
 fn draw_divider_box(grid: &mut GridCanvas, text: &mut TextLayer) {
     text.label(IVec2::new(DIVIDER_BOX_COLUMN, 0), "Box with divider");
     let single = CellRectangle::new(DIVIDER_BOX_COLUMN, 1, 10, 5);
-    grid.draw_box(single, LineStyle::Single, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_box(single, LineStyle::Single, BOX_PAINT);
     grid.draw_horizontal_line(
         IVec2::new(single.x, single.y + 2),
         single.width,
         LineStyle::Single,
-        BOX_FOREGROUND,
-        Color::BLACK,
+        BOX_PAINT,
     );
 }

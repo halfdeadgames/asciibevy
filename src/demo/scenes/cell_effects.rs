@@ -20,9 +20,9 @@ use crate::{
         DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair,
     },
     terminal::{
-        Cell, CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellRectangle,
-        DrawTarget, GlyphFonts, GridCanvas, GridError, GridWriter, MapView, TerminalGrid, TextLine,
-        TextStyle, TweenClock, ZoneShape,
+        Cell, CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellPaint,
+        CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridWriter, MapView,
+        TerminalGrid, TextLine, TextStyle, TweenClock, ZoneShape,
     },
 };
 
@@ -33,8 +33,10 @@ const COLUMNS: u32 = 78;
 const ROWS: u32 = 34;
 const ART_BACKGROUND: Color = Color::srgb(0.08, 0.08, 0.14);
 const ART_FILL: Cell = Cell::new(' ', Color::WHITE, ART_BACKGROUND);
-const BASE_CELL: Cell = Cell::new('#', Color::srgb(0.35, 0.35, 0.42), ART_BACKGROUND);
-const DOT_CELL: Cell = Cell::new('.', Color::srgb(0.8, 0.8, 0.9), ART_BACKGROUND);
+const BASE_GLYPH: char = '#';
+const BASE_PAINT: CellPaint = CellPaint::new(Color::srgb(0.35, 0.35, 0.42), ART_BACKGROUND);
+const DOT_GLYPH: char = '.';
+const DOT_PAINT: CellPaint = CellPaint::new(Color::srgb(0.8, 0.8, 0.9), ART_BACKGROUND);
 const MAP_FOREGROUND: Color = Color::srgb(0.45, 0.6, 0.5);
 const STYLE: TextStyle = TextStyle::new(Color::WHITE, Color::BLACK);
 const LINE_COLUMN: i32 = 1;
@@ -249,12 +251,12 @@ fn build_art() -> Result<GridCanvas, DemoError> {
     for (x, y) in PLAIN_BLOCKS {
         let rectangle = CellRectangle::new(x, y, BLOCK_WIDTH, BLOCK_HEIGHT);
         let is_glyph_cycle_block = x == 27 && y == 13;
-        let cell = if is_glyph_cycle_block {
-            DOT_CELL
+        let (glyph, paint) = if is_glyph_cycle_block {
+            (DOT_GLYPH, DOT_PAINT)
         } else {
-            BASE_CELL
+            (BASE_GLYPH, BASE_PAINT)
         };
-        canvas.fill_rectangle(rectangle, cell);
+        canvas.fill_rectangle(rectangle, glyph, paint);
     }
     draw_map_block(&mut canvas, &MapView::new(MAP_START))?;
     Ok(canvas)

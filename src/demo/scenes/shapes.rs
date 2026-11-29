@@ -11,7 +11,8 @@ use crate::{
         label, spawn_grid, spawn_grid_pair,
     },
     terminal::{
-        Cell, CenteredShape, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas, ShapeFill,
+        Cell, CellPaint, CenteredShape, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas,
+        ShapeFill,
     },
 };
 
@@ -179,6 +180,7 @@ fn draw_shape_example(grid: &mut GridCanvas, example: &ShapeExample) {
     grid.draw_shape(
         example.shape,
         example.fill,
-        Cell::new(SHAPE_GLYPH, example.color, Color::BLACK),
+        SHAPE_GLYPH,
+        CellPaint::new(example.color, Color::BLACK),
     );
 }

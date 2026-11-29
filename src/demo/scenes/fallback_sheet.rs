@@ -6,8 +6,7 @@ use bevy::prelude::*;
 
 use crate::{
     demo::{
-        BAR_EMPTY, BAR_FILLED, BOX_FOREGROUND, DemoScene, DemoScreen, SCENE_TOP_LEFT, label,
-        spawn_grid,
+        BAR_EMPTY, BAR_FILLED, BOX_PAINT, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid,
     },
     terminal::{
         BarDirection, Cell, CellRectangle, DrawTarget, GlyphSheetAppExt, GlyphSheetSource,
@@ -72,20 +71,18 @@ fn draw_sheet_crossing(grid: &mut GridCanvas) {
         "Single and double",
     );
     let frame = CellRectangle::new(0, FALLBACK_BOX_ROW, 16, FALLBACK_BOX_HEIGHT);
-    grid.draw_box(frame, LineStyle::Single, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_box(frame, LineStyle::Single, BOX_PAINT);
     grid.draw_horizontal_line(
         IVec2::new(frame.x, frame.y + 3),
         frame.width,
         LineStyle::Double,
-        BOX_FOREGROUND,
-        Color::BLACK,
+        BOX_PAINT,
     );
     grid.draw_vertical_line(
         IVec2::new(frame.x + 7, frame.y),
         frame.height,
         LineStyle::Double,
-        BOX_FOREGROUND,
-        Color::BLACK,
+        BOX_PAINT,
     );
 }
 
@@ -97,33 +94,26 @@ fn draw_borrowed_heavy_box(grid: &mut GridCanvas) {
         "Heavy, borrowed",
     );
     let frame = CellRectangle::new(18, FALLBACK_BOX_ROW, 14, FALLBACK_BOX_HEIGHT);
-    grid.draw_box(frame, LineStyle::Heavy, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_box(frame, LineStyle::Heavy, BOX_PAINT);
 }
 
 /// A double box split by heavy and single lines, like the mixed borders scene's custom joins.
 fn draw_custom_joins(grid: &mut GridCanvas) {
     label(grid, IVec2::new(34, FALLBACK_BOX_ROW - 1), "Custom joins");
     let frame = CellRectangle::new(34, FALLBACK_BOX_ROW, 14, FALLBACK_BOX_HEIGHT);
-    grid.draw_box(frame, LineStyle::Double, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_box(frame, LineStyle::Double, BOX_PAINT);
     grid.draw_horizontal_line(
         IVec2::new(frame.x, frame.y + 3),
         frame.width,
         LineStyle::Heavy,
-        BOX_FOREGROUND,
-        Color::BLACK,
+        BOX_PAINT,
     );
     let vertical_lines = [
         (frame.x + 4, LineStyle::Single),
         (frame.x + 9, LineStyle::Heavy),
     ];
     for (x, style) in vertical_lines {
-        grid.draw_vertical_line(
-            IVec2::new(x, frame.y),
-            frame.height,
-            style,
-            BOX_FOREGROUND,
-            Color::BLACK,
-        );
+        grid.draw_vertical_line(IVec2::new(x, frame.y), frame.height, style, BOX_PAINT);
     }
 }
 
@@ -134,7 +124,7 @@ fn draw_rounded_box(grid: &mut GridCanvas) {
         "Rounded corners",
     );
     let frame = CellRectangle::new(0, FALLBACK_SECOND_ROW, 14, FALLBACK_BOX_HEIGHT);
-    grid.draw_box(frame, LineStyle::Rounded, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_box(frame, LineStyle::Rounded, BOX_PAINT);
 }
 
 fn draw_bars(grid: &mut GridCanvas) {

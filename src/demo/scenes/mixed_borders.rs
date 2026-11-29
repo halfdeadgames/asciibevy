@@ -7,8 +7,7 @@ use super::{
 };
 use crate::{
     demo::{
-        BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer,
-        spawn_grid_pair,
+        BOX_PAINT, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair,
     },
     terminal::{Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, LineStyle},
 };
@@ -181,13 +180,7 @@ fn draw_mixed_corner_box(
     top_and_bottom: LineStyle,
     sides: LineStyle,
 ) {
-    grid.draw_box_with_side_styles(
-        rectangle,
-        top_and_bottom,
-        sides,
-        BOX_FOREGROUND,
-        Color::BLACK,
-    );
+    grid.draw_box_with_side_styles(rectangle, top_and_bottom, sides, BOX_PAINT);
 }
 
 #[cfg(test)]

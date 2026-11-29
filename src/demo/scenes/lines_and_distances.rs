@@ -4,7 +4,9 @@ use bevy::prelude::*;
 
 use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
-    terminal::{Cell, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas, LineSteps, line_cells},
+    terminal::{
+        Cell, CellPaint, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas, LineSteps, line_cells,
+    },
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LinesAndDistances);
@@ -74,9 +76,9 @@ fn build_lines_demo(text: &mut TextLayer) -> GridCanvas {
 
 /// Lines from `center` to every endpoint of [`FAN_OFFSETS`], then a marker on the center.
 fn draw_line_fan(grid: &mut GridCanvas, center: IVec2, steps: LineSteps, color: Color) {
-    let line_cell = Cell::new('*', color, Color::BLACK);
+    let line_paint = CellPaint::new(color, Color::BLACK);
     for offset in FAN_OFFSETS {
-        grid.draw_line(center, center + offset, steps, line_cell);
+        grid.draw_line(center, center + offset, steps, '*', line_paint);
     }
     grid.set(center, Cell::new('@', CENTER_COLOR, Color::BLACK));
 }

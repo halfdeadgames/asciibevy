@@ -15,7 +15,7 @@ use bevy_save_state::SaveStateAppExt;
 use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
     terminal::{
-        Cell, CellRectangle, ColorEffect, DrawTarget, GlyphFonts, GridCanvas, GridStack,
+        Cell, CellPaint, CellRectangle, ColorEffect, DrawTarget, GlyphFonts, GridCanvas, GridStack,
         GridWriter, LayerEffect, ScreenEffect, TerminalGrid,
     },
 };
@@ -142,9 +142,9 @@ fn fill_background_rows(
     color_at: impl Fn(i32) -> Color,
 ) {
     for x in 0..COLUMNS.cast_signed() {
-        let cell = Cell::new(' ', Color::WHITE, color_at(x));
+        let paint = CellPaint::new(Color::WHITE, color_at(x));
         let column = CellRectangle::new(x, y, 1, rows);
-        canvas.fill_rectangle(column, cell);
+        canvas.fill_rectangle(column, ' ', paint);
     }
 }
 
@@ -167,7 +167,8 @@ fn build_art() -> GridCanvas {
     let message_area = CellRectangle::new(0, MESSAGE_AREA_Y, COLUMNS, MESSAGE_AREA_ROWS);
     canvas.fill_rectangle(
         message_area,
-        Cell::new(' ', MESSAGE_FOREGROUND, MESSAGE_BACKGROUND),
+        ' ',
+        CellPaint::new(MESSAGE_FOREGROUND, MESSAGE_BACKGROUND),
     );
     canvas.write_text(
         IVec2::new(MESSAGE_X, MESSAGE_Y),
@@ -182,7 +183,7 @@ fn build_art() -> GridCanvas {
             SWATCH_COLUMNS,
             SWATCH_ROWS,
         );
-        canvas.fill_rectangle(swatch, Cell::new(' ', Color::WHITE, color));
+        canvas.fill_rectangle(swatch, ' ', CellPaint::new(Color::WHITE, color));
     }
     canvas
 }

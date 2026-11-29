@@ -34,7 +34,7 @@ mod word_wrap;
 
 use bevy::prelude::*;
 
-use super::BOX_FOREGROUND;
+use super::BOX_PAINT;
 use crate::terminal::{CellRectangle, DrawTarget, GridCanvas, LineStyle};
 
 /// The styles the junction scenes combine, with their display names.
@@ -45,15 +45,15 @@ const JUNCTION_STYLES: [(&str, LineStyle); 3] = [
 ];
 
 fn draw_scene_horizontal_line(grid: &mut GridCanvas, start: IVec2, length: u32, style: LineStyle) {
-    grid.draw_horizontal_line(start, length, style, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_horizontal_line(start, length, style, BOX_PAINT);
 }
 
 fn draw_scene_vertical_line(grid: &mut GridCanvas, start: IVec2, length: u32, style: LineStyle) {
-    grid.draw_vertical_line(start, length, style, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_vertical_line(start, length, style, BOX_PAINT);
 }
 
 fn draw_scene_box(grid: &mut GridCanvas, rectangle: CellRectangle, style: LineStyle) {
-    grid.draw_box(rectangle, style, BOX_FOREGROUND, Color::BLACK);
+    grid.draw_box(rectangle, style, BOX_PAINT);
 }
 
 /// Registers every demo scene.

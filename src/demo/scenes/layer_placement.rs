@@ -24,8 +24,8 @@ use crate::{
         OverlayFont, SCENE_TOP_LEFT, TextLayer, label, put_cell, stack_layer,
     },
     terminal::{
-        Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridStackCommands,
-        GridWriter, LayerPlacement, LineStyle,
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
+        GridStackCommands, GridWriter, LayerPlacement, LineStyle,
     },
 };
 
@@ -245,8 +245,7 @@ fn build_subject() -> GridCanvas {
     canvas.draw_box(
         CellRectangle::new(0, 0, SUBJECT_COLUMNS, SUBJECT_ROWS),
         LineStyle::Heavy,
-        BOX_FOREGROUND,
-        SUBJECT_BACKGROUND,
+        CellPaint::new(BOX_FOREGROUND, SUBJECT_BACKGROUND),
     );
     for (column, row, text) in [
         (2, 1, "^ TOP"),

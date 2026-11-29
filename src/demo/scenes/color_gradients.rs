@@ -6,7 +6,7 @@ use bevy::{color::Mix, prelude::*};
 use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
     terminal::{
-        Cell, CellColorPart, CellRectangle, ColorPalette, DrawTarget, GlyphFonts,
+        Cell, CellColorPart, CellPaint, CellRectangle, ColorPalette, DrawTarget, GlyphFonts,
         GradientDirection, GridCanvas, OklabGradient, PerceptualMix, oklch_in_srgb_gamut,
     },
 };
@@ -85,11 +85,13 @@ fn paint_mix_strips(grid: &mut GridCanvas) {
         let oklab_color = MIX_START.mix_perceptual(&MIX_END, amount);
         grid.fill_rectangle(
             CellRectangle::new(x, SRGB_MIX_ROW, 1, STRIP_ROWS),
-            Cell::new(' ', Color::WHITE, srgb_color),
+            ' ',
+            CellPaint::new(Color::WHITE, srgb_color),
         );
         grid.fill_rectangle(
             CellRectangle::new(x, OKLAB_MIX_ROW, 1, STRIP_ROWS),
-            Cell::new(' ', Color::WHITE, oklab_color),
+            ' ',
+            CellPaint::new(Color::WHITE, oklab_color),
         );
     }
 }
@@ -100,7 +102,8 @@ fn paint_hue_ring(grid: &mut GridCanvas) {
         let x = index * HUE_SWATCH_COLUMNS.cast_signed();
         grid.fill_rectangle(
             CellRectangle::new(x, HUE_ROW, HUE_SWATCH_COLUMNS, STRIP_ROWS),
-            Cell::new(' ', Color::WHITE, *color),
+            ' ',
+            CellPaint::new(Color::WHITE, *color),
         );
     }
 }
@@ -138,7 +141,8 @@ fn paint_snapped_gradient(grid: &mut GridCanvas) {
         let snapped = palette.nearest(sampled).unwrap_or(sampled);
         grid.fill_rectangle(
             CellRectangle::new(x, SNAPPED_ROW, 1, STRIP_ROWS),
-            Cell::new(' ', Color::WHITE, snapped),
+            ' ',
+            CellPaint::new(Color::WHITE, snapped),
         );
     }
 }

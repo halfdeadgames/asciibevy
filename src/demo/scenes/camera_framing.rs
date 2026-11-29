@@ -24,9 +24,9 @@ use crate::{
         SCENE_TOP_LEFT, TextLayer, stack_layer,
     },
     terminal::{
-        Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridStackCommands,
-        GridWriter, LayerOffset, LayerPlacement, LineStyle, MapAlignment, MapFraming, MapView,
-        MapViewWriter, PendingFill, snap_to_pixels,
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
+        GridStackCommands, GridWriter, LayerOffset, LayerPlacement, LineStyle, MapAlignment,
+        MapFraming, MapView, MapViewWriter, PendingFill, snap_to_pixels,
     },
 };
 
@@ -245,8 +245,16 @@ fn build_frame() -> GridCanvas {
     );
     let hole = HOLE_CELLS.cast_signed();
     let border = CellRectangle::new(hole - 1, hole - 1, VIEW_COLUMNS + 2, VIEW_ROWS + 2);
-    canvas.fill_rectangle(border.inset(1), Cell::new(' ', Color::WHITE, Color::NONE));
-    canvas.draw_box(border, LineStyle::Heavy, FRAME_COLOR, PANEL_COLOR);
+    canvas.fill_rectangle(
+        border.inset(1),
+        ' ',
+        CellPaint::new(Color::WHITE, Color::NONE),
+    );
+    canvas.draw_box(
+        border,
+        LineStyle::Heavy,
+        CellPaint::new(FRAME_COLOR, PANEL_COLOR),
+    );
     canvas
 }
 

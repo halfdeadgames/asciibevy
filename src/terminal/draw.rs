@@ -23,6 +23,7 @@ use super::{
     color::{CellColorPart, GradientDirection, OklabGradient},
     grid::{Cell, GridCanvas, GridError, GridWriterItem},
     line::{LineSteps, line_cells},
+    paint::CellPaint,
     shape::{CellShape, ShapeFill, shape_cells_within},
     text_layout::{
         DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, TextStyle, WrapLayout, WrapRules,
@@ -337,11 +338,14 @@ pub trait DrawTarget {
         }
     }
 
-    /// Sets every cell of `rectangle` to `cell`. Parts outside the grid, including parts left of
-    /// or above it, are skipped.
-    fn fill_rectangle(&mut self, rectangle: CellRectangle, cell: Cell) {
+    /// Writes `glyph` into every cell of `rectangle`, colored by `paint`. A color the paint does
+    /// not set stays as it was in each cell. Parts outside the grid, including parts left of or
+    /// above it, are skipped.
+    fn fill_rectangle(&mut self, rectangle: CellRectangle, glyph: char, paint: CellPaint) {
         for position in visible_cells(rectangle, self.width(), self.height()) {
-            self.set(position, cell);
+            if let Some(existing) = self.get(position).copied() {
+                self.set(position, paint.apply(existing, Some(glyph)));
+            }
         }
     }
 
@@ -395,36 +399,57 @@ pub trait DrawTarget {
         }
     }
 
-    /// Draws a straight line of `cell` from `start` to `end`, both included.
+    /// Draws a straight line of `glyph` from `start` to `end`, both included, colored by `paint`
+    /// (a color the paint does not set stays as it was in each cell).
     ///
     /// `steps` picks 8-connected or 4-connected lines, see [`LineSteps`]. The cells are exactly
-    /// those of [`line_cells`], and the line looks the same drawn in either direction. Cells
-    /// replace what was there (no box-glyph merging). Either endpoint may lie outside the grid on
+    /// those of [`line_cells`], and the line looks the same drawn in either direction. The glyph
+    /// replaces what was there (no box-glyph merging). Either endpoint may lie outside the grid on
     /// any side. Only the cells inside the grid are drawn, and the walk jumps straight to the
     /// first of them and ends after the last, so the cost is proportional to the visible part
     /// plus a logarithmic search, whatever the endpoints are.
-    fn draw_line(&mut self, start: IVec2, end: IVec2, steps: LineSteps, cell: Cell) {
+    fn draw_line(
+        &mut self,
+        start: IVec2,
+        end: IVec2,
+        steps: LineSteps,
+        glyph: char,
+        paint: CellPaint,
+    ) {
         let mut cells = line_cells(start, end, steps);
         cells.skip_to_inside(self.width(), self.height());
         for position in cells {
-            self.set(position, cell);
+            if let Some(existing) = self.get(position).copied() {
+                self.set(position, paint.apply(existing, Some(glyph)));
+            }
         }
     }
 
-    /// Draws `shape` with `cell`, solid or as a ring depending on `fill`.
+    /// Draws `shape` with `glyph` colored by `paint`, solid or as a ring depending on `fill`. A
+    /// color the paint does not set stays as it was in each cell.
     ///
-    /// The cells are those of `shape_cells`, and replace what was there (no box-glyph merging).
+    /// The cells are those of `shape_cells`. The glyph replaces what was there (no box-glyph
+    /// merging); colors the paint does not set stay.
     /// Only the part of the shape's [`bounds`](CellShape::bounds) that overlaps the grid is
     /// visited, so a huge or infinite radius costs no more than the grid's size.
-    fn draw_shape<S: CellShape>(&mut self, shape: S, fill: ShapeFill, cell: Cell) {
+    fn draw_shape<S: CellShape>(
+        &mut self,
+        shape: S,
+        fill: ShapeFill,
+        glyph: char,
+        paint: CellPaint,
+    ) {
         for position in shape_cells_within(shape, fill, self.width(), self.height()) {
-            self.set(position, cell);
+            if let Some(existing) = self.get(position).copied() {
+                self.set(position, paint.apply(existing, Some(glyph)));
+            }
         }
     }
 
     /// Draws a horizontal line of `length` cells starting at `start` and going right.
     ///
-    /// Merges into box-drawing glyphs already in the cells, and replaces anything else.
+    /// Merges into box-drawing glyphs already in the cells, and replaces anything else. `paint`
+    /// colors the cells; a color it does not set stays as it was.
     ///
     /// A line that runs past the right edge is cut off like a window: its last visible cell is
     /// drawn as an interior cell with a full arm toward the edge, not as a line end. A line that
@@ -435,8 +460,7 @@ pub trait DrawTarget {
         start: IVec2,
         length: u32,
         style: LineStyle,
-        foreground: Color,
-        background: Color,
+        paint: CellPaint,
     ) {
         draw_line_on(
             self,
@@ -444,17 +468,14 @@ pub trait DrawTarget {
             start.y,
             length,
             Axis::Horizontal,
-            LinePaint {
-                style,
-                foreground,
-                background,
-            },
+            LinePaint { style, paint },
         );
     }
 
     /// Draws a vertical line of `length` cells starting at `start` and going down.
     ///
-    /// Merges into box-drawing glyphs already in the cells, and replaces anything else.
+    /// Merges into box-drawing glyphs already in the cells, and replaces anything else. `paint`
+    /// colors the cells; a color it does not set stays as it was.
     ///
     /// A line that runs past the bottom edge is cut off like a window: its last visible cell is
     /// drawn as an interior cell with a full arm toward the edge, not as a line end. A line that
@@ -465,8 +486,7 @@ pub trait DrawTarget {
         start: IVec2,
         length: u32,
         style: LineStyle,
-        foreground: Color,
-        background: Color,
+        paint: CellPaint,
     ) {
         draw_line_on(
             self,
@@ -474,15 +494,13 @@ pub trait DrawTarget {
             start.y,
             length,
             Axis::Vertical,
-            LinePaint {
-                style,
-                foreground,
-                background,
-            },
+            LinePaint { style, paint },
         );
     }
 
-    /// Draws the outline of `rectangle`, leaving its interior untouched.
+    /// Draws the outline of `rectangle`, leaving its interior untouched. `paint` colors the
+    /// outline cells; a color it does not set stays as it was in each cell, so
+    /// `CellPaint::foreground(color)` keeps the background under the frame.
     ///
     /// A rectangle of height 1 draws a horizontal line, of width 1 a vertical line, and a
     /// rectangle with width or height 0 draws nothing. Lines already in the cells merge into
@@ -491,19 +509,9 @@ pub trait DrawTarget {
     /// A box that extends past any edge of the grid is cut off like a window: corners outside the
     /// grid are not drawn, and the visible cell along a clipped side nearest the cut is drawn as a
     /// straight interior piece with a full arm toward the edge.
-    fn draw_box(
-        &mut self,
-        rectangle: CellRectangle,
-        style: LineStyle,
-        foreground: Color,
-        background: Color,
-    ) {
-        let paint = LinePaint {
-            style,
-            foreground,
-            background,
-        };
-        draw_box_on(self, rectangle, paint, paint);
+    fn draw_box(&mut self, rectangle: CellRectangle, style: LineStyle, paint: CellPaint) {
+        let line_paint = LinePaint { style, paint };
+        draw_box_on(self, rectangle, line_paint, line_paint);
     }
 
     /// Draws the outline of `rectangle` with `top_and_bottom_style` on the top and bottom edges
@@ -522,13 +530,11 @@ pub trait DrawTarget {
         rectangle: CellRectangle,
         top_and_bottom_style: LineStyle,
         side_style: LineStyle,
-        foreground: Color,
-        background: Color,
+        paint: CellPaint,
     ) {
         let top_and_bottom_paint = LinePaint {
             style: top_and_bottom_style,
-            foreground,
-            background,
+            paint,
         };
         let side_paint = LinePaint {
             style: side_style,
@@ -1441,8 +1447,7 @@ enum Axis {
 #[derive(Clone, Copy)]
 struct LinePaint {
     style: LineStyle,
-    foreground: Color,
-    background: Color,
+    paint: CellPaint,
 }
 
 /// The arms a line puts in one cell.
@@ -1627,10 +1632,7 @@ fn draw_line_cell<T: DrawTarget + ?Sized>(
     };
     let merged = existing_arms.map_or(drawn, |old| old.merged_with(drawn));
     let glyph = glyph_for_merged_arms(merged, existing_arms, drawn, paint.style, existing.glyph);
-    target.set(
-        position,
-        Cell::new(glyph, paint.foreground, paint.background),
-    );
+    target.set(position, paint.paint.apply(existing, Some(glyph)));
 }
 
 fn glyph_for_merged_arms(
@@ -1868,8 +1870,10 @@ mod tests {
         Cell::new(glyph, Color::WHITE, Color::BLACK)
     }
 
+    const MARKED_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
+
     fn draw_box_with(canvas: &mut GridCanvas, rectangle: CellRectangle, style: LineStyle) {
-        canvas.draw_box(rectangle, style, Color::WHITE, Color::BLACK);
+        canvas.draw_box(rectangle, style, MARKED_PAINT);
     }
 
     fn horizontal_line_with(
@@ -1880,12 +1884,12 @@ mod tests {
         style: LineStyle,
     ) {
         let start = IVec2::new(x, y);
-        canvas.draw_horizontal_line(start, length, style, Color::WHITE, Color::BLACK);
+        canvas.draw_horizontal_line(start, length, style, MARKED_PAINT);
     }
 
     fn vertical_line_with(canvas: &mut GridCanvas, x: i32, y: i32, length: u32, style: LineStyle) {
         let start = IVec2::new(x, y);
-        canvas.draw_vertical_line(start, length, style, Color::WHITE, Color::BLACK);
+        canvas.draw_vertical_line(start, length, style, MARKED_PAINT);
     }
 
     #[test]
@@ -2232,26 +2236,78 @@ mod tests {
     #[test]
     fn fill_rectangle_clips_at_the_grid_edges() {
         let mut canvas = blank_canvas(4, 3);
-        canvas.fill_rectangle(CellRectangle::new(2, 1, 10, 10), marked_cell('x'));
+        canvas.fill_rectangle(CellRectangle::new(2, 1, 10, 10), 'x', MARKED_PAINT);
         assert_eq!(all_rows(&canvas), ["    ", "  xx", "  xx"]);
     }
 
     #[test]
     fn fill_rectangle_outside_or_huge_never_panics() {
         let mut canvas = blank_canvas(4, 3);
-        canvas.fill_rectangle(CellRectangle::new(10, 10, 3, 3), marked_cell('x'));
-        canvas.fill_rectangle(CellRectangle::new(i32::MAX - 1, 0, 5, 5), marked_cell('x'));
+        canvas.fill_rectangle(CellRectangle::new(10, 10, 3, 3), 'x', MARKED_PAINT);
+        canvas.fill_rectangle(CellRectangle::new(i32::MAX - 1, 0, 5, 5), 'x', MARKED_PAINT);
         canvas.fill_rectangle(
             CellRectangle::new(0, i32::MAX, u32::MAX, u32::MAX),
-            marked_cell('x'),
+            'x',
+            MARKED_PAINT,
         );
-        canvas.fill_rectangle(CellRectangle::new(0, 0, 0, 5), marked_cell('x'));
+        canvas.fill_rectangle(CellRectangle::new(0, 0, 0, 5), 'x', MARKED_PAINT);
         assert_eq!(all_rows(&canvas), ["    ", "    ", "    "]);
         canvas.fill_rectangle(
             CellRectangle::new(1, 1, u32::MAX, u32::MAX),
-            marked_cell('x'),
+            'x',
+            MARKED_PAINT,
         );
         assert_eq!(all_rows(&canvas), ["    ", " xxx", " xxx"]);
+    }
+
+    #[test]
+    fn a_foreground_only_box_keeps_the_background_under_it() {
+        let tinted = Color::srgb(0.0, 0.5, 0.0);
+        let mut canvas = GridCanvas::new(3, 3, Cell::new('.', Color::WHITE, tinted));
+        let red = Color::srgb(1.0, 0.0, 0.0);
+        canvas.draw_box(
+            CellRectangle::new(0, 0, 3, 3),
+            LineStyle::Single,
+            CellPaint::foreground(red),
+        );
+        let corner = canvas.get(IVec2::ZERO).copied().expect("corner exists");
+        assert_eq!(corner.glyph, '┌');
+        assert_eq!(corner.foreground, red);
+        assert_eq!(corner.background, tinted);
+        assert_eq!(
+            canvas.get(IVec2::new(1, 1)).map(|cell| cell.background),
+            Some(tinted)
+        );
+    }
+
+    #[test]
+    fn a_background_only_fill_writes_the_glyph_and_keeps_the_foreground() {
+        let green = Color::srgb(0.0, 1.0, 0.0);
+        let mut canvas = blank_canvas(2, 1);
+        canvas.fill_rectangle(
+            CellRectangle::new(0, 0, 2, 1),
+            'x',
+            CellPaint::background(green),
+        );
+        let cell = canvas.get(IVec2::ZERO).copied().expect("cell exists");
+        assert_eq!(
+            (cell.glyph, cell.foreground, cell.background),
+            ('x', Color::WHITE, green)
+        );
+    }
+
+    #[test]
+    fn a_new_glyph_over_own_colors_resets_the_tint() {
+        let mut canvas = GridCanvas::new(
+            1,
+            1,
+            Cell::new('a', Color::WHITE, Color::BLACK).with_tint(GlyphTint::OwnColors),
+        );
+        canvas.fill_rectangle(CellRectangle::new(0, 0, 1, 1), 'b', CellPaint::default());
+        assert_eq!(
+            canvas.get(IVec2::ZERO).map(|cell| cell.tint),
+            Some(GlyphTint::Foreground)
+        );
     }
 
     #[test]
@@ -2280,8 +2336,7 @@ mod tests {
             CellRectangle::new(0, 0, 5, 4),
             top_and_bottom,
             sides,
-            Color::WHITE,
-            Color::BLACK,
+            MARKED_PAINT,
         );
         canvas
     }
@@ -2362,8 +2417,7 @@ mod tests {
                 rectangle,
                 LineStyle::Double,
                 LineStyle::Heavy,
-                Color::WHITE,
-                Color::BLACK,
+                MARKED_PAINT,
             );
         }
         let mut thin = blank_canvas(4, 3);
@@ -2371,16 +2425,14 @@ mod tests {
             CellRectangle::new(0, 0, 4, 1),
             LineStyle::Double,
             LineStyle::Heavy,
-            Color::WHITE,
-            Color::BLACK,
+            MARKED_PAINT,
         );
         assert_eq!(row_text(&thin, 0), "════");
         thin.draw_box_with_side_styles(
             CellRectangle::new(0, 1, 1, 2),
             LineStyle::Double,
             LineStyle::Heavy,
-            Color::WHITE,
-            Color::BLACK,
+            MARKED_PAINT,
         );
         assert_eq!(row_text(&thin, 1), "┃   ");
     }
@@ -2466,9 +2518,13 @@ mod tests {
         world
             .run_system_once(|mut writers: Query<GridWriter>| {
                 for mut writer in &mut writers {
-                    writer.fill_rectangle(CellRectangle::new(1, 1, 2, 1), marked_cell('x'));
-                    writer.fill_rectangle(CellRectangle::new(1, 1, 2, 1), marked_cell('x'));
-                    writer.fill_rectangle(CellRectangle::new(6, 2, 9, 9), Cell::default());
+                    writer.fill_rectangle(CellRectangle::new(1, 1, 2, 1), 'x', MARKED_PAINT);
+                    writer.fill_rectangle(CellRectangle::new(1, 1, 2, 1), 'x', MARKED_PAINT);
+                    writer.fill_rectangle(
+                        CellRectangle::new(6, 2, 9, 9),
+                        ' ',
+                        CellPaint::default(),
+                    );
                     writer.dim_rectangle(CellRectangle::new(0, 0, 0, 0), 1.0);
                 }
             })
@@ -2666,11 +2722,12 @@ mod tests {
     #[test]
     fn fill_and_dim_rectangles_clip_at_negative_positions() {
         let mut canvas = blank_canvas(4, 3);
-        canvas.fill_rectangle(CellRectangle::new(-2, -1, 4, 3), marked_cell('x'));
+        canvas.fill_rectangle(CellRectangle::new(-2, -1, 4, 3), 'x', MARKED_PAINT);
         assert_eq!(all_rows(&canvas), ["xx  ", "xx  ", "    "]);
         canvas.fill_rectangle(
             CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX),
-            marked_cell('y'),
+            'y',
+            MARKED_PAINT,
         );
         assert_eq!(all_rows(&canvas), ["yyyy", "yyyy", "yyyy"]);
         let mut colored = colored_canvas();
@@ -2971,8 +3028,7 @@ mod tests {
                         IVec2::new(2, 0),
                         3,
                         LineStyle::Single,
-                        Color::WHITE,
-                        Color::BLACK,
+                        MARKED_PAINT,
                     );
                 }
             })

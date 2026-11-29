@@ -10,8 +10,8 @@ use crate::{
         DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair,
     },
     terminal::{
-        Cell, CellRectangle, CellShape, CenteredShape, DistanceMeasure, DrawTarget, FittedShape,
-        GlyphFonts, GridCanvas, LineStyle, ShapeFill,
+        Cell, CellPaint, CellRectangle, CellShape, CenteredShape, DistanceMeasure, DrawTarget,
+        FittedShape, GlyphFonts, GridCanvas, LineStyle, ShapeFill,
     },
 };
 
@@ -68,15 +68,13 @@ fn draw_off_edge_parts(grid: &mut GridCanvas, aspect: f32) {
     grid.draw_box(
         CellRectangle::new(-4, -2, 9, 6),
         LineStyle::Double,
-        BOX_COLOR,
-        Color::BLACK,
+        CellPaint::new(BOX_COLOR, Color::BLACK),
     );
     grid.draw_horizontal_line(
         IVec2::new(-5, 4),
         9,
         LineStyle::Heavy,
-        LINE_COLOR,
-        Color::BLACK,
+        CellPaint::new(LINE_COLOR, Color::BLACK),
     );
     draw_solid(
         grid,
@@ -129,5 +127,6 @@ fn draw_small_shapes(grid: &mut GridCanvas) {
 }
 
 fn draw_solid<S: CellShape>(grid: &mut GridCanvas, shape: S, fill: ShapeFill, color: Color) {
-    grid.draw_shape(shape, fill, Cell::new(SHAPE_GLYPH, color, Color::BLACK));
+    let paint = CellPaint::new(color, Color::BLACK);
+    grid.draw_shape(shape, fill, SHAPE_GLYPH, paint);
 }

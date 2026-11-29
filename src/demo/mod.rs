@@ -15,8 +15,8 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 use menu::{DemoScene, DemoScreen, MenuPlugin};
 
 use crate::terminal::{
-    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridFont, GridStack,
-    GridStackCommands, TerminalGrid,
+    Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridFont,
+    GridStack, GridStackCommands, TerminalGrid,
 };
 
 /// Top-left corner of a scene's own grids: just below the scene header.
@@ -25,6 +25,8 @@ pub const SCENE_TOP_LEFT: Vec3 = Vec3::new(-632.0, 336.0, 0.0);
 pub const DRAWING_FONT: GridFont = GridFont::SAIKSISTT_16X16;
 /// Line color shared by the box and line scenes.
 pub const BOX_FOREGROUND: Color = Color::srgb(0.6, 0.9, 1.0);
+/// The box and line scenes' paint: [`BOX_FOREGROUND`] lines on a black background.
+pub const BOX_PAINT: CellPaint = CellPaint::new(BOX_FOREGROUND, Color::BLACK);
 /// Filled part of the eighth-block bars.
 pub const BAR_FILLED: Color = Color::srgb(0.9, 0.7, 0.2);
 /// Empty part of the eighth-block bars.

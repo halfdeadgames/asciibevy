@@ -21,7 +21,7 @@
 
 use bevy::prelude::*;
 
-use super::{Cell, DrawTarget, LineSteps, line_cells};
+use super::{CellPaint, DrawTarget, LineSteps, line_cells};
 
 /// First code point of the 16 square-font dot characters, one per 2 by 2 pattern.
 const SQUARE_DOT_FIRST_CODE_POINT: u32 = 0xF1000;
@@ -568,14 +568,14 @@ impl SubCellCanvas {
 
     /// Writes one character per cell that has at least one dot onto `target`, with the canvas's
     /// top-left cell at the cell `origin`. Cells without dots are left as they are, and cells that
-    /// land outside `target` are skipped.
+    /// land outside `target` are skipped. `paint` colors each stamped cell; a color it does not
+    /// set stays as it was in that cell.
     pub fn stamp_onto(
         &self,
         target: &mut impl DrawTarget,
         origin: IVec2,
         mode: SubCellMode,
-        foreground: Color,
-        background: Color,
+        paint: CellPaint,
     ) {
         let columns = self.size_in_cells.x as usize;
         for (index, bits) in self.cell_bits.iter().enumerate() {
@@ -588,7 +588,10 @@ impl SubCellCanvas {
                 continue;
             };
             let glyph = pattern_character(self.grid, mode, *bits);
-            target.set(IVec2::new(x, y), Cell::new(glyph, foreground, background));
+            let position = IVec2::new(x, y);
+            if let Some(existing) = target.get(position).copied() {
+                target.set(position, paint.apply(existing, Some(glyph)));
+            }
         }
     }
 }
@@ -596,7 +599,9 @@ impl SubCellCanvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::GridCanvas;
+    use crate::terminal::{Cell, GridCanvas};
+
+    const STAMP_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
 
     fn one_cell(grid: SubCellGrid) -> SubCellCanvas {
         SubCellCanvas::new(UVec2::ONE, grid)
@@ -604,7 +609,7 @@ mod tests {
 
     fn stamped_glyph(canvas: &SubCellCanvas, mode: SubCellMode) -> char {
         let mut target = GridCanvas::new(1, 1, Cell::default());
-        canvas.stamp_onto(&mut target, IVec2::ZERO, mode, Color::WHITE, Color::BLACK);
+        canvas.stamp_onto(&mut target, IVec2::ZERO, mode, STAMP_PAINT);
         target
             .get(IVec2::ZERO)
             .map(|cell| cell.glyph)
@@ -840,13 +845,7 @@ mod tests {
         let mut canvas = SubCellCanvas::new(UVec2::new(3, 1), SubCellGrid::TwoByFour);
         canvas.set_dot(IVec2::new(2, 0));
         let mut target = GridCanvas::new(3, 1, Cell::new('x', Color::WHITE, Color::BLACK));
-        canvas.stamp_onto(
-            &mut target,
-            IVec2::ZERO,
-            SubCellMode::Dots,
-            Color::WHITE,
-            Color::BLACK,
-        );
+        canvas.stamp_onto(&mut target, IVec2::ZERO, SubCellMode::Dots, STAMP_PAINT);
         let glyphs: Vec<Option<char>> = (0..3)
             .map(|x| target.get(IVec2::new(x, 0)).map(|cell| cell.glyph))
             .collect();
@@ -862,8 +861,7 @@ mod tests {
             &mut target,
             IVec2::new(-1, 0),
             SubCellMode::Blocks,
-            Color::WHITE,
-            Color::BLACK,
+            STAMP_PAINT,
         );
         let glyphs: Vec<Option<char>> = (0..2)
             .map(|x| target.get(IVec2::new(x, 0)).map(|cell| cell.glyph))
@@ -874,8 +872,7 @@ mod tests {
             &mut shifted,
             IVec2::new(1, 5),
             SubCellMode::Blocks,
-            Color::WHITE,
-            Color::BLACK,
+            STAMP_PAINT,
         );
         assert_eq!(
             shifted.get(IVec2::new(1, 0)).map(|cell| cell.glyph),
