@@ -333,38 +333,11 @@ fn apply_glyph_cycle(
 #[derive(Reflect, Clone, Copy, Debug, PartialEq)]
 pub enum ZoneShape {
     /// Every cell of a rectangle. One row or column makes a line.
-    Rectangle {
-        /// Column of the left edge.
-        x: i32,
-        /// Row of the top edge.
-        y: i32,
-        /// Width in cells.
-        width: u32,
-        /// Height in cells.
-        height: u32,
-    },
+    Rectangle(CellRectangle),
     /// An oval fitted into a rectangle (see [`FittedShape`]).
-    Oval {
-        /// Column of the left edge.
-        x: i32,
-        /// Row of the top edge.
-        y: i32,
-        /// Width in cells.
-        width: u32,
-        /// Height in cells.
-        height: u32,
-    },
+    Oval(CellRectangle),
     /// A diamond fitted into a rectangle (see [`FittedShape`]).
-    Diamond {
-        /// Column of the left edge.
-        x: i32,
-        /// Row of the top edge.
-        y: i32,
-        /// Width in cells.
-        width: u32,
-        /// Height in cells.
-        height: u32,
-    },
+    Diamond(CellRectangle),
     /// A circle around a center cell (see [`CenteredShape`]).
     Circle {
         /// The middle cell.
@@ -384,30 +357,13 @@ enum ResolvedShape {
 impl ZoneShape {
     fn resolve(self) -> ResolvedShape {
         match self {
-            Self::Rectangle {
-                x,
-                y,
-                width,
-                height,
-            } => ResolvedShape::Fitted(FittedShape::new(
-                CellRectangle::new(x, y, width, height),
-                DistanceMeasure::Chebyshev,
-            )),
-            Self::Oval {
-                x,
-                y,
-                width,
-                height,
-            } => ResolvedShape::Fitted(FittedShape::oval(CellRectangle::new(x, y, width, height))),
-            Self::Diamond {
-                x,
-                y,
-                width,
-                height,
-            } => ResolvedShape::Fitted(FittedShape::new(
-                CellRectangle::new(x, y, width, height),
-                DistanceMeasure::Manhattan,
-            )),
+            Self::Rectangle(rectangle) => {
+                ResolvedShape::Fitted(FittedShape::new(rectangle, DistanceMeasure::Chebyshev))
+            }
+            Self::Oval(rectangle) => ResolvedShape::Fitted(FittedShape::oval(rectangle)),
+            Self::Diamond(rectangle) => {
+                ResolvedShape::Fitted(FittedShape::new(rectangle, DistanceMeasure::Manhattan))
+            }
             Self::Circle {
                 center,
                 radius,
@@ -421,49 +377,14 @@ impl ZoneShape {
     #[must_use]
     pub fn shifted_by(self, offset: IVec2) -> Self {
         let moved = |x: i32, y: i32| (x.saturating_add(offset.x), y.saturating_add(offset.y));
+        let moved_rectangle = |rectangle: CellRectangle| {
+            let (x, y) = moved(rectangle.x, rectangle.y);
+            CellRectangle::new(x, y, rectangle.width, rectangle.height)
+        };
         match self {
-            Self::Rectangle {
-                x,
-                y,
-                width,
-                height,
-            } => {
-                let (x, y) = moved(x, y);
-                Self::Rectangle {
-                    x,
-                    y,
-                    width,
-                    height,
-                }
-            }
-            Self::Oval {
-                x,
-                y,
-                width,
-                height,
-            } => {
-                let (x, y) = moved(x, y);
-                Self::Oval {
-                    x,
-                    y,
-                    width,
-                    height,
-                }
-            }
-            Self::Diamond {
-                x,
-                y,
-                width,
-                height,
-            } => {
-                let (x, y) = moved(x, y);
-                Self::Diamond {
-                    x,
-                    y,
-                    width,
-                    height,
-                }
-            }
+            Self::Rectangle(rectangle) => Self::Rectangle(moved_rectangle(rectangle)),
+            Self::Oval(rectangle) => Self::Oval(moved_rectangle(rectangle)),
+            Self::Diamond(rectangle) => Self::Diamond(moved_rectangle(rectangle)),
             Self::Circle {
                 center,
                 radius,
@@ -1861,12 +1782,7 @@ mod tests {
     fn a_zone_with_two_effects_runs_both_on_each_cell() {
         let grid = TerminalGrid::new(3, 1, plain_cell());
         let zone = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: 0,
-                y: 0,
-                width: 3,
-                height: 1,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(0, 0, 3, 1)),
             vec![
                 pulse(RED),
                 CellEffect::GlyphCycle {
@@ -1924,12 +1840,7 @@ mod tests {
 
     #[test]
     fn shapes_cover_their_cells_and_shift() {
-        let rectangle = ZoneShape::Rectangle {
-            x: 2,
-            y: 1,
-            width: 2,
-            height: 2,
-        };
+        let rectangle = ZoneShape::Rectangle(CellRectangle::new(2, 1, 2, 2));
         assert!(rectangle.contains(IVec2::new(3, 2)));
         assert!(!rectangle.contains(IVec2::new(4, 2)));
         let moved = rectangle.shifted_by(IVec2::new(-2, 5));
@@ -1942,19 +1853,9 @@ mod tests {
         assert!(circle.contains(IVec2::new(4, 4)));
         assert!(!circle.contains(IVec2::new(5, 4)));
         assert_eq!(
-            ZoneShape::Rectangle {
-                x: i32::MAX,
-                y: 0,
-                width: 1,
-                height: 1,
-            }
-            .shifted_by(IVec2::new(5, 0)),
-            ZoneShape::Rectangle {
-                x: i32::MAX,
-                y: 0,
-                width: 1,
-                height: 1,
-            }
+            ZoneShape::Rectangle(CellRectangle::new(i32::MAX, 0, 1, 1))
+                .shifted_by(IVec2::new(5, 0)),
+            ZoneShape::Rectangle(CellRectangle::new(i32::MAX, 0, 1, 1))
         );
     }
 
@@ -1962,12 +1863,7 @@ mod tests {
     fn a_map_anchored_zone_converts_map_cells_to_grid_cells() {
         let grid = TerminalGrid::new(10, 10, plain_cell());
         let zone = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: 102,
-                y: 51,
-                width: 2,
-                height: 2,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(102, 51, 2, 2)),
             vec![pulse(RED)],
         )
         .with_map_anchored(true);
@@ -1998,12 +1894,7 @@ mod tests {
     fn effects_see_map_positions_in_anchored_zones() {
         let grid = TerminalGrid::new(4, 1, plain_cell());
         let zone = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: 1000,
-                y: 0,
-                width: 4,
-                height: 1,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(1000, 0, 4, 1)),
             vec![CellEffect::GlyphCycle {
                 glyphs: vec!['0', '1', '2', '3'],
                 steps_per_second: 0.0,
@@ -2029,12 +1920,7 @@ mod tests {
     fn zones_start_in_the_zone_shape_only_inside_the_grid() {
         let grid = TerminalGrid::new(2, 2, plain_cell());
         let zone = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: -5,
-                y: -5,
-                width: 100,
-                height: 100,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(-5, -5, 100, 100)),
             vec![pulse(RED)],
         );
         let effected = effected_cells(
@@ -2055,12 +1941,7 @@ mod tests {
         let mut data = pack_cells(grid.cells(), &font, &mut atlas);
         let plain_data = data.clone();
         let zone = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: 1,
-                y: 0,
-                width: 2,
-                height: 1,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(1, 0, 2, 1)),
             vec![pulse(RED)],
         );
         let effected = effected_cells(
@@ -2091,12 +1972,7 @@ mod tests {
         let mut data = pack_cells(grid.cells(), &font, &mut atlas);
         let plain_data = data.clone();
         let zone = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: 1,
-                y: 0,
-                width: 2,
-                height: 1,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(1, 0, 2, 1)),
             vec![pulse(RED)],
         );
         let effected = effected_cells(
@@ -2124,12 +2000,7 @@ mod tests {
     fn cells_that_left_the_shape_are_restored_and_resized_grids_are_safe() {
         let grid = TerminalGrid::new(2, 1, plain_cell());
         let zone = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: 1,
-                y: 0,
-                width: 1,
-                height: 1,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(1, 0, 1, 1)),
             vec![pulse(RED)],
         );
         let effected = effected_cells(
@@ -2162,12 +2033,7 @@ mod tests {
         let big = TerminalGrid::new(4, 4, plain_cell());
         let small = TerminalGrid::new(2, 1, plain_cell());
         let everything = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: 0,
-                y: 0,
-                width: 9,
-                height: 9,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(0, 0, 9, 9)),
             vec![pulse(RED)],
         );
         let active = [ActiveZone {
@@ -2215,12 +2081,7 @@ mod tests {
         let grid_cells = TerminalGrid::new(1, 1, plain_cell());
         let paint = |color, order| {
             CellEffectZone::new(
-                ZoneShape::Rectangle {
-                    x: 0,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                },
+                ZoneShape::Rectangle(CellRectangle::new(0, 0, 1, 1)),
                 vec![pulse(color)],
             )
             .with_order(order)
@@ -2245,12 +2106,7 @@ mod tests {
         let mut clock = TweenClock::default();
         clock.seek(clock_seconds).unwrap();
         let zone = CellEffectZone::new(
-            ZoneShape::Rectangle {
-                x: 0,
-                y: 0,
-                width: 1,
-                height: 1,
-            },
+            ZoneShape::Rectangle(CellRectangle::new(0, 0, 1, 1)),
             vec![pulse(RED)],
         )
         .with_start_seconds(start_seconds);
@@ -2438,12 +2294,7 @@ mod tests {
 
     #[test]
     fn a_zone_reads_back_what_it_was_built_with() {
-        let shape = ZoneShape::Oval {
-            x: 0,
-            y: 0,
-            width: 4,
-            height: 3,
-        };
+        let shape = ZoneShape::Oval(CellRectangle::new(0, 0, 4, 3));
         let mut zone = CellEffectZone::new(shape, vec![pulse(RED)])
             .with_start_seconds(1.5)
             .with_map_anchored(true)

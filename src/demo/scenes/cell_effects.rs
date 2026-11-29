@@ -64,60 +64,35 @@ struct BlockDefinition {
 static BLOCKS: [BlockDefinition; 9] = [
     BlockDefinition {
         name: "Wave zone",
-        shape: ZoneShape::Rectangle {
-            x: 1,
-            y: 3,
-            width: BLOCK_WIDTH,
-            height: BLOCK_HEIGHT,
-        },
+        shape: ZoneShape::Rectangle(CellRectangle::new(1, 3, BLOCK_WIDTH, BLOCK_HEIGHT)),
         effects: &["wave speed=6 length=12 color=#ffcc33"],
         map_anchored: false,
         hash_seed: 0,
     },
     BlockDefinition {
         name: "Pulse zone",
-        shape: ZoneShape::Oval {
-            x: 27,
-            y: 3,
-            width: BLOCK_WIDTH,
-            height: BLOCK_HEIGHT,
-        },
+        shape: ZoneShape::Oval(CellRectangle::new(27, 3, BLOCK_WIDTH, BLOCK_HEIGHT)),
         effects: &["pulse period=2 color=#ff4466 strength=0.9"],
         map_anchored: false,
         hash_seed: 1,
     },
     BlockDefinition {
         name: "Flash zone",
-        shape: ZoneShape::Rectangle {
-            x: 53,
-            y: 3,
-            width: BLOCK_WIDTH,
-            height: BLOCK_HEIGHT,
-        },
+        shape: ZoneShape::Rectangle(CellRectangle::new(53, 3, BLOCK_WIDTH, BLOCK_HEIGHT)),
         effects: &["flash period=1.5 duty=0.25 spread=1 color=#33ddff"],
         map_anchored: false,
         hash_seed: 2,
     },
     BlockDefinition {
         name: "Rainbow line zone",
-        shape: ZoneShape::Rectangle {
-            x: 1,
-            y: 13,
-            width: BLOCK_WIDTH,
-            height: 1,
-        },
+        shape: ZoneShape::Rectangle(CellRectangle::new(1, 13, BLOCK_WIDTH, 1)),
         effects: &["rainbow length=12 speed=4"],
         map_anchored: false,
         hash_seed: 3,
     },
     BlockDefinition {
         name: "Rainbow band zone",
-        shape: ZoneShape::Rectangle {
-            x: 1,
-            y: 15,
-            width: BLOCK_WIDTH,
-            height: 4,
-        },
+        shape: ZoneShape::Rectangle(CellRectangle::new(1, 15, BLOCK_WIDTH, 4)),
         effects: &[
             "rainbow length=8 speed=-3 direction=90 lightness=0.5 chroma=0.12 background=true",
         ],
@@ -126,24 +101,14 @@ static BLOCKS: [BlockDefinition; 9] = [
     },
     BlockDefinition {
         name: "Glyph cycle zone",
-        shape: ZoneShape::Rectangle {
-            x: 27,
-            y: 13,
-            width: BLOCK_WIDTH,
-            height: BLOCK_HEIGHT,
-        },
+        shape: ZoneShape::Rectangle(CellRectangle::new(27, 13, BLOCK_WIDTH, BLOCK_HEIGHT)),
         effects: &["glyph_cycle glyphs=.:-=+*#% rate=6 spread=1"],
         map_anchored: false,
         hash_seed: 5,
     },
     BlockDefinition {
         name: "Ripple zone",
-        shape: ZoneShape::Diamond {
-            x: 53,
-            y: 13,
-            width: BLOCK_WIDTH,
-            height: BLOCK_HEIGHT,
-        },
+        shape: ZoneShape::Diamond(CellRectangle::new(53, 13, BLOCK_WIDTH, BLOCK_HEIGHT)),
         effects: &["ripple center_x=65 center_y=16 speed=5 spacing=8 width=2 color=#ffffff"],
         map_anchored: false,
         hash_seed: 6,
@@ -164,12 +129,12 @@ static BLOCKS: [BlockDefinition; 9] = [
     },
     BlockDefinition {
         name: "Map-anchored zone",
-        shape: ZoneShape::Rectangle {
-            x: MAP_START.x + 31,
-            y: MAP_START.y + 23,
-            width: 16,
-            height: BLOCK_HEIGHT,
-        },
+        shape: ZoneShape::Rectangle(CellRectangle::new(
+            MAP_START.x + 31,
+            MAP_START.y + 23,
+            16,
+            BLOCK_HEIGHT,
+        )),
         effects: &["wave speed=-5 length=8 color=#66ff99"],
         map_anchored: true,
         hash_seed: 8,

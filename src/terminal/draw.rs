@@ -35,7 +35,7 @@ use super::{
 /// The corner may lie left of or above a grid (negative values). Parts outside a grid are clipped
 /// when drawing, so any position and size is allowed, up to the full `i32` range for the corner
 /// and `u32::MAX` for the size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellRectangle {
     /// Column of the left edge.
     pub x: i32,
@@ -80,6 +80,154 @@ impl CellRectangle {
         let (x, width) = span_between(first_column, last_column);
         let (y, height) = span_between(first_row, last_row);
         Self::new(x, y, width, height)
+    }
+
+    /// Creates a rectangle from its top-left corner and its size in cells.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub const fn from_position_and_size(position: IVec2, size: UVec2) -> Self {
+        Self::new(position.x, position.y, size.x, size.y)
+    }
+
+    /// The top-left corner: the column of the left edge and the row of the top edge.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub const fn position(self) -> IVec2 {
+        IVec2::new(self.x, self.y)
+    }
+
+    /// The width and height in cells.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub const fn size(self) -> UVec2 {
+        UVec2::new(self.width, self.height)
+    }
+
+    /// The rectangle shrunk by `cells` on all four sides: the corner moves in by `cells` (it stops
+    /// at `i32::MAX`), and the width and height each lose twice `cells`, down to 0 at the least.
+    /// When the result is empty (a width or height of 0), its corner is not meaningful and it
+    /// contains no cells.
+    #[must_use]
+    pub fn inset(self, cells: u32) -> Self {
+        Self::new(
+            clamp_to_i32(i64::from(self.x) + i64::from(cells)),
+            clamp_to_i32(i64::from(self.y) + i64::from(cells)),
+            self.width.saturating_sub(cells.saturating_mul(2)),
+            self.height.saturating_sub(cells.saturating_mul(2)),
+        )
+    }
+
+    /// Whether the cell at `position` lies inside the rectangle. A rectangle with a width or height
+    /// of 0 contains nothing.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn contains(self, position: IVec2) -> bool {
+        self.width > 0
+            && self.height > 0
+            && (i64::from(self.x)..=self.last_column()).contains(&i64::from(position.x))
+            && (i64::from(self.y)..=self.last_row()).contains(&i64::from(position.y))
+    }
+
+    /// Splits into a left and a right rectangle side by side. The left one gets `left_width`
+    /// columns, or all of them when the width is smaller; the right one gets the rest. Both keep the
+    /// same top row and height.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn split_columns(self, left_width: u32) -> (Self, Self) {
+        let left = left_width.min(self.width);
+        (
+            Self::new(self.x, self.y, left, self.height),
+            Self::new(
+                clamp_to_i32(i64::from(self.x) + i64::from(left)),
+                self.y,
+                self.width - left,
+                self.height,
+            ),
+        )
+    }
+
+    /// Splits into a top and a bottom rectangle. The top one gets `top_height` rows, or all of them
+    /// when the height is smaller; the bottom one gets the rest. Both keep the same left column and
+    /// width.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn split_rows(self, top_height: u32) -> (Self, Self) {
+        let top = top_height.min(self.height);
+        (
+            Self::new(self.x, self.y, self.width, top),
+            Self::new(
+                self.x,
+                clamp_to_i32(i64::from(self.y) + i64::from(top)),
+                self.width,
+                self.height - top,
+            ),
+        )
+    }
+
+    /// The smallest rectangle that has both `first` and `second` as cells, given in any order.
+    /// The size stops at `u32::MAX`.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn from_corners(first: IVec2, second: IVec2) -> Self {
+        let low = first.min(second);
+        let high = first.max(second);
+        Self::from_inclusive_edges(
+            i64::from(low.x),
+            i64::from(low.y),
+            i64::from(high.x),
+            i64::from(high.y),
+        )
+    }
+
+    /// The row `index` of the rectangle, counting from 0 at the top, as a rectangle one row tall
+    /// with the same left column and width. An `index` at or past the height gives a rectangle of
+    /// height 0 at that row, so it contains no cell.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn row(self, index: usize) -> Self {
+        // An index beyond i64 only matters as "far away", and the sum is clamped anyway.
+        let offset = i64::try_from(index).unwrap_or(i64::MAX);
+        let row_y = i64::from(self.y).saturating_add(offset);
+        let height = u32::from(offset < i64::from(self.height) && row_y <= i64::from(i32::MAX));
+        Self::new(self.x, clamp_to_i32(row_y), self.width, height)
+    }
+
+    /// The index of the row that `position` is in, counting from 0 at the top, or `None` when the
+    /// cell is outside the rectangle.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn row_of(self, position: IVec2) -> Option<usize> {
+        if !self.contains(position) {
+            return None;
+        }
+        usize::try_from(i64::from(position.y) - i64::from(self.y)).ok()
     }
 }
 
@@ -1514,6 +1662,189 @@ mod tests {
     use crate::terminal::grid::{DirtyCells, GlyphTint, GridWriter, PendingCells, TerminalGrid};
 
     const STYLES: [LineStyle; 3] = [LineStyle::Single, LineStyle::Double, LineStyle::Heavy];
+
+    #[test]
+    fn a_rectangle_converts_to_and_from_a_position_and_a_size() {
+        let rectangle = CellRectangle::from_position_and_size(IVec2::new(-3, 4), UVec2::new(5, 6));
+        assert_eq!(rectangle, CellRectangle::new(-3, 4, 5, 6));
+        assert_eq!(rectangle.position(), IVec2::new(-3, 4));
+        assert_eq!(rectangle.size(), UVec2::new(5, 6));
+    }
+
+    #[test]
+    fn inset_shrinks_every_side_and_never_underflows() {
+        let rectangle = CellRectangle::new(2, 3, 10, 6);
+        assert_eq!(rectangle.inset(0), rectangle);
+        assert_eq!(rectangle.inset(1), CellRectangle::new(3, 4, 8, 4));
+        assert_eq!(rectangle.inset(3), CellRectangle::new(5, 6, 4, 0));
+        assert_eq!(rectangle.inset(100), CellRectangle::new(102, 103, 0, 0));
+        assert_eq!(CellRectangle::new(0, 0, 0, 0).inset(1).size(), UVec2::ZERO);
+        let far = CellRectangle::new(i32::MAX, i32::MIN, u32::MAX, u32::MAX).inset(u32::MAX);
+        assert_eq!(far, CellRectangle::new(i32::MAX, i32::MAX, 0, 0));
+        let huge = CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX).inset(1);
+        assert_eq!(
+            huge,
+            CellRectangle::new(i32::MIN + 1, i32::MIN + 1, u32::MAX - 2, u32::MAX - 2)
+        );
+    }
+
+    #[test]
+    fn contains_includes_every_edge_cell_and_nothing_outside() {
+        let rectangle = CellRectangle::new(2, 3, 4, 2);
+        for (x, y, inside) in [
+            (2, 3, true),
+            (5, 4, true),
+            (1, 3, false),
+            (6, 3, false),
+            (2, 2, false),
+            (2, 5, false),
+        ] {
+            assert_eq!(rectangle.contains(IVec2::new(x, y)), inside, "{x},{y}");
+        }
+        assert!(!CellRectangle::new(2, 3, 0, 5).contains(IVec2::new(2, 3)));
+        assert!(!CellRectangle::new(2, 3, 5, 0).contains(IVec2::new(2, 3)));
+    }
+
+    #[test]
+    fn contains_never_overflows_at_the_far_ends() {
+        let everything = CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX);
+        assert!(everything.contains(IVec2::MIN));
+        assert!(everything.contains(IVec2::splat(i32::MAX - 1)));
+        assert!(!everything.contains(IVec2::MAX));
+        let corner = CellRectangle::new(i32::MAX, i32::MAX, u32::MAX, u32::MAX);
+        assert!(corner.contains(IVec2::MAX));
+        assert!(!corner.contains(IVec2::new(i32::MAX - 1, i32::MAX)));
+    }
+
+    #[test]
+    fn split_columns_gives_the_left_part_first_and_the_rest_to_the_right() {
+        let rectangle = CellRectangle::new(2, 3, 10, 4);
+        assert_eq!(
+            rectangle.split_columns(3),
+            (
+                CellRectangle::new(2, 3, 3, 4),
+                CellRectangle::new(5, 3, 7, 4)
+            )
+        );
+        assert_eq!(
+            rectangle.split_columns(0),
+            (CellRectangle::new(2, 3, 0, 4), rectangle)
+        );
+        assert_eq!(
+            rectangle.split_columns(10),
+            (rectangle, CellRectangle::new(12, 3, 0, 4))
+        );
+        assert_eq!(
+            rectangle.split_columns(99),
+            (rectangle, CellRectangle::new(12, 3, 0, 4))
+        );
+        let far = CellRectangle::new(i32::MAX, 0, u32::MAX, 1).split_columns(u32::MAX);
+        assert_eq!(far.1, CellRectangle::new(i32::MAX, 0, 0, 1));
+    }
+
+    #[test]
+    fn split_rows_gives_the_top_part_first_and_the_rest_to_the_bottom() {
+        let rectangle = CellRectangle::new(2, 3, 4, 10);
+        assert_eq!(
+            rectangle.split_rows(3),
+            (
+                CellRectangle::new(2, 3, 4, 3),
+                CellRectangle::new(2, 6, 4, 7)
+            )
+        );
+        assert_eq!(
+            rectangle.split_rows(0),
+            (CellRectangle::new(2, 3, 4, 0), rectangle)
+        );
+        assert_eq!(
+            rectangle.split_rows(99),
+            (rectangle, CellRectangle::new(2, 13, 4, 0))
+        );
+        let far = CellRectangle::new(0, i32::MAX, 1, u32::MAX).split_rows(u32::MAX);
+        assert_eq!(far.1, CellRectangle::new(0, i32::MAX, 1, 0));
+    }
+
+    #[test]
+    fn from_corners_includes_both_corners_in_any_order() {
+        let expected = CellRectangle::new(-1, 2, 5, 3);
+        assert_eq!(
+            CellRectangle::from_corners(IVec2::new(-1, 2), IVec2::new(3, 4)),
+            expected
+        );
+        assert_eq!(
+            CellRectangle::from_corners(IVec2::new(3, 4), IVec2::new(-1, 2)),
+            expected
+        );
+        assert_eq!(
+            CellRectangle::from_corners(IVec2::new(-1, 4), IVec2::new(3, 2)),
+            expected
+        );
+        assert_eq!(
+            CellRectangle::from_corners(IVec2::new(7, 7), IVec2::new(7, 7)),
+            CellRectangle::new(7, 7, 1, 1)
+        );
+        assert_eq!(
+            CellRectangle::from_corners(IVec2::MIN, IVec2::MAX),
+            CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX)
+        );
+    }
+
+    #[test]
+    fn row_is_one_tall_and_past_the_end_is_empty() {
+        let rectangle = CellRectangle::new(2, 3, 4, 2);
+        assert_eq!(rectangle.row(0), CellRectangle::new(2, 3, 4, 1));
+        assert_eq!(rectangle.row(1), CellRectangle::new(2, 4, 4, 1));
+        assert_eq!(rectangle.row(2), CellRectangle::new(2, 5, 4, 0));
+        assert_eq!(CellRectangle::new(2, 3, 4, 0).row(0).height, 0);
+        assert_eq!(
+            rectangle.row(usize::MAX),
+            CellRectangle::new(2, i32::MAX, 4, 0)
+        );
+        let bottom = CellRectangle::new(0, i32::MAX, 1, u32::MAX);
+        assert_eq!(bottom.row(0), CellRectangle::new(0, i32::MAX, 1, 1));
+        assert_eq!(bottom.row(5), CellRectangle::new(0, i32::MAX, 1, 0));
+    }
+
+    #[test]
+    fn row_of_and_row_contains_agree_on_every_cell() {
+        let rectangles = [
+            CellRectangle::new(2, 3, 4, 2),
+            CellRectangle::new(0, 0, 0, 3),
+            CellRectangle::new(0, i32::MAX - 1, 2, u32::MAX),
+            CellRectangle::new(0, i32::MAX, 1, u32::MAX),
+        ];
+        for rectangle in rectangles {
+            for y in [i32::MIN, 0, 2, 3, 4, 5, 6, i32::MAX - 1, i32::MAX] {
+                for x in [0, 2, 5, 6] {
+                    let position = IVec2::new(x, y);
+                    for index in 0..8 {
+                        assert_eq!(
+                            rectangle.row_of(position) == Some(index),
+                            rectangle.row(index).contains(position),
+                            "{rectangle:?} row {index} at {position}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn row_of_gives_the_row_index_inside_and_none_outside() {
+        let rectangle = CellRectangle::new(2, 3, 4, 2);
+        assert_eq!(rectangle.row_of(IVec2::new(2, 3)), Some(0));
+        assert_eq!(rectangle.row_of(IVec2::new(5, 4)), Some(1));
+        assert_eq!(rectangle.row_of(IVec2::new(6, 4)), None);
+        assert_eq!(rectangle.row_of(IVec2::new(2, 5)), None);
+        assert_eq!(
+            CellRectangle::new(2, 3, 4, 0).row_of(IVec2::new(2, 3)),
+            None
+        );
+        let everything = CellRectangle::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX);
+        let last_row = usize::try_from(u32::MAX - 1).ok();
+        assert_eq!(everything.row_of(IVec2::splat(i32::MAX - 1)), last_row);
+        assert_eq!(everything.row_of(IVec2::MAX), None);
+    }
 
     fn blank_canvas(width: u32, height: u32) -> GridCanvas {
         GridCanvas::new(width, height, Cell::default())

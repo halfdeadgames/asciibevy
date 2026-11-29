@@ -148,16 +148,9 @@ fn build_frame() -> GridCanvas {
         Cell::new(' ', Color::WHITE, PANEL_COLOR),
     );
     let margin = FRAME_MARGIN_CELLS.cast_signed();
-    canvas.fill_rectangle(
-        CellRectangle::new(margin, margin, VIEW_COLUMNS, VIEW_ROWS),
-        Cell::new(' ', Color::WHITE, Color::NONE),
-    );
-    canvas.draw_box(
-        CellRectangle::new(margin - 1, margin - 1, VIEW_COLUMNS + 2, VIEW_ROWS + 2),
-        LineStyle::Heavy,
-        FRAME_COLOR,
-        PANEL_COLOR,
-    );
+    let border = CellRectangle::new(margin - 1, margin - 1, VIEW_COLUMNS + 2, VIEW_ROWS + 2);
+    canvas.fill_rectangle(border.inset(1), Cell::new(' ', Color::WHITE, Color::NONE));
+    canvas.draw_box(border, LineStyle::Heavy, FRAME_COLOR, PANEL_COLOR);
     canvas
 }
 
