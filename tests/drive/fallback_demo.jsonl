@@ -5,7 +5,7 @@
 {"command": "key_tap", "key": "Enter"}
 {"command": "wait_frames", "frames": 3}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Scene header", "row": 0, "column": 1, "length": 42}, "equals": "Demos > Fonts > Custom sheet with fallback"}
-{"command": "expect", "check": "loaded_fonts", "arguments": {"font": "test-12x12"}, "equals": 704}
+{"command": "expect", "check": "loaded_fonts", "arguments": {"font": "test-12x12"}, "equals": 1222}
 {"command": "screenshot", "path": "screenshots/terminal/fallback-demo.png"}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Fallback demo", "row": 3, "length": 46}, "equals": "Single and double Heavy, borrowed Custom joins"}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Fallback demo", "row": 13, "length": 27}, "equals": "╭────────────╮  ███████████"}

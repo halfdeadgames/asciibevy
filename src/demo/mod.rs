@@ -145,7 +145,9 @@ impl OverlayFont {
 const HALF_WIDTH_COLUMN_SCALE: u32 = 2;
 
 /// The font among `candidates` with the drawing font's cell height and exactly half its width.
-/// Several matches resolve to the lowest name, so the choice does not depend on map order.
+/// A Saiksistt font wins over other matches, so fonts a scene registers (such as TrueType ones)
+/// never take over the text overlay of other scenes. Other ties resolve to the lowest name, so
+/// the choice does not depend on map order.
 fn pick_half_width_font<'a>(
     drawing_size: UVec2,
     candidates: impl IntoIterator<Item = (&'a GridFont, UVec2)>,
@@ -156,7 +158,7 @@ fn pick_half_width_font<'a>(
             size.y == drawing_size.y && size.x * HALF_WIDTH_COLUMN_SCALE == drawing_size.x
         })
         .map(|(font, _)| font)
-        .min_by(|first, second| first.name().cmp(second.name()))
+        .min_by_key(|font| (!GridFont::SAIKSISTT_ALL.contains(font), font.name()))
 }
 
 /// The see-through text canvas laid over a scene's drawing grid.
@@ -317,10 +319,22 @@ mod tests {
     }
 
     #[test]
-    fn several_matches_resolve_to_the_lowest_name() {
+    fn saiksistt_wins_over_other_matches_with_a_lower_name() {
         let mut candidates = sizes();
-        candidates.push((GridFont::named("aaa"), UVec2::new(8, 16)));
+        candidates.push((GridFont::named("Fira Mono hard"), UVec2::new(8, 16)));
         candidates.reverse();
+        assert_eq!(
+            pick(UVec2::new(16, 16), &candidates),
+            Some(&GridFont::SAIKSISTT_8X16)
+        );
+    }
+
+    #[test]
+    fn several_other_matches_resolve_to_the_lowest_name() {
+        let candidates = vec![
+            (GridFont::named("bbb"), UVec2::new(8, 16)),
+            (GridFont::named("aaa"), UVec2::new(8, 16)),
+        ];
         assert_eq!(
             pick(UVec2::new(16, 16), &candidates).map(GridFont::name),
             Some("aaa")
