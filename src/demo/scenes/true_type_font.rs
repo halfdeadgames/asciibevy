@@ -64,7 +64,7 @@ fn spawn_true_type_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
             .ok_or_else(|| DemoError::FontNotLoaded(font.clone()))?
             .cell_size();
         let mut caption_canvas = GridCanvas::new(CAPTION_COLUMNS, 1, Cell::default());
-        label(&mut caption_canvas, 0, 0, caption);
+        label(&mut caption_canvas, IVec2::ZERO, caption);
         spawn_grid(
             &mut commands,
             format!("{name} caption"),
@@ -87,8 +87,8 @@ fn spawn_true_type_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
 
 fn sample_canvas() -> GridCanvas {
     let mut canvas = GridCanvas::new(SAMPLE_COLUMNS, SAMPLE_ROWS, Cell::default());
-    for (row, line) in (0..SAMPLE_ROWS).zip(SAMPLE_LINES) {
-        label(&mut canvas, 0, row, line);
+    for (row, line) in (0..SAMPLE_ROWS.cast_signed()).zip(SAMPLE_LINES) {
+        label(&mut canvas, IVec2::new(0, row), line);
     }
     canvas
 }

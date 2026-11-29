@@ -111,7 +111,7 @@ pub fn cell_at_layer_point(
     cell_size: UVec2,
     width: u32,
     height: u32,
-) -> Option<UVec2> {
+) -> Option<IVec2> {
     if point_on_layer.is_nan() || cell_size.x == 0 || cell_size.y == 0 {
         return None;
     }
@@ -119,8 +119,11 @@ pub fn cell_at_layer_point(
     if cells.x < 0.0 || cells.y < 0.0 {
         return None;
     }
-    let cell = cells.floor().as_uvec2();
-    (cell.x < width && cell.y < height).then_some(cell)
+    // Float casts saturate, so a huge point gives a huge cell that the size check rejects.
+    let cell = cells.floor().as_ivec2();
+    let is_inside = u32::try_from(cell.x).is_ok_and(|column| column < width)
+        && u32::try_from(cell.y).is_ok_and(|row| row < height);
+    is_inside.then_some(cell)
 }
 
 /// Whether `cell` draws anything: a glyph other than a space, or a background that is not fully
@@ -136,14 +139,14 @@ fn drawn_cell_at(
     offset: Vec2,
     cell_size: UVec2,
     layer_point: Vec2,
-) -> Option<UVec2> {
+) -> Option<IVec2> {
     let cell = cell_at_layer_point(
         point_on_drawing(layer_point, offset),
         cell_size,
         grid.width(),
         grid.height(),
     )?;
-    grid.get(cell.x, cell.y)
+    grid.get(cell)
         .is_some_and(cell_draws_something)
         .then_some(cell)
 }
@@ -151,7 +154,7 @@ fn drawn_cell_at(
 /// What a layer does at a point where it draws something and is not ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LayerContact {
-    cell: UVec2,
+    cell: IVec2,
     /// Whether the layer is hit. A layer that only blocks is not.
     is_hoverable: bool,
     blocks_lower: bool,
@@ -281,7 +284,7 @@ pub struct LayerHit {
     /// The layer's position among the stack's grid layers, 0 for the bottom.
     pub layer_index: usize,
     /// The cell under the point, in the layer's own cells.
-    pub cell: UVec2,
+    pub cell: IVec2,
 }
 
 /// Turns viewport points into points and cells on grid layers. A viewport point is in logical
@@ -393,7 +396,7 @@ impl GridPointer<'_, '_> {
     /// the cell where the camera's ray crosses the layer, so a tilted layer gives the cell the
     /// ray hits, and `None` when the layer is outside the camera's near to far range or seen
     /// edge-on.
-    pub fn cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<UVec2> {
+    pub fn cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<IVec2> {
         self.cell_on_ray(grid, &self.camera_ray(viewport_point)?)
     }
 
@@ -422,14 +425,14 @@ impl GridPointer<'_, '_> {
     /// it in an observer of `PointerClick`, `PointerMove`, or any other pointer event on a layer,
     /// with `event.entity` and `event.hit`. The position is projected along the layer's own z axis,
     /// so a tilted layer gives the cell the ray hit.
-    pub fn cell_at_hit(&self, grid: Entity, hit: &HitData) -> Option<UVec2> {
+    pub fn cell_at_hit(&self, grid: Entity, hit: &HitData) -> Option<IVec2> {
         let position = hit.position?;
         self.cell_with(grid, |transform| {
             Some(layer_point_at_position(transform, position))
         })
     }
 
-    fn cell_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<UVec2> {
+    fn cell_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<IVec2> {
         self.cell_with(grid, |transform| {
             layer_plane_hit(ray.ray, ray.length, transform).map(|plane_hit| plane_hit.layer_point)
         })
@@ -440,7 +443,7 @@ impl GridPointer<'_, '_> {
         &self,
         grid: Entity,
         layer_point: impl FnOnce(&GlobalTransform) -> Option<Vec2>,
-    ) -> Option<UVec2> {
+    ) -> Option<IVec2> {
         let (transform, terminal_grid, font, offset) = self.geometry.get(grid).ok()?;
         let cell_size = self.fonts.get(font)?.cell_size();
         let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
@@ -463,7 +466,7 @@ impl GridPointer<'_, '_> {
         )
     }
 
-    fn pickable_cell_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<UVec2> {
+    fn pickable_cell_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<IVec2> {
         self.contact_on_ray(grid, ray)
             .filter(|contact| contact.is_hoverable)
             .map(|contact| contact.cell)
@@ -920,7 +923,7 @@ mod tests {
                 10,
             )
         };
-        assert_eq!(cell_at(Vec2::new(-255.0, 323.0)), Some(UVec2::new(1, 1)));
+        assert_eq!(cell_at(Vec2::new(-255.0, 323.0)), Some(IVec2::new(1, 1)));
         assert_eq!(cell_at(Vec2::new(-265.0, 330.0)), None);
         assert_eq!(cell_at(Vec2::new(-250.0, 341.0)), None);
         assert_eq!(cell_at(Vec2::new(-250.0, 100.0)), None);
@@ -935,7 +938,7 @@ mod tests {
         assert_close(point, Vec2::new(10.0, 18.0));
         assert_eq!(
             cell_at_layer_point(point, CELL_SIZE, 4, 3),
-            Some(UVec2::new(1, 1))
+            Some(IVec2::new(1, 1))
         );
     }
 
@@ -949,7 +952,7 @@ mod tests {
         assert_close(point, Vec2::new(28.0, 8.0));
         assert_eq!(
             cell_at_layer_point(point, CELL_SIZE, 10, 5),
-            Some(UVec2::new(3, 0))
+            Some(IVec2::new(3, 0))
         );
         let above_the_layer = layer_point_from_world(&transform, Vec2::new(2.0, 38.0));
         assert_eq!(cell_at_layer_point(above_the_layer, CELL_SIZE, 10, 5), None);
@@ -958,8 +961,8 @@ mod tests {
     #[test]
     fn cells_stop_exactly_at_the_layer_edges() {
         let cell_at = |point_on_layer| cell_at_layer_point(point_on_layer, CELL_SIZE, 10, 5);
-        assert_eq!(cell_at(Vec2::ZERO), Some(UVec2::ZERO));
-        assert_eq!(cell_at(Vec2::new(79.9, 79.9)), Some(UVec2::new(9, 4)));
+        assert_eq!(cell_at(Vec2::ZERO), Some(IVec2::ZERO));
+        assert_eq!(cell_at(Vec2::new(79.9, 79.9)), Some(IVec2::new(9, 4)));
         assert_eq!(cell_at(Vec2::new(80.0, 0.0)), None);
         assert_eq!(cell_at(Vec2::new(0.0, 80.0)), None);
         assert_eq!(cell_at(Vec2::new(-0.001, 0.0)), None);
@@ -996,12 +999,12 @@ mod tests {
     #[test]
     fn a_drawn_cell_needs_a_cell_that_draws() {
         let mut canvas = empty_canvas();
-        canvas.set(1, 1, plain_cell('x', Color::NONE));
-        canvas.set(2, 1, plain_cell(' ', Color::BLACK));
+        canvas.set(IVec2::new(1, 1), plain_cell('x', Color::NONE));
+        canvas.set(IVec2::new(2, 1), plain_cell(' ', Color::BLACK));
         let grid = TerminalGrid::from(canvas);
         let drawn_at = |x, y| drawn_cell_at(&grid, Vec2::ZERO, CELL_SIZE, cell_corner_point(x, y));
-        assert_eq!(drawn_at(1, 1), Some(UVec2::new(1, 1)));
-        assert_eq!(drawn_at(2, 1), Some(UVec2::new(2, 1)));
+        assert_eq!(drawn_at(1, 1), Some(IVec2::new(1, 1)));
+        assert_eq!(drawn_at(2, 1), Some(IVec2::new(2, 1)));
         assert_eq!(drawn_at(0, 0), None);
         assert_eq!(drawn_at(1, 2), None);
         assert_eq!(drawn_at(4, 1), None);
@@ -1014,7 +1017,7 @@ mod tests {
         // drawing cell 0,0, and one pixel left of the drawing is outside.
         let offset = Vec2::new(8.0, 16.0);
         let found = drawn_cell_at(&grid, offset, CELL_SIZE, cell_corner_point(1, 1));
-        assert_eq!(found, Some(UVec2::ZERO));
+        assert_eq!(found, Some(IVec2::ZERO));
         let left_of_drawing = drawn_cell_at(&grid, offset, CELL_SIZE, cell_corner_point(0, 1));
         assert_eq!(left_of_drawing, None);
         let shifted_left = Vec2::new(-4.0, 0.0);
@@ -1038,7 +1041,7 @@ mod tests {
             None,
         );
         let mut top_canvas = empty_canvas();
-        top_canvas.set(1, 1, plain_cell('x', Color::NONE));
+        top_canvas.set(IVec2::new(1, 1), plain_cell('x', Color::NONE));
         let top = spawn_layer(
             &mut world,
             stack,
@@ -1060,7 +1063,7 @@ mod tests {
             Some(LayerHit {
                 layer: top,
                 layer_index: 1,
-                cell: UVec2::new(1, 1)
+                cell: IVec2::new(1, 1)
             })
         );
         assert_eq!(
@@ -1068,7 +1071,7 @@ mod tests {
             Some(LayerHit {
                 layer: bottom,
                 layer_index: 0,
-                cell: UVec2::new(2, 2)
+                cell: IVec2::new(2, 2)
             })
         );
         assert_eq!(outside, None);
@@ -1113,7 +1116,7 @@ mod tests {
         assert_eq!(topmost.map(|hit| hit.layer), Some(bottom));
         assert_eq!(hidden_cell, None);
         assert_eq!(ignored_cell, None);
-        assert_eq!(bottom_cell, Some(UVec2::new(1, 1)));
+        assert_eq!(bottom_cell, Some(IVec2::new(1, 1)));
         assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [bottom]);
     }
 
@@ -1175,7 +1178,7 @@ mod tests {
             None,
         );
         let mut blocker_canvas = empty_canvas();
-        blocker_canvas.set(1, 1, plain_cell('x', Color::NONE));
+        blocker_canvas.set(IVec2::new(1, 1), plain_cell('x', Color::NONE));
         let blocker = spawn_layer(
             &mut world,
             stack,
@@ -1197,7 +1200,7 @@ mod tests {
         assert_eq!(under_blocker, None);
         assert_eq!(beside_blocker.map(|hit| hit.layer), Some(bottom));
         assert_eq!(blocker_cell, None);
-        assert_eq!(bottom_cell, Some(UVec2::new(1, 1)));
+        assert_eq!(bottom_cell, Some(IVec2::new(1, 1)));
         assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [blocker]);
         assert_eq!(picked_layers(&mut world, cell_center(2, 1)), [bottom]);
     }
@@ -1329,7 +1332,7 @@ mod tests {
             Some(LayerHit {
                 layer: second,
                 layer_index: 1,
-                cell: UVec2::ZERO
+                cell: IVec2::ZERO
             })
         );
         assert_ne!(first, second);
@@ -1357,7 +1360,7 @@ mod tests {
         world
             .entity_mut(layer)
             .insert(TerminalGrid::from(GridCanvas::new(8, 3, Cell::default())));
-        assert_eq!(cell_at(&mut world), Some(UVec2::new(5, 0)));
+        assert_eq!(cell_at(&mut world), Some(IVec2::new(5, 0)));
     }
 
     #[test]
@@ -1440,7 +1443,7 @@ mod tests {
             .unwrap();
         assert_close(world_point.unwrap(), Vec2::new(12.0, -24.0));
         assert_close(layer_point.unwrap(), Vec2::new(12.0, 24.0));
-        assert_eq!(cell, Some(UVec2::new(1, 1)));
+        assert_eq!(cell, Some(IVec2::new(1, 1)));
         assert!(pickable);
         assert_eq!(topmost.map(|hit| hit.layer), Some(layer));
         assert_close(corner.unwrap(), Vec2::new(-640.0, 360.0));
@@ -1467,7 +1470,7 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(inside, Some(UVec2::new(1, 1)));
+        assert_eq!(inside, Some(IVec2::new(1, 1)));
         assert_eq!(outside, None);
         assert_eq!(unknown, None);
     }
@@ -1503,7 +1506,7 @@ mod tests {
 
     fn only_cell_two_in_row_two() -> GridCanvas {
         let mut canvas = empty_canvas();
-        canvas.set(1, 2, plain_cell('x', Color::NONE));
+        canvas.set(IVec2::new(1, 2), plain_cell('x', Color::NONE));
         canvas
     }
 
@@ -1574,7 +1577,7 @@ mod tests {
         let cell = world
             .run_system_once(move |pointer: GridPointer| pointer.cell_at_hit(layer, &hit))
             .unwrap();
-        assert_eq!(cell, Some(UVec2::new(1, 2)));
+        assert_eq!(cell, Some(IVec2::new(1, 2)));
     }
 
     #[test]
@@ -1680,7 +1683,7 @@ mod tests {
             })
             .unwrap();
         assert_close(point.unwrap(), Vec2::new(12.0, 40.0));
-        assert_eq!(cell, Some(UVec2::new(1, 2)));
+        assert_eq!(cell, Some(IVec2::new(1, 2)));
         assert_eq!(map_cell, Some(IVec2::new(11, 22)));
         assert!(pickable);
         assert_eq!(
@@ -1688,7 +1691,7 @@ mod tests {
             Some(LayerHit {
                 layer,
                 layer_index: 0,
-                cell: UVec2::new(1, 2)
+                cell: IVec2::new(1, 2)
             })
         );
         // The flat point is row 1 of the layer's local plane, which draws nothing.
@@ -1736,7 +1739,7 @@ mod tests {
         let cell = world
             .run_system_once(move |pointer: GridPointer| pointer.cell_at(layer, point))
             .unwrap();
-        assert_eq!(cell, Some(UVec2::new(1, 1)));
+        assert_eq!(cell, Some(IVec2::new(1, 1)));
     }
 
     #[test]

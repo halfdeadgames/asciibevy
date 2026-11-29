@@ -32,7 +32,7 @@ const PAIR_ROWS: u32 = 11;
 const SQUARE_CANVAS_CELLS: UVec2 = UVec2::new(12, 8);
 const SQUARE_CANVAS_DOTS: UVec2 = UVec2::new(24, 16);
 /// Row of the pair where its canvases start, under the labels.
-const SQUARE_CANVAS_FIRST_ROW: u32 = 2;
+const SQUARE_CANVAS_FIRST_ROW: i32 = 2;
 /// Column where the round-dot canvas starts, one column right of the quadrant canvas.
 const ROUND_CANVAS_FIRST_COLUMN: i32 = 13;
 /// Pixels from the scene's left edge to the square-dot grids, one 16 pixel column past the pair.
@@ -100,7 +100,7 @@ fn below(pixels: f32) -> Vec3 {
 
 fn label_canvas(text: &str) -> GridCanvas {
     let mut canvas = GridCanvas::new(LABEL_COLUMNS, 1, Cell::default());
-    label(&mut canvas, 0, 0, text);
+    label(&mut canvas, IVec2::ZERO, text);
     canvas
 }
 
@@ -108,8 +108,8 @@ fn spawn_subcell_drawing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let square_grid = sub_cell_grid(&fonts, &DRAWING_FONT)?;
     let mut text = TextLayer::new(&overlay_font, PAIR_COLUMNS, PAIR_ROWS);
-    text.label(0, 0, "Quadrant blocks");
-    text.label(ROUND_CANVAS_FIRST_COLUMN.cast_unsigned(), 0, "Round dots");
+    text.label(IVec2::ZERO, "Quadrant blocks");
+    text.label(IVec2::new(ROUND_CANVAS_FIRST_COLUMN, 0), "Round dots");
     let drawing = build_pair_drawing(square_grid);
     spawn_grid_pair(
         commands.reborrow(),
@@ -144,7 +144,7 @@ fn square_cell_canvas(grid: SubCellGrid) -> SubCellCanvas {
 fn build_pair_drawing(grid: SubCellGrid) -> GridCanvas {
     let mut drawing = GridCanvas::new(PAIR_COLUMNS, PAIR_ROWS, Cell::default());
     let canvas = square_cell_canvas(grid);
-    let first_row = SQUARE_CANVAS_FIRST_ROW.cast_signed();
+    let first_row = SQUARE_CANVAS_FIRST_ROW;
     canvas.stamp_onto(
         &mut drawing,
         IVec2::new(0, first_row),

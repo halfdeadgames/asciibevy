@@ -28,9 +28,9 @@ const RADIUS_SMALL: f32 = 2.0;
 const RADIUS_LARGE: f32 = 4.0;
 const ROUND_CELL_ASPECT: f32 = 1.0;
 const PAIR_CENTER_ROW: i32 = 4;
-const PAIR_LABEL_ROW: u32 = 1;
+const PAIR_LABEL_ROW: i32 = 1;
 const CENTER_ROW: i32 = 6;
-const LABEL_ROW: u32 = 1;
+const LABEL_ROW: i32 = 1;
 const CIRCLE_COLOR: Color = Color::srgb(0.4, 0.9, 1.0);
 const CORRECTED_COLOR: Color = Color::srgb(0.5, 1.0, 0.5);
 const DIAMOND_COLOR: Color = Color::srgb(1.0, 0.6, 0.2);
@@ -41,8 +41,8 @@ const OUTLINE_COLOR: Color = Color::srgb(1.0, 1.0, 0.4);
 /// `color`.
 struct ShapeExample {
     label: &'static str,
-    label_column: u32,
-    label_row: u32,
+    label_column: i32,
+    label_row: i32,
     shape: CenteredShape,
     fill: ShapeFill,
     color: Color,
@@ -85,9 +85,10 @@ fn spawn_shapes_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
 
 fn build_shapes_demo(text: &mut TextLayer, aspect: f32) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    text.label(0, 0, "Shapes demo");
+    text.label(IVec2::ZERO, "Shapes demo");
     for example in measure_examples(aspect) {
-        text.label(example.label_column, example.label_row, example.label);
+        let label_position = IVec2::new(example.label_column, example.label_row);
+        text.label(label_position, example.label);
         draw_shape_example(&mut grid, &example);
     }
     grid
@@ -98,8 +99,7 @@ fn build_aspect_pair(corrected_aspect: f32) -> GridCanvas {
     for example in aspect_examples(corrected_aspect) {
         label(
             &mut grid,
-            example.label_column,
-            example.label_row,
+            IVec2::new(example.label_column, example.label_row),
             example.label,
         );
         draw_shape_example(&mut grid, &example);

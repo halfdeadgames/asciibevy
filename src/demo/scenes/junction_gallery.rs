@@ -78,31 +78,30 @@ impl Sample {
         .collect()
     }
 
-    /// Draws the sample into the 3 by 3 cells at `left`, `top`.
+    /// Draws the sample into the 3 by 3 cells whose top-left cell is `corner`.
     ///
     /// A line that ends on a blank cell draws a full line there, so the center first gets a light
     /// half-line of one arm. The other arms join it, and that arm is drawn last, so no step holds
     /// a lone double arm, which has no glyph.
-    fn draw(self, grid: &mut GridCanvas, left: u32, top: u32, foreground: Color) {
+    fn draw(self, grid: &mut GridCanvas, corner: IVec2, foreground: Color) {
         let mut arms = self.present_arms();
         let Some(&(seed_direction, _)) = arms.first() else {
             return;
         };
         arms.rotate_left(1);
         grid.set(
-            left + 1,
-            top + 1,
+            corner + IVec2::ONE,
             Cell::new(seed_direction.light_half_line(), foreground, Color::BLACK),
         );
         for (direction, style) in arms {
-            draw_arm(grid, left, top, direction, style, foreground);
+            draw_arm(grid, corner, direction, style, foreground);
         }
     }
 
     fn center_glyph(self) -> Option<char> {
         let mut scratch = GridCanvas::new(SAMPLE_SIZE, SAMPLE_SIZE, Cell::default());
-        self.draw(&mut scratch, 0, 0, BOX_FOREGROUND);
-        scratch.get(1, 1).map(|cell| cell.glyph)
+        self.draw(&mut scratch, IVec2::ZERO, BOX_FOREGROUND);
+        scratch.get(IVec2::new(1, 1)).map(|cell| cell.glyph)
     }
 
     fn is_custom(&self) -> bool {
@@ -123,26 +122,25 @@ fn style_of_digit(digit: u32) -> Option<LineStyle> {
 
 fn draw_arm(
     grid: &mut GridCanvas,
-    left: u32,
-    top: u32,
+    corner: IVec2,
     direction: Direction,
     style: LineStyle,
     foreground: Color,
 ) {
-    let (left, top) = (left.cast_signed(), top.cast_signed());
+    let (left, top) = (corner.x, corner.y);
     let (x, y) = (left + 1, top + 1);
     match direction {
         Direction::Up => {
-            grid.draw_vertical_line(x, top, 2, style, foreground, Color::BLACK);
+            grid.draw_vertical_line(IVec2::new(x, top), 2, style, foreground, Color::BLACK);
         }
         Direction::Down => {
-            grid.draw_vertical_line(x, y, 2, style, foreground, Color::BLACK);
+            grid.draw_vertical_line(IVec2::new(x, y), 2, style, foreground, Color::BLACK);
         }
         Direction::Left => {
-            grid.draw_horizontal_line(left, y, 2, style, foreground, Color::BLACK);
+            grid.draw_horizontal_line(IVec2::new(left, y), 2, style, foreground, Color::BLACK);
         }
         Direction::Right => {
-            grid.draw_horizontal_line(x, y, 2, style, foreground, Color::BLACK);
+            grid.draw_horizontal_line(IVec2::new(x, y), 2, style, foreground, Color::BLACK);
         }
     }
 }
@@ -166,11 +164,11 @@ impl Section {
     }
 
     fn draw(&self, grid: &mut GridCanvas, text: &mut TextLayer) {
-        text.label(0, 0, self.title);
-        for (index, sample) in (0u32..).zip(&self.samples) {
-            let left = index % SAMPLES_PER_ROW * SAMPLE_PITCH;
-            let top = 1 + index / SAMPLES_PER_ROW * SAMPLE_PITCH;
-            sample.draw(grid, left, top, self.foreground);
+        text.label(IVec2::ZERO, self.title);
+        let (per_row, pitch) = (SAMPLES_PER_ROW.cast_signed(), SAMPLE_PITCH.cast_signed());
+        for (index, sample) in (0i32..).zip(&self.samples) {
+            let corner = IVec2::new(index % per_row * pitch, 1 + index / per_row * pitch);
+            sample.draw(grid, corner, self.foreground);
         }
     }
 }

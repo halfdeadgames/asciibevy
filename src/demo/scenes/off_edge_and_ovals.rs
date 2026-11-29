@@ -27,9 +27,9 @@ const LINE_COLOR: Color = Color::srgb(1.0, 0.6, 0.2);
 const CIRCLE_COLOR: Color = Color::srgb(0.5, 1.0, 0.5);
 const FILLED_OVAL_COLOR: Color = Color::srgb(1.0, 0.4, 0.9);
 const OUTLINED_OVAL_COLOR: Color = Color::srgb(1.0, 1.0, 0.4);
-const OFF_EDGE_LABEL: (u32, u32, &str) = (6, 1, "Off the left and top edges");
-const OVALS_LABEL: (u32, u32, &str) = (8, 3, "Ovals fitted in rectangles");
-const SMALL_SHAPES_LABEL: (u32, u32, &str) = (8, 10, "3x3 oval, 5x3 diamond, 1x3, 4x3 square");
+const OFF_EDGE_LABEL: (i32, i32, &str) = (6, 1, "Off the left and top edges");
+const OVALS_LABEL: (i32, i32, &str) = (8, 3, "Ovals fitted in rectangles");
+const SMALL_SHAPES_LABEL: (i32, i32, &str) = (8, 10, "3x3 oval, 5x3 diamond, 1x3, 4x3 square");
 
 /// Registers the off-edge and ovals scene.
 pub fn register(app: &mut App) {
@@ -44,7 +44,7 @@ fn spawn_off_edge_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
     for (column, row, words) in [OFF_EDGE_LABEL, OVALS_LABEL, SMALL_SHAPES_LABEL] {
-        text.label(column, row, words);
+        text.label(IVec2::new(column, row), words);
     }
     spawn_grid_pair(
         commands.reborrow(),
@@ -71,7 +71,13 @@ fn draw_off_edge_parts(grid: &mut GridCanvas, aspect: f32) {
         BOX_COLOR,
         Color::BLACK,
     );
-    grid.draw_horizontal_line(-5, 4, 9, LineStyle::Heavy, LINE_COLOR, Color::BLACK);
+    grid.draw_horizontal_line(
+        IVec2::new(-5, 4),
+        9,
+        LineStyle::Heavy,
+        LINE_COLOR,
+        Color::BLACK,
+    );
     draw_solid(
         grid,
         CenteredShape::circle(CIRCLE_CENTER, CIRCLE_RADIUS, aspect),

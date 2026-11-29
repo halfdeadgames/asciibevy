@@ -502,7 +502,10 @@ mod tests {
     }
 
     fn colors_of(canvas: &GridCanvas, x: u32, y: u32) -> (Color, Color) {
-        let cell = canvas.get(x, y).copied().unwrap_or_default();
+        let cell = canvas
+            .get(IVec2::new(x.cast_signed(), y.cast_signed()))
+            .copied()
+            .unwrap_or_default();
         (cell.foreground, cell.background)
     }
 
@@ -518,7 +521,7 @@ mod tests {
         );
         assert_eq!(colors_of(&canvas, 0, 0).1, gradient.sample(0.125));
         assert_eq!(colors_of(&canvas, 3, 0).1, gradient.sample(0.875));
-        assert_eq!(canvas.get(0, 0).map(|cell| cell.glyph), Some('x'));
+        assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph), Some('x'));
     }
 
     #[test]

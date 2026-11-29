@@ -28,21 +28,21 @@ const ART_NAME: &str = "Layer color effects";
 const TEXT_NAME: &str = "Layer color effects text";
 const HELP_LINE: &str = "Keys: 1 bottom layer, 2 stack, 3 screen, 0 reset all";
 const HEADER_COLOR: Color = Color::srgb(0.1, 0.1, 0.15);
-const RAINBOW_Y: u32 = 8;
-const GRAY_RAMP_Y: u32 = 15;
-const PASTEL_Y: u32 = 22;
+const RAINBOW_Y: i32 = 8;
+const GRAY_RAMP_Y: i32 = 15;
+const PASTEL_Y: i32 = 22;
 const BACKGROUND_ROWS: u32 = 6;
-const MESSAGE_AREA_Y: u32 = 29;
+const MESSAGE_AREA_Y: i32 = 29;
 const MESSAGE_AREA_ROWS: u32 = 5;
 const MESSAGE_BACKGROUND: Color = Color::srgb(0.05, 0.1, 0.4);
 const MESSAGE_FOREGROUND: Color = Color::srgb(1.0, 0.9, 0.2);
 const MESSAGE: &str = "Yellow glyphs (foreground) on a blue background";
-const MESSAGE_X: u32 = 2;
-const MESSAGE_Y: u32 = 31;
-const SWATCH_Y: u32 = 35;
+const MESSAGE_X: i32 = 2;
+const MESSAGE_Y: i32 = 31;
+const SWATCH_Y: i32 = 35;
 const SWATCH_ROWS: u32 = 6;
 const SWATCH_COLUMNS: u32 = 19;
-const SWATCH_STEP: u32 = 20;
+const SWATCH_STEP: i32 = 20;
 const SWATCH_COLORS: [Color; 4] = [
     Color::srgb(1.0, 0.0, 0.0),
     Color::srgb(0.0, 1.0, 0.0),
@@ -137,18 +137,18 @@ fn reset_screen_effect(mut screen_effect: ResMut<ScreenEffect>) {
 /// Fills `rows` rows from `y` with one color per column, chosen by `color_at`.
 fn fill_background_rows(
     canvas: &mut GridCanvas,
-    y: u32,
+    y: i32,
     rows: u32,
-    color_at: impl Fn(u32) -> Color,
+    color_at: impl Fn(i32) -> Color,
 ) {
-    for x in 0..COLUMNS {
+    for x in 0..COLUMNS.cast_signed() {
         let cell = Cell::new(' ', Color::WHITE, color_at(x));
-        let column = CellRectangle::new(x.cast_signed(), y.cast_signed(), 1, rows);
+        let column = CellRectangle::new(x, y, 1, rows);
         canvas.fill_rectangle(column, cell);
     }
 }
 
-fn column_progress(x: u32) -> f32 {
+fn column_progress(x: i32) -> f32 {
     x as f32 / (COLUMNS - 1) as f32
 }
 
@@ -164,23 +164,21 @@ fn build_art() -> GridCanvas {
     fill_background_rows(&mut canvas, PASTEL_Y, BACKGROUND_ROWS, |x| {
         Color::hsl(column_progress(x) * 360.0, 0.4, 0.6)
     });
-    let message_area =
-        CellRectangle::new(0, MESSAGE_AREA_Y.cast_signed(), COLUMNS, MESSAGE_AREA_ROWS);
+    let message_area = CellRectangle::new(0, MESSAGE_AREA_Y, COLUMNS, MESSAGE_AREA_ROWS);
     canvas.fill_rectangle(
         message_area,
         Cell::new(' ', MESSAGE_FOREGROUND, MESSAGE_BACKGROUND),
     );
     canvas.write_text(
-        MESSAGE_X,
-        MESSAGE_Y,
+        IVec2::new(MESSAGE_X, MESSAGE_Y),
         MESSAGE,
         MESSAGE_FOREGROUND,
         MESSAGE_BACKGROUND,
     );
     for (swatch_index, color) in (0..).zip(SWATCH_COLORS) {
         let swatch = CellRectangle::new(
-            (swatch_index * SWATCH_STEP).cast_signed(),
-            SWATCH_Y.cast_signed(),
+            swatch_index * SWATCH_STEP,
+            SWATCH_Y,
             SWATCH_COLUMNS,
             SWATCH_ROWS,
         );
@@ -301,8 +299,7 @@ fn refresh_label(
     for (row, line) in (0..).zip(label_lines(&state, screen_effect.effect())) {
         // Padding overwrites the longer text of an earlier label.
         writer.write_text(
-            0,
-            row,
+            IVec2::new(0, row),
             &format!("{line:<width$}"),
             Color::WHITE,
             Color::BLACK,

@@ -397,7 +397,7 @@ fn draw_caret_paragraph(
         .column_of_index(state.caret_index, state.affinity)
         .ok_or(WordWrapError::CaretOutsideText)?;
     let row = i32::try_from(line).map_or(i32::MAX, |line| CARET_TOP_ROW.saturating_add(line));
-    invert_cell(target, column, row);
+    invert_cell(target, IVec2::new(column, row));
     let status = format!(
         "Caret byte {}, line {line}, column {column}, affinity {:?}",
         state.caret_index, state.affinity
@@ -420,14 +420,11 @@ fn draw_caret_paragraph(
     Ok(())
 }
 
-/// Swaps the colors of the cell at `x`, `y`, which is how the caret shows. A cell off the grid
+/// Swaps the colors of the cell at `position`, which is how the caret shows. A cell off the grid
 /// stays as it is.
-fn invert_cell(target: &mut impl DrawTarget, x: i32, y: i32) {
-    let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
-        return;
-    };
-    let glyph = target.get(x, y).map_or(' ', |cell| cell.glyph);
-    target.set(x, y, Cell::new(glyph, Color::BLACK, Color::WHITE));
+fn invert_cell(target: &mut impl DrawTarget, position: IVec2) {
+    let glyph = target.get(position).map_or(' ', |cell| cell.glyph);
+    target.set(position, Cell::new(glyph, Color::BLACK, Color::WHITE));
 }
 
 #[cfg(test)]
@@ -441,9 +438,13 @@ mod tests {
         canvas
     }
 
-    fn text_at(canvas: &GridCanvas, x: u32, y: u32, length: u32) -> String {
+    fn text_at(canvas: &GridCanvas, x: i32, y: i32, length: i32) -> String {
         (x..x + length)
-            .map(|column| canvas.get(column, y).map_or('?', |cell| cell.glyph))
+            .map(|column| {
+                canvas
+                    .get(IVec2::new(column, y))
+                    .map_or('?', |cell| cell.glyph)
+            })
             .collect()
     }
 
@@ -481,7 +482,7 @@ mod tests {
     fn the_caret_at_a_soft_wrap_follows_the_affinity() {
         let next = drawn(&WordWrapState::default());
         assert_eq!(
-            text_at(&next, 1, STATUS_ROW.cast_unsigned(), 55),
+            text_at(&next, 1, STATUS_ROW, 55),
             "Caret byte 22, line 1, column 1, affinity NextLineStart"
         );
         let end = drawn(&WordWrapState {
@@ -489,7 +490,7 @@ mod tests {
             ..WordWrapState::default()
         });
         assert_eq!(
-            text_at(&end, 1, STATUS_ROW.cast_unsigned(), 50),
+            text_at(&end, 1, STATUS_ROW, 50),
             "Caret byte 22, line 0, column 22, affinity LineEnd"
         );
     }
@@ -497,7 +498,7 @@ mod tests {
     #[test]
     fn the_caret_cell_has_inverted_colors() {
         let canvas = drawn(&WordWrapState::default());
-        let caret = canvas.get(1, CARET_TOP_ROW.cast_unsigned() + 1);
+        let caret = canvas.get(IVec2::new(1, CARET_TOP_ROW + 1));
         assert_eq!(caret.map(|cell| cell.glyph), Some('d'));
         assert_eq!(caret.map(|cell| cell.background), Some(Color::WHITE));
     }

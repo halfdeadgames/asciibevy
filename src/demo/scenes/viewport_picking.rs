@@ -41,9 +41,9 @@ const FOCUS: Vec2 = Vec2::new(
     SCENE_TOP_LEFT.x + GRID_SIZE_PIXELS.x / 2.0,
     SCENE_TOP_LEFT.y - GRID_SIZE_PIXELS.y / 2.0,
 );
-const HIT_ROW: u32 = 16;
-const POINTER_ROW: u32 = 17;
-const HINT_ROWS: [(u32, &str); 2] = [
+const HIT_ROW: i32 = 16;
+const POINTER_ROW: i32 = 17;
+const HINT_ROWS: [(i32, &str); 2] = [
     (
         18,
         "Left half: main camera. Right half: second camera, 2x zoom.",
@@ -53,7 +53,7 @@ const HINT_ROWS: [(u32, &str); 2] = [
         "Where both see the pointer, the higher camera order wins.",
     ),
 ];
-const INITIAL_READOUT: [(u32, &str); 2] = [
+const INITIAL_READOUT: [(i32, &str); 2] = [
     (HIT_ROW, "Hit: none"),
     (POINTER_ROW, "GridPointer: no pointer"),
 ];
@@ -73,7 +73,7 @@ struct ViewportPickingCamera;
 /// in the same system would conflict with, so the readers send rows to a writer system.
 #[derive(Message, Debug)]
 struct ReadoutRow {
-    row: u32,
+    row: i32,
     text: String,
 }
 
@@ -141,12 +141,11 @@ fn build_drawing() -> GridCanvas {
 
 fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
     let mut text = TextLayer::new(overlay_font, GRID_COLUMNS, GRID_ROWS);
-    text.write(0, 0, TITLE, TITLE_FOREGROUND, Color::NONE);
+    text.write(IVec2::ZERO, TITLE, TITLE_FOREGROUND, Color::NONE);
     let width = GRID_COLUMNS * overlay_font.column_scale();
     for (row, readout) in INITIAL_READOUT {
         text.write(
-            0,
-            row,
+            IVec2::new(0, row),
             &readout_line(readout, width),
             Color::WHITE,
             Color::BLACK,
@@ -154,8 +153,7 @@ fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
     }
     for (row, hint) in HINT_ROWS {
         text.write(
-            0,
-            row,
+            IVec2::new(0, row),
             &readout_line(hint, width),
             Color::WHITE,
             Color::BLACK,
@@ -205,7 +203,7 @@ fn layer_label(layer_name: &str) -> &str {
     if label.is_empty() { "bottom" } else { label }
 }
 
-fn hit_text(layer_name: &str, cell: Option<UVec2>, camera_name: &str) -> String {
+fn hit_text(layer_name: &str, cell: Option<IVec2>, camera_name: &str) -> String {
     let label = layer_label(layer_name);
     match cell {
         Some(cell) => format!("Hit: {label} {},{} by {camera_name}", cell.x, cell.y),
@@ -260,7 +258,8 @@ fn write_readout_rows(mut rows: MessageReader<ReadoutRow>, mut grids: Query<(&Na
     };
     for readout in rows.read() {
         let line = readout_line(&readout.text, text_layer.width());
-        text_layer.write_text(0, readout.row, &line, Color::WHITE, Color::BLACK);
+        let position = IVec2::new(0, readout.row);
+        text_layer.write_text(position, &line, Color::WHITE, Color::BLACK);
     }
 }
 

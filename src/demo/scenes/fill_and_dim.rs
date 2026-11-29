@@ -10,7 +10,7 @@ use crate::{
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FillAndDim);
 const COLUMNS: u32 = 18;
 const ROWS: u32 = 4;
-const DIM_COLUMN: u32 = 9;
+const DIM_COLUMN: i32 = 9;
 const FILL_FOREGROUND: Color = Color::srgb(0.4, 0.8, 0.4);
 const FILL_BACKGROUND: Color = Color::srgb(0.05, 0.2, 0.05);
 const DIM_BACKGROUND: Color = Color::srgb(0.8, 0.3, 0.2);
@@ -36,20 +36,19 @@ fn spawn_fill_and_dim(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result 
 
 fn build_fill_and_dim(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    text.label(0, 0, "Filled rectangle");
+    text.label(IVec2::ZERO, "Filled rectangle");
     grid.fill_rectangle(
         CellRectangle::new(0, 1, 8, 3),
         Cell::new('▒', FILL_FOREGROUND, FILL_BACKGROUND),
     );
-    text.label(DIM_COLUMN, 0, "Dimmed area");
+    text.label(IVec2::new(DIM_COLUMN, 0), "Dimmed area");
     grid.fill_rectangle(
-        CellRectangle::new(DIM_COLUMN.cast_signed(), 1, 9, 3),
+        CellRectangle::new(DIM_COLUMN, 1, 9, 3),
         Cell::new(' ', Color::WHITE, DIM_BACKGROUND),
     );
     // No text background, so the dimmed part of the area shows behind the words.
     text.write(
-        DIM_COLUMN,
-        2,
+        IVec2::new(DIM_COLUMN, 2),
         "Bright and dimmed",
         Color::WHITE,
         Color::NONE,

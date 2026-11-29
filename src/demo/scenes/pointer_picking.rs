@@ -33,14 +33,14 @@ const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::PointerPicking);
 const STACK_COLUMNS: u32 = 40;
 const STACK_ROWS: u32 = 21;
 const LAYER_NAME_PREFIX: &str = "Pointer picking ";
-const HELPER_ROW: u32 = 16;
-const EVENT_ROW: u32 = 17;
-const CLICK_ROW: u32 = 18;
-const IGNORED_ROW: u32 = 19;
-const BLOCKING_ROW: u32 = 20;
+const HELPER_ROW: i32 = 16;
+const EVENT_ROW: i32 = 17;
+const CLICK_ROW: i32 = 18;
+const IGNORED_ROW: i32 = 19;
+const BLOCKING_ROW: i32 = 20;
 const EVENT_LABEL: &str = "Event:";
 const CLICK_LABEL: &str = "Click:";
-const INITIAL_READOUT: [(u32, &str); 5] = [
+const INITIAL_READOUT: [(i32, &str); 5] = [
     (HELPER_ROW, "Helper: none"),
     (EVENT_ROW, "Event: none"),
     (CLICK_ROW, "Click: none"),
@@ -70,7 +70,7 @@ const FILLED_BLOCKS: [(CellRectangle, Color); 3] = [
 const IGNORED_BLOCK: CellRectangle = CellRectangle::new(26, 3, 6, 5);
 const IGNORED_COLOR: Color = Color::srgba(0.9, 0.2, 0.8, 0.85);
 /// Words as drawing column, row, and text. The space inside the last one is not hit.
-const WORDS: [(u32, u32, &str); 3] = [
+const WORDS: [(i32, i32, &str); 3] = [
     (0, 0, "Move or click the pointer"),
     (3, 3, "Hello"),
     (14, 6, "pointer picking"),
@@ -236,13 +236,17 @@ fn build_ignored_layer() -> GridCanvas {
 fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
     let mut text = TextLayer::new(overlay_font, STACK_COLUMNS, STACK_ROWS);
     for (drawing_column, row, words) in WORDS {
-        text.write(drawing_column, row, words, WORDS_FOREGROUND, Color::NONE);
+        text.write(
+            IVec2::new(drawing_column, row),
+            words,
+            WORDS_FOREGROUND,
+            Color::NONE,
+        );
     }
     let width = STACK_COLUMNS * overlay_font.column_scale();
     for (row, readout) in INITIAL_READOUT {
         text.write(
-            0,
-            row,
+            IVec2::new(0, row),
             &readout_line(readout, width),
             Color::WHITE,
             Color::BLACK,
@@ -275,7 +279,7 @@ fn helper_text(hit: Option<(&str, LayerHit)>) -> String {
     }
 }
 
-fn event_text(label: &str, layer_name: &str, cell: Option<UVec2>) -> String {
+fn event_text(label: &str, layer_name: &str, cell: Option<IVec2>) -> String {
     match cell {
         Some(cell) => format!("{label} {} {},{}", layer_label(layer_name), cell.x, cell.y),
         None => format!("{label} {} outside", layer_label(layer_name)),
@@ -310,7 +314,7 @@ fn ignored_text(pointer: &GridPointer, layer: Entity, position: Option<Vec2>) ->
 /// reads every grid, which a `GridWriter` query in the same system would conflict with.
 #[derive(Message, Debug)]
 struct ReadoutRow {
-    row: u32,
+    row: i32,
     text: String,
 }
 
@@ -326,7 +330,8 @@ fn write_readout_rows(
             Err(error) => return Err(error.into()),
         };
         let line = readout_line(&readout.text, text_layer.width());
-        text_layer.write_text(0, readout.row, &line, Color::WHITE, Color::BLACK);
+        let position = IVec2::new(0, readout.row);
+        text_layer.write_text(position, &line, Color::WHITE, Color::BLACK);
     }
     Ok(())
 }
@@ -383,7 +388,7 @@ struct EventReadout<'w, 's> {
 }
 
 impl EventReadout<'_, '_> {
-    fn show(&mut self, layer: Entity, hit: &HitData, row: u32, label: &str) {
+    fn show(&mut self, layer: Entity, hit: &HitData, row: i32, label: &str) {
         // Pointer events bubble up through the stack and the window, which are not layers of
         // this scene, and other scenes' grids send events to this observer too.
         let Ok(layer_name) = self.layers.get(layer) else {
@@ -427,7 +432,7 @@ mod tests {
         let hit = LayerHit {
             layer: Entity::PLACEHOLDER,
             layer_index: 1,
-            cell: UVec2::new(7, 3),
+            cell: IVec2::new(7, 3),
         };
         assert_eq!(
             helper_text(Some(("Pointer picking text", hit))),
@@ -438,7 +443,7 @@ mod tests {
 
     #[test]
     fn the_event_line_names_layer_and_cell() {
-        let cell = Some(UVec2::new(6, 5));
+        let cell = Some(IVec2::new(6, 5));
         assert_eq!(
             event_text(EVENT_LABEL, "Pointer picking bottom", cell),
             "Event: bottom 6,5"
@@ -467,10 +472,10 @@ mod tests {
 
     #[test]
     fn readout_rows_fit_the_layers() {
-        const { assert!(BLOCKING_ROW < STACK_ROWS) };
+        const { assert!(BLOCKING_ROW < STACK_ROWS.cast_signed()) };
         for (rectangle, _) in FILLED_BLOCKS {
             let bottom = rectangle.y.saturating_add_unsigned(rectangle.height);
-            assert!(bottom <= HELPER_ROW.cast_signed());
+            assert!(bottom <= HELPER_ROW);
         }
     }
 }

@@ -35,7 +35,7 @@ fn spawn_bars(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
 
 fn build_bars(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    text.label(0, 0, "Eighth-block bars");
+    text.label(IVec2::ZERO, "Eighth-block bars");
     let bars = [
         (
             CellRectangle::new(0, 1, 6, 1),
@@ -64,7 +64,7 @@ fn build_bars(text: &mut TextLayer) -> GridCanvas {
     ];
     for (rectangle, direction, fill, (label_column, label_row, label_text)) in bars {
         grid.draw_bar(rectangle, direction, fill, BAR_FILLED, BAR_EMPTY);
-        text.label(label_column, label_row, label_text);
+        text.label(IVec2::new(label_column, label_row), label_text);
     }
     grid
 }

@@ -80,22 +80,37 @@ fn build_box_grid() -> Result<GridCanvas, DemoError> {
         BOX_FOREGROUND,
         BOX_BACKGROUND,
     );
-    grid.write_text(2, 0, " Font cycle ", Color::WHITE, BOX_BACKGROUND);
-    grid.write_text(2, 2, "Press Tab to", BOX_FOREGROUND, BOX_BACKGROUND);
-    grid.write_text(2, 3, "change the font", BOX_FOREGROUND, BOX_BACKGROUND);
+    grid.write_text(
+        IVec2::new(2, 0),
+        " Font cycle ",
+        Color::WHITE,
+        BOX_BACKGROUND,
+    );
+    grid.write_text(
+        IVec2::new(2, 2),
+        "Press Tab to",
+        BOX_FOREGROUND,
+        BOX_BACKGROUND,
+    );
+    grid.write_text(
+        IVec2::new(2, 3),
+        "change the font",
+        BOX_FOREGROUND,
+        BOX_BACKGROUND,
+    );
     draw_box_swatches(&mut grid)?;
     Ok(grid)
 }
 
 /// Two rows of colored cells: tinted blocks, and letters on colored backgrounds.
 fn draw_box_swatches(grid: &mut GridCanvas) -> Result<(), DemoError> {
-    let swatch_columns = 2..BOX_COLUMNS - 2;
+    let swatch_columns = 2..BOX_COLUMNS.cast_signed() - 2;
     let swatch_count = swatch_columns.len() as f32;
     for (index, x) in swatch_columns.enumerate() {
         let hue = Color::hsl(index as f32 / swatch_count * 360.0, 0.9, 0.55);
-        put_cell(grid, x, 5, Cell::new('█', hue, BOX_BACKGROUND))?;
+        put_cell(grid, IVec2::new(x, 5), Cell::new('█', hue, BOX_BACKGROUND))?;
         let letter = char::from(b'A' + (index % 26) as u8);
-        put_cell(grid, x, 6, Cell::new(letter, Color::BLACK, hue))?;
+        put_cell(grid, IVec2::new(x, 6), Cell::new(letter, Color::BLACK, hue))?;
     }
     Ok(())
 }

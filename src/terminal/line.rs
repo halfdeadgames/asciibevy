@@ -605,7 +605,11 @@ mod tests {
 
     fn row_text(canvas: &GridCanvas, y: u32) -> String {
         (0..canvas.width())
-            .map(|x| canvas.get(x, y).map_or('?', |cell| cell.glyph))
+            .map(|x| {
+                canvas
+                    .get(IVec2::new(x.cast_signed(), y.cast_signed()))
+                    .map_or('?', |cell| cell.glyph)
+            })
             .collect()
     }
 
@@ -735,8 +739,7 @@ mod tests {
         canvas.draw_line(start, end, steps, star());
         let mut expected = blank_canvas(10, 10);
         for cell in line_cells(start, end, steps) {
-            // A negative coordinate becomes a huge `u32`, which `set` rejects as off the grid.
-            expected.set(cell.x.cast_unsigned(), cell.y.cast_unsigned(), star());
+            expected.set(cell, star());
         }
         for y in 0..10 {
             assert_eq!(
@@ -773,7 +776,7 @@ mod tests {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
             canvas.draw_line(IVec2::MAX, IVec2::ZERO, steps, star());
-            assert_eq!(canvas.get(0, 0).map(|cell| cell.glyph), Some('*'));
+            assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph), Some('*'));
             let expected_count = match steps {
                 LineSteps::WithDiagonals => 10,
                 LineSteps::SidesOnly => 19,
@@ -863,7 +866,10 @@ mod tests {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
             canvas.draw_line(IVec2::MIN, IVec2::new(9, 9), steps, star());
-            assert_eq!(canvas.get(9, 9).map(|cell| cell.glyph), Some('*'));
+            assert_eq!(
+                canvas.get(IVec2::new(9, 9)).map(|cell| cell.glyph),
+                Some('*')
+            );
             let expected_count = match steps {
                 LineSteps::WithDiagonals => 10,
                 LineSteps::SidesOnly => 19,

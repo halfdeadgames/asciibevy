@@ -60,11 +60,11 @@ const LANDMARK_FOREGROUND: Color = Color::srgb(0.5, 1.0, 0.6);
 const LABEL_FOREGROUND: Color = Color::srgb(0.6, 0.85, 1.0);
 const FLOOR_FOREGROUND: Color = Color::srgb(0.45, 0.45, 0.5);
 const MARKER_FOREGROUND: Color = Color::srgb(1.0, 0.95, 0.3);
-const MARKER_ROW: u32 = VIEW_ROWS + 1;
-const CAMERA_ROW: u32 = VIEW_ROWS + 2;
-const ZOOM_ROW: u32 = VIEW_ROWS + 3;
-const MAP_ROW: u32 = VIEW_ROWS + 4;
-const HELP_ROW: u32 = VIEW_ROWS + 5;
+const MARKER_ROW: i32 = VIEW_ROWS.cast_signed() + 1;
+const CAMERA_ROW: i32 = VIEW_ROWS.cast_signed() + 2;
+const ZOOM_ROW: i32 = VIEW_ROWS.cast_signed() + 3;
+const MAP_ROW: i32 = VIEW_ROWS.cast_signed() + 4;
+const HELP_ROW: i32 = VIEW_ROWS.cast_signed() + 5;
 const TEXT_ROWS: u32 = VIEW_ROWS + 6;
 
 /// Marks the grid layer that shows the map.
@@ -202,8 +202,7 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let mut text = TextLayer::new(&overlay_font, VIEW_COLUMNS, TEXT_ROWS);
     text.label(
-        0,
-        HELP_ROW,
+        IVec2::new(0, HELP_ROW),
         "Arrows: move   + and -: zoom   M: map and alignment",
     );
     commands.insert_resource(CameraFramingDemo::default());
@@ -431,21 +430,9 @@ fn fill_pending_cells(
         map_cell,
     } in view.drain_pending()
     {
-        view.set(
-            grid_cell.x,
-            grid_cell.y,
-            framing_cell(demo.mode, marker_cell, map_cell),
-        );
+        view.set(grid_cell, framing_cell(demo.mode, marker_cell, map_cell));
     }
     Ok(())
-}
-
-/// The grid cell that shows `map_cell` in a grid of `width` by `height` cells whose cell 0, 0 shows
-/// `origin`, or `None` when the map cell is outside the grid.
-fn grid_cell_of(origin: IVec2, map_cell: IVec2, width: u32, height: u32) -> Option<UVec2> {
-    let column = u32::try_from(map_cell.x.checked_sub(origin.x)?).ok()?;
-    let row = u32::try_from(map_cell.y.checked_sub(origin.y)?).ok()?;
-    (column < width && row < height).then_some(UVec2::new(column, row))
 }
 
 /// Redraws every grid cell after a map switch, and moves the marker's glyph when it changed cell.
@@ -477,16 +464,17 @@ fn refresh_cells(
     if demo.drawn_mode == demo.mode {
         for map_cell in [demo.drawn_marker_cell, marker_cell] {
             // The marker's old or new cell may lie outside the grid, where nothing needs drawing.
-            if let Some(grid_cell) = grid_cell_of(map_view.origin(), map_cell, width, height) {
+            if let Some(grid_cell) = map_view.grid_cell(map_cell, width, height) {
                 let cell = framing_cell(demo.mode, marker_cell, map_cell);
-                view.set(grid_cell.x, grid_cell.y, cell);
+                view.set(grid_cell, cell);
             }
         }
     } else {
-        for y in 0..height {
-            for x in 0..width {
-                let map_cell = map_view.map_cell(UVec2::new(x, y));
-                view.set(x, y, framing_cell(demo.mode, marker_cell, map_cell));
+        for y in 0..height.cast_signed() {
+            for x in 0..width.cast_signed() {
+                let grid_cell = IVec2::new(x, y);
+                let map_cell = map_view.map_cell(grid_cell);
+                view.set(grid_cell, framing_cell(demo.mode, marker_cell, map_cell));
             }
         }
     }
@@ -539,7 +527,8 @@ fn write_readout(
         (MAP_ROW, map_text(demo.mode, &demo.framing(cell_size))),
     ];
     for (row, line) in lines {
-        text_layer.write_text(0, row, &padded(&line, width), Color::WHITE, Color::BLACK);
+        let position = IVec2::new(0, row);
+        text_layer.write_text(position, &padded(&line, width), Color::WHITE, Color::BLACK);
     }
     Ok(())
 }
@@ -586,19 +575,8 @@ mod tests {
     }
 
     #[test]
-    fn grid_cells_follow_the_origin_and_stop_at_the_grid_edge() {
-        let origin = IVec2::new(10, -4);
-        assert_eq!(
-            grid_cell_of(origin, IVec2::new(12, -3), 5, 5),
-            Some(UVec2::new(2, 1))
-        );
-        assert_eq!(grid_cell_of(origin, IVec2::new(9, -3), 5, 5), None);
-        assert_eq!(grid_cell_of(origin, IVec2::new(15, -3), 5, 5), None);
-    }
-
-    #[test]
     fn readout_rows_fit_the_text_layer() {
-        const { assert!(HELP_ROW < TEXT_ROWS) };
+        const { assert!(HELP_ROW < TEXT_ROWS.cast_signed()) };
         assert_eq!(padded("ab", 4), "ab  ");
         let demo = CameraFramingDemo::default();
         assert_eq!(

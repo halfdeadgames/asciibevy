@@ -13,9 +13,9 @@ use crate::{
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LineStyles);
 const COLUMNS: u32 = 30;
 const ROWS: u32 = 6;
-const STYLE_BOX_PITCH: u32 = 5;
+const STYLE_BOX_PITCH: i32 = 5;
 const STYLE_BOX_WIDTH: u32 = 4;
-const DIVIDER_BOX_COLUMN: u32 = 20;
+const DIVIDER_BOX_COLUMN: i32 = 20;
 
 /// Registers the line styles scene.
 pub fn register(app: &mut App) {
@@ -44,32 +44,31 @@ fn build_line_styles(text: &mut TextLayer) -> GridCanvas {
 }
 
 fn draw_style_boxes(grid: &mut GridCanvas, text: &mut TextLayer) {
-    text.label(0, 0, "One box per LineStyle:");
+    text.label(IVec2::ZERO, "One box per LineStyle:");
     let styles = [
         ("Single", LineStyle::Single),
         ("Double", LineStyle::Double),
         ("Heavy", LineStyle::Heavy),
         ("Rounded", LineStyle::Rounded),
     ];
-    for (index, (name, style)) in (0u32..).zip(styles) {
+    for (index, (name, style)) in (0i32..).zip(styles) {
         let column = index * STYLE_BOX_PITCH;
         grid.draw_box(
-            CellRectangle::new(column.cast_signed(), 1, STYLE_BOX_WIDTH, 4),
+            CellRectangle::new(column, 1, STYLE_BOX_WIDTH, 4),
             style,
             BOX_FOREGROUND,
             Color::BLACK,
         );
-        text.label(column, 5, name);
+        text.label(IVec2::new(column, 5), name);
     }
 }
 
 fn draw_divider_box(grid: &mut GridCanvas, text: &mut TextLayer) {
-    text.label(DIVIDER_BOX_COLUMN, 0, "Box with divider");
-    let single = CellRectangle::new(DIVIDER_BOX_COLUMN.cast_signed(), 1, 10, 5);
+    text.label(IVec2::new(DIVIDER_BOX_COLUMN, 0), "Box with divider");
+    let single = CellRectangle::new(DIVIDER_BOX_COLUMN, 1, 10, 5);
     grid.draw_box(single, LineStyle::Single, BOX_FOREGROUND, Color::BLACK);
     grid.draw_horizontal_line(
-        single.x,
-        single.y + 2,
+        IVec2::new(single.x, single.y + 2),
         single.width,
         LineStyle::Single,
         BOX_FOREGROUND,

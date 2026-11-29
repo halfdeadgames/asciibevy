@@ -91,7 +91,7 @@ pub fn register(app: &mut App) {
 /// A label grid of one text row, in the text font.
 fn label_canvas(text: &str) -> GridCanvas {
     let mut grid = GridCanvas::new(LABEL_COLUMNS, 1, Cell::default());
-    label(&mut grid, 0, 0, text);
+    label(&mut grid, IVec2::ZERO, text);
     grid
 }
 
@@ -147,7 +147,7 @@ const SAMPLE_SIZE_COLUMNS: u32 = 18;
 /// Writes `text` on row `y` from column 0 with one tint for every cell.
 fn write_tinted(
     grid: &mut GridCanvas,
-    y: u32,
+    y: i32,
     text: &str,
     foreground: Color,
     background: Color,
@@ -155,8 +155,7 @@ fn write_tinted(
 ) {
     for (column, glyph) in (0..).zip(text.chars()) {
         grid.set(
-            column,
-            y,
+            IVec2::new(column, y),
             Cell::new(glyph, foreground, background).with_tint(tint),
         );
     }

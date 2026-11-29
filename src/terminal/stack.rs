@@ -818,7 +818,7 @@ mod tests {
         let glyph_at = |layer: Entity, x: u32, y: u32| {
             app.world()
                 .get::<TerminalGrid>(layer)
-                .and_then(|grid| grid.get(x, y))
+                .and_then(|grid| grid.get(IVec2::new(x.cast_signed(), y.cast_signed())))
                 .map(|cell| cell.glyph)
         };
         assert_eq!(glyph_at(layers[0], 5, 1), Some('a'));

@@ -61,19 +61,19 @@ const ROTATION_STEP_RADIANS: f32 = 2.0 * PI / 24.0;
 const ZOOM_STEP: f32 = 0.25;
 const ZOOM_STEP_MINIMUM: i32 = -3;
 const ZOOM_STEP_MAXIMUM: i32 = 12;
-const READOUT_COLUMN: u32 = 2;
+const READOUT_COLUMN: i32 = 2;
 const READOUT_WIDTH: u32 = 80;
-const CAMERA_ROW: u32 = 36;
-const ROTATION_ROW: u32 = 37;
-const ZOOM_ROW: u32 = 38;
-const PIVOT_ROW: u32 = 39;
+const CAMERA_ROW: i32 = 36;
+const ROTATION_ROW: i32 = 37;
+const ZOOM_ROW: i32 = 38;
+const PIVOT_ROW: i32 = 39;
 const DOT_BACKGROUND: Color = Color::srgb(0.04, 0.04, 0.1);
 const DOT_FOREGROUND: Color = Color::srgb(0.3, 0.3, 0.45);
 const CROSS_FOREGROUND: Color = Color::srgb(0.6, 0.6, 0.9);
 const SUBJECT_BACKGROUND: Color = Color::srgb(0.1, 0.35, 0.4);
 const MARKER_FOREGROUND: Color = Color::srgb(1.0, 0.6, 0.1);
 /// Distance in cells between the crosses of the background.
-const CROSS_SPACING: u32 = 6;
+const CROSS_SPACING: i32 = 6;
 
 /// Marks the layer that is rotated and zoomed.
 #[derive(Component, Reflect, Default, Debug)]
@@ -162,14 +162,12 @@ fn spawn_layer_placement(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
     text.label(
-        1,
-        0,
+        IVec2::new(1, 0),
         "Arrows: camera   Q and E: rotate   Z and X: zoom   N: whole-number zoom   \
          W A S D: pivot",
     );
     text.label(
-        1,
-        1,
+        IVec2::new(1, 1),
         "Background: parallax 0.5. Subject: moves with the world. This text: parallax 0, \
          fixed on screen.",
     );
@@ -219,20 +217,19 @@ fn build_background() -> Result<GridCanvas, DemoError> {
         BACKGROUND_ROWS,
         Cell::new(' ', Color::WHITE, DOT_BACKGROUND),
     );
-    for y in 0..BACKGROUND_ROWS {
-        for x in 0..BACKGROUND_COLUMNS {
+    for y in 0..BACKGROUND_ROWS.cast_signed() {
+        for x in 0..BACKGROUND_COLUMNS.cast_signed() {
             let cell = if x % CROSS_SPACING == 0 && y % CROSS_SPACING == 0 {
                 Cell::new('+', CROSS_FOREGROUND, DOT_BACKGROUND)
             } else {
                 Cell::new('.', DOT_FOREGROUND, DOT_BACKGROUND)
             };
-            put_cell(&mut canvas, x, y, cell)?;
+            put_cell(&mut canvas, IVec2::new(x, y), cell)?;
         }
     }
     label(
         &mut canvas,
-        2 + BACKGROUND_MARGIN_CELLS,
-        30 + BACKGROUND_MARGIN_CELLS,
+        IVec2::new(2, 30) + IVec2::splat(BACKGROUND_MARGIN_CELLS.cast_signed()),
         "Background layer, parallax 0.5",
     );
     Ok(canvas)
@@ -257,7 +254,8 @@ fn build_subject() -> GridCanvas {
         (1, 6, "rotates and zooms"),
         (2, 8, "v BOTTOM"),
     ] {
-        canvas.write_text(column, row, text, Color::WHITE, SUBJECT_BACKGROUND);
+        let position = IVec2::new(column, row);
+        canvas.write_text(position, text, Color::WHITE, SUBJECT_BACKGROUND);
     }
     canvas
 }
@@ -496,8 +494,7 @@ fn write_readout(
         (PIVOT_ROW, pivot_text(subject)),
     ] {
         text_layer.write_text(
-            READOUT_COLUMN,
-            row,
+            IVec2::new(READOUT_COLUMN, row),
             &padded(&line, READOUT_WIDTH),
             Color::WHITE,
             Color::BLACK,
@@ -539,7 +536,7 @@ mod tests {
 
     #[test]
     fn the_readout_fits_the_text_layer() {
-        const { assert!(PIVOT_ROW < ROWS) };
-        const { assert!(READOUT_COLUMN + READOUT_WIDTH <= COLUMNS * 2) };
+        const { assert!(PIVOT_ROW < ROWS.cast_signed()) };
+        const { assert!(READOUT_COLUMN.cast_unsigned() + READOUT_WIDTH <= COLUMNS * 2) };
     }
 }

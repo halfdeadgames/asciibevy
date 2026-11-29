@@ -519,7 +519,10 @@ mod tests {
     }
 
     fn cell(canvas: &GridCanvas, x: u32, y: u32) -> Cell {
-        canvas.get(x, y).copied().unwrap_or_default()
+        canvas
+            .get(IVec2::new(x.cast_signed(), y.cast_signed()))
+            .copied()
+            .unwrap_or_default()
     }
 
     fn glyphs(canvas: &GridCanvas, y: u32, length: u32) -> String {

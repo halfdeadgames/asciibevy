@@ -40,7 +40,7 @@ const HELP_LINES: [&str; 5] = [
     "X: remove",
 ];
 const STAR_COLOR: Color = Color::srgb(0.9, 0.9, 1.0);
-const STARS: [(u32, u32, char); 14] = [
+const STARS: [(i32, i32, char); 14] = [
     (2, 1, '*'),
     (9, 3, '.'),
     (15, 0, '.'),
@@ -58,8 +58,8 @@ const STARS: [(u32, u32, char); 14] = [
 ];
 const BOX_BACKGROUND: Color = Color::srgb(0.6, 0.1, 0.15);
 const BOX_BORDER: Color = Color::srgb(1.0, 0.9, 0.8);
-const WORDS_ROW: u32 = 11;
-const WORDS_COLUMN: u32 = 4;
+const WORDS_ROW: i32 = 11;
+const WORDS_COLUMN: i32 = 4;
 const WORDS_TEXT: &str = "  The words layer crosses the box  ";
 const WORDS_FOREGROUND: Color = Color::srgb(1.0, 1.0, 0.3);
 const WORDS_BACKGROUND: Color = Color::srgba(0.0, 0.0, 0.0, 0.6);
@@ -122,8 +122,7 @@ fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Res
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let mut words = TextLayer::new(&overlay_font, STACK_COLUMNS, STACK_ROWS);
     words.write(
-        WORDS_COLUMN,
-        WORDS_ROW,
+        IVec2::new(WORDS_COLUMN, WORDS_ROW),
         WORDS_TEXT,
         WORDS_FOREGROUND,
         WORDS_BACKGROUND,
@@ -159,22 +158,21 @@ fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Res
 }
 
 /// The dark blue of sky row `y`, lighter toward the bottom.
-fn sky_color(y: u32) -> Color {
+fn sky_color(y: i32) -> Color {
     let progress = y as f32 / (STACK_ROWS - 1) as f32;
     Color::srgb(0.02, 0.04 + 0.10 * progress, 0.12 + 0.25 * progress)
 }
 
 fn build_sky() -> Result<GridCanvas, DemoError> {
     let mut canvas = GridCanvas::new(STACK_COLUMNS, STACK_ROWS, Cell::default());
-    for y in 0..STACK_ROWS {
-        let row = CellRectangle::new(0, y.cast_signed(), STACK_COLUMNS, 1);
+    for y in 0..STACK_ROWS.cast_signed() {
+        let row = CellRectangle::new(0, y, STACK_COLUMNS, 1);
         canvas.fill_rectangle(row, Cell::new(' ', STAR_COLOR, sky_color(y)));
     }
     for (x, y, glyph) in STARS {
         put_cell(
             &mut canvas,
-            x,
-            y,
+            IVec2::new(x, y),
             Cell::new(glyph, STAR_COLOR, sky_color(y)),
         )?;
     }
@@ -194,7 +192,7 @@ fn build_box() -> GridCanvas {
     let rectangle = CellRectangle::new(6, 6, 14, 10);
     canvas.fill_rectangle(rectangle, Cell::new(' ', Color::WHITE, BOX_BACKGROUND));
     canvas.draw_box(rectangle, LineStyle::Single, BOX_BORDER, BOX_BACKGROUND);
-    canvas.write_text(11, 10, "Box", Color::WHITE, BOX_BACKGROUND);
+    canvas.write_text(IVec2::new(11, 10), "Box", Color::WHITE, BOX_BACKGROUND);
     canvas
 }
 
@@ -417,10 +415,14 @@ fn refresh_status(
     let selected = clamped_selection(state, entries.len());
     let lines = status_lines(&entries, selected);
     let mut grid = status.single_mut()?;
-    for row in 0..STATUS_ROWS {
-        let text = lines.get(row as usize).map_or("", String::as_str);
+    for row in 0..STATUS_ROWS.cast_signed() {
+        let text = usize::try_from(row)
+            .ok()
+            .and_then(|index| lines.get(index))
+            .map_or("", String::as_str);
         let padded = format!("{text:<width$}", width = STATUS_COLUMNS as usize);
-        grid.write_text(0, row, &padded, Color::WHITE, Color::BLACK);
+        let position = IVec2::new(0, row);
+        grid.write_text(position, &padded, Color::WHITE, Color::BLACK);
     }
     Ok(())
 }

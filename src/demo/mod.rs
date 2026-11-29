@@ -55,10 +55,8 @@ pub enum DemoError {
     FontNotLoaded(GridFont),
     /// A write landed outside its grid.
     CellOutsideGrid {
-        /// Column of the write.
-        x: u32,
-        /// Row of the write.
-        y: u32,
+        /// The grid position of the write.
+        position: IVec2,
     },
     /// A menu system ran while a scene was showing.
     NotOnMenuScreen,
@@ -79,8 +77,12 @@ impl fmt::Display for DemoError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::FontNotLoaded(font) => write!(formatter, "font {} is not loaded", font.name()),
-            Self::CellOutsideGrid { x, y } => {
-                write!(formatter, "cell {x},{y} is outside the grid")
+            Self::CellOutsideGrid { position } => {
+                write!(
+                    formatter,
+                    "cell {},{} is outside the grid",
+                    position.x, position.y
+                )
             }
             Self::NotOnMenuScreen => write!(formatter, "a menu system ran outside a menu"),
             Self::NotOnSceneScreen => write!(formatter, "a scene system ran outside a scene"),
@@ -189,24 +191,21 @@ impl TextLayer {
         }
     }
 
-    /// Writes white text on black starting at the text column that lies over `drawing_column`.
-    pub fn label(&mut self, drawing_column: u32, row: u32, text: &str) {
-        self.write(drawing_column, row, text, Color::WHITE, Color::BLACK);
+    /// Writes white text on black starting at the text column that lies over the drawing cell
+    /// `position`.
+    pub fn label(&mut self, position: IVec2, text: &str) {
+        self.write(position, text, Color::WHITE, Color::BLACK);
     }
 
-    /// Writes text with its own colors starting at the text column over `drawing_column`. A
-    /// background of `Color::NONE` lets the art behind the text show.
-    pub fn write(
-        &mut self,
-        drawing_column: u32,
-        row: u32,
-        text: &str,
-        foreground: Color,
-        background: Color,
-    ) {
-        let column = drawing_column * self.column_scale;
+    /// Writes text with its own colors starting at the text column over the drawing cell
+    /// `position`. A background of `Color::NONE` lets the art behind the text show.
+    pub fn write(&mut self, position: IVec2, text: &str, foreground: Color, background: Color) {
+        let text_position = IVec2::new(
+            position.x.saturating_mul(self.column_scale.cast_signed()),
+            position.y,
+        );
         self.canvas
-            .write_text(column, row, text, foreground, background);
+            .write_text(text_position, text, foreground, background);
     }
 
     /// Darkens the text cells over `drawing_rectangle` (in drawing-grid cells) by `amount`, so
@@ -278,18 +277,18 @@ pub fn spawn_grid<'a>(
     ))
 }
 
-/// Writes `cell` at `x`, `y`, or reports that the cell is outside the grid.
-pub fn put_cell(grid: &mut GridCanvas, x: u32, y: u32, cell: Cell) -> Result<(), DemoError> {
-    if grid.set(x, y, cell) {
+/// Writes `cell` at `position`, or reports that the cell is outside the grid.
+pub fn put_cell(grid: &mut GridCanvas, position: IVec2, cell: Cell) -> Result<(), DemoError> {
+    if grid.set(position, cell) {
         Ok(())
     } else {
-        Err(DemoError::CellOutsideGrid { x, y })
+        Err(DemoError::CellOutsideGrid { position })
     }
 }
 
-/// Writes white text on black at `x`, `y`.
-pub fn label(grid: &mut GridCanvas, x: u32, y: u32, text: &str) {
-    grid.write_text(x, y, text, Color::WHITE, Color::BLACK);
+/// Writes white text on black at `position`.
+pub fn label(grid: &mut GridCanvas, position: IVec2, text: &str) {
+    grid.write_text(position, text, Color::WHITE, Color::BLACK);
 }
 
 #[cfg(test)]
@@ -357,9 +356,10 @@ mod tests {
         };
         let mut layer = TextLayer::new(&overlay_font, 10, 3);
         assert_eq!(layer.canvas.width(), 20);
-        layer.label(3, 1, "Hi");
-        assert_eq!(layer.canvas.get(6, 1).map(|cell| cell.glyph), Some('H'));
-        assert_eq!(layer.canvas.get(7, 1).map(|cell| cell.glyph), Some('i'));
+        layer.label(IVec2::new(3, 1), "Hi");
+        let glyph_at = |x, y| layer.canvas.get(IVec2::new(x, y)).map(|cell| cell.glyph);
+        assert_eq!(glyph_at(6, 1), Some('H'));
+        assert_eq!(glyph_at(7, 1), Some('i'));
     }
 
     #[test]
@@ -369,14 +369,22 @@ mod tests {
             column_scale: 2,
         };
         let mut layer = TextLayer::new(&overlay_font, 4, 1);
-        layer.write(0, 0, "abcdefgh", Color::WHITE, Color::NONE);
+        layer.write(IVec2::ZERO, "abcdefgh", Color::WHITE, Color::NONE);
         layer.dim_rectangle(CellRectangle::new(1, 0, 2, 1), 0.5);
-        let foreground_at = |column| layer.canvas.get(column, 0).map(|cell| cell.foreground);
+        let foreground_at = |column| {
+            layer
+                .canvas
+                .get(IVec2::new(column, 0))
+                .map(|cell| cell.foreground)
+        };
         assert_eq!(foreground_at(1), Some(Color::WHITE));
         assert_ne!(foreground_at(2), Some(Color::WHITE));
         assert_ne!(foreground_at(5), Some(Color::WHITE));
         assert_eq!(foreground_at(6), Some(Color::WHITE));
-        let background = layer.canvas.get(3, 0).map(|cell| cell.background.alpha());
+        let background = layer
+            .canvas
+            .get(IVec2::new(3, 0))
+            .map(|cell| cell.background.alpha());
         assert_eq!(background, Some(0.0));
     }
 
@@ -387,9 +395,14 @@ mod tests {
             column_scale: 2,
         };
         let mut layer = TextLayer::new(&overlay_font, 4, 1);
-        layer.write(0, 0, "abcdefgh", Color::WHITE, Color::NONE);
+        layer.write(IVec2::ZERO, "abcdefgh", Color::WHITE, Color::NONE);
         layer.dim_rectangle(CellRectangle::new(-5, 0, 3_000_000_000, 1), 0.5);
-        let foreground_at = |column| layer.canvas.get(column, 0).map(|cell| cell.foreground);
+        let foreground_at = |column| {
+            layer
+                .canvas
+                .get(IVec2::new(column, 0))
+                .map(|cell| cell.foreground)
+        };
         assert_ne!(foreground_at(0), Some(Color::WHITE));
         assert_ne!(foreground_at(7), Some(Color::WHITE));
     }
@@ -402,7 +415,7 @@ mod tests {
         };
         let layer = TextLayer::new(&overlay_font, 4, 2);
         assert_eq!(layer.canvas.width(), 4);
-        let background = layer.canvas.get(0, 0).map(|cell| cell.background);
+        let background = layer.canvas.get(IVec2::ZERO).map(|cell| cell.background);
         assert_eq!(background, Some(Color::NONE));
     }
 }

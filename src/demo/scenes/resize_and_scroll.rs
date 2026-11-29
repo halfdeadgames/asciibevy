@@ -31,8 +31,8 @@ const LARGEST_PIXEL_SIZE: UVec2 = UVec2::new(79 * 16, 43 * 16);
 const BOTTOM_FILL: Cell = Cell::new(' ', Color::WHITE, Color::BLACK);
 const TEXT_FILL: Cell = Cell::new(' ', Color::WHITE, Color::NONE);
 const DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
-const TEXT_COLUMN: u32 = 8;
-const FIRST_TEXT_ROW: u32 = 1;
+const TEXT_COLUMN: i32 = 8;
+const FIRST_TEXT_ROW: i32 = 1;
 const TEXT_WIDTH: usize = 34;
 const HELP_LINES: [&str; 5] = [
     "Arrows: scroll the pattern",
@@ -85,16 +85,16 @@ fn spawn_scene(commands: Commands, fonts: &GlyphFonts) -> Result {
     Ok(())
 }
 
-fn digit(number: u32) -> char {
-    DIGITS[number as usize % DIGITS.len()]
+fn digit(number: i32) -> char {
+    DIGITS[number.unsigned_abs() as usize % DIGITS.len()]
 }
 
 /// Column numbers along the top row and row numbers down the left column, so a scroll or a cut
 /// is easy to read; every cell has its own background.
 fn build_pattern() -> Result<GridCanvas, DemoError> {
     let mut canvas = GridCanvas::new(START_COLUMNS, START_ROWS, BOTTOM_FILL);
-    for y in 0..START_ROWS {
-        for x in 0..START_COLUMNS {
+    for y in 0..START_ROWS.cast_signed() {
+        for x in 0..START_COLUMNS.cast_signed() {
             let glyph = match (x, y) {
                 (_, 0) => digit(x),
                 (0, _) => digit(y),
@@ -104,8 +104,7 @@ fn build_pattern() -> Result<GridCanvas, DemoError> {
             let background = Color::hsl(hue, 0.5, 0.25);
             put_cell(
                 &mut canvas,
-                x,
-                y,
+                IVec2::new(x, y),
                 Cell::new(glyph, Color::WHITE, background),
             )?;
         }
@@ -228,7 +227,8 @@ fn refresh_status(
     let lines = status_lines(bottom_layer.width(), bottom_layer.height(), cell_size);
     for (row, line) in (FIRST_TEXT_ROW..).zip(lines) {
         let padded = format!("{line:<TEXT_WIDTH$}");
-        text_layer.write_text(TEXT_COLUMN, row, &padded, Color::WHITE, Color::BLACK);
+        let position = IVec2::new(TEXT_COLUMN, row);
+        text_layer.write_text(position, &padded, Color::WHITE, Color::BLACK);
     }
     Ok(())
 }
@@ -240,10 +240,11 @@ mod tests {
     #[test]
     fn the_pattern_numbers_the_top_row_and_the_left_column() {
         let canvas = build_pattern().expect("the pattern fits its canvas");
-        assert_eq!(canvas.get(7, 0).map(|cell| cell.glyph), Some('7'));
-        assert_eq!(canvas.get(12, 0).map(|cell| cell.glyph), Some('2'));
-        assert_eq!(canvas.get(0, 13).map(|cell| cell.glyph), Some('3'));
-        assert_eq!(canvas.get(5, 5).map(|cell| cell.glyph), Some(' '));
+        let glyph_at = |x, y| canvas.get(IVec2::new(x, y)).map(|cell| cell.glyph);
+        assert_eq!(glyph_at(7, 0), Some('7'));
+        assert_eq!(glyph_at(12, 0), Some('2'));
+        assert_eq!(glyph_at(0, 13), Some('3'));
+        assert_eq!(glyph_at(5, 5), Some(' '));
     }
 
     #[test]

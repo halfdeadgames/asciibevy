@@ -204,18 +204,27 @@ fn spawn_atlas_stress(
 
 fn build_art(characters: &[char]) -> Result<GridCanvas, DemoError> {
     let mut canvas = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    for (x, y, cell) in art_cells(characters) {
-        put_cell(&mut canvas, x, y, cell)?;
+    for (position, cell) in art_cells(characters) {
+        put_cell(&mut canvas, position, cell)?;
     }
     Ok(canvas)
 }
 
 /// One cell per art position, row by row; positions past the characters are blank.
-fn art_cells(characters: &[char]) -> impl Iterator<Item = (u32, u32, Cell)> + '_ {
-    (0..COLUMNS * ART_ROWS).map(move |index| {
-        let character = characters.get(index as usize).copied().unwrap_or(' ');
+fn art_cells(characters: &[char]) -> impl Iterator<Item = (IVec2, Cell)> + '_ {
+    let columns = COLUMNS.cast_signed();
+    (0..columns * ART_ROWS.cast_signed()).map(move |index| {
+        let character = usize::try_from(index)
+            .ok()
+            .and_then(|slot| characters.get(slot))
+            .copied()
+            .unwrap_or(' ');
         let cell = Cell::new(character, Color::WHITE, Color::BLACK);
-        (index % COLUMNS, OVERLAY_ROWS + index / COLUMNS, cell)
+        let position = IVec2::new(
+            index % columns,
+            OVERLAY_ROWS.cast_signed() + index / columns,
+        );
+        (position, cell)
     })
 }
 
@@ -245,9 +254,9 @@ fn fill_next_batch(
         .iter_mut()
         .find(|(name, _)| name.as_str() == ART_NAME)
         .ok_or(AtlasStressError::GridMissing(ART_NAME))?;
-    for (x, y, cell) in art_cells(&state.advance()) {
-        if !writer.set(x, y, cell) {
-            Err(DemoError::CellOutsideGrid { x, y })?;
+    for (position, cell) in art_cells(&state.advance()) {
+        if !writer.set(position, cell) {
+            Err(DemoError::CellOutsideGrid { position })?;
         }
     }
     Ok(())
@@ -282,8 +291,7 @@ fn update_overlay(
     for (row, line) in (0..).zip(lines) {
         // Padding overwrites the longer text of an earlier frame.
         writer.write_text(
-            0,
-            row,
+            IVec2::new(0, row),
             &format!("{line:<width$}"),
             Color::WHITE,
             Color::BLACK,
@@ -422,9 +430,10 @@ mod tests {
     fn art_cells_cover_the_art_rows_and_pad_with_blanks() {
         let cells: Vec<_> = art_cells(&['a']).collect();
         assert_eq!(cells.len(), BATCH_SIZE);
-        assert_eq!((cells[0].0, cells[0].1), (0, OVERLAY_ROWS));
-        assert_eq!(cells[0].2.glyph, 'a');
-        let last = cells.last().map(|(x, y, _)| (*x, *y));
-        assert_eq!(last, Some((COLUMNS - 1, ROWS - 1)));
+        assert_eq!(cells[0].0, IVec2::new(0, OVERLAY_ROWS.cast_signed()));
+        assert_eq!(cells[0].1.glyph, 'a');
+        let last = cells.last().map(|(position, _)| *position);
+        let expected = IVec2::new((COLUMNS - 1).cast_signed(), (ROWS - 1).cast_signed());
+        assert_eq!(last, Some(expected));
     }
 }

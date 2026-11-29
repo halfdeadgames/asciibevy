@@ -15,18 +15,18 @@ const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ColorGradients);
 const COLUMNS: u32 = 60;
 const ROWS: u32 = 19;
 const STRIP_ROWS: u32 = 2;
-const MIX_LABEL_ROW: u32 = 0;
+const MIX_LABEL_ROW: i32 = 0;
 const SRGB_MIX_ROW: i32 = 1;
 const OKLAB_MIX_ROW: i32 = 3;
-const HUE_LABEL_ROW: u32 = 6;
+const HUE_LABEL_ROW: i32 = 6;
 const HUE_ROW: i32 = 7;
 const HUE_COUNT: u32 = 12;
 const HUE_SWATCH_COLUMNS: u32 = COLUMNS / HUE_COUNT;
 const HUE_LIGHTNESS: f32 = 0.75;
 const HUE_CHROMA: f32 = 0.15;
-const STOPS_LABEL_ROW: u32 = 10;
+const STOPS_LABEL_ROW: i32 = 10;
 const STOPS_ROW: i32 = 11;
-const SNAP_LABEL_ROW: u32 = 14;
+const SNAP_LABEL_ROW: i32 = 14;
 const SMOOTH_ROW: i32 = 15;
 const SNAPPED_ROW: i32 = 17;
 const SNAP_COLOR_COUNT: u32 = 6;
@@ -54,15 +54,23 @@ fn spawn_color_gradients(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
 
 fn build_color_gradients(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    text.label(0, MIX_LABEL_ROW, "Blue to yellow: sRGB mix, then Oklab mix");
+    text.label(
+        IVec2::new(0, MIX_LABEL_ROW),
+        "Blue to yellow: sRGB mix, then Oklab mix",
+    );
     paint_mix_strips(&mut grid);
-    text.label(0, HUE_LABEL_ROW, "Hue ring: ColorPalette::hues(12)");
+    text.label(
+        IVec2::new(0, HUE_LABEL_ROW),
+        "Hue ring: ColorPalette::hues(12)",
+    );
     paint_hue_ring(&mut grid);
-    text.label(0, STOPS_LABEL_ROW, "Uneven stops at 0, 0.15, 0.7, and 1");
+    text.label(
+        IVec2::new(0, STOPS_LABEL_ROW),
+        "Uneven stops at 0, 0.15, 0.7, and 1",
+    );
     paint_uneven_stops(&mut grid);
     text.label(
-        0,
-        SNAP_LABEL_ROW,
+        IVec2::new(0, SNAP_LABEL_ROW),
         "Smooth gradient, then snapped to 6 colors",
     );
     paint_snapped_gradient(&mut grid);
@@ -71,16 +79,16 @@ fn build_color_gradients(text: &mut TextLayer) -> GridCanvas {
 
 /// The same two colors twice: `Color::mix` on sRGB channels, then the Oklab mix.
 fn paint_mix_strips(grid: &mut GridCanvas) {
-    for x in 0..COLUMNS {
+    for x in 0..COLUMNS.cast_signed() {
         let amount = (x as f32 + 0.5) / COLUMNS as f32;
         let srgb_color = MIX_START.mix(&MIX_END, amount);
         let oklab_color = MIX_START.mix_perceptual(&MIX_END, amount);
         grid.fill_rectangle(
-            CellRectangle::new(x.cast_signed(), SRGB_MIX_ROW, 1, STRIP_ROWS),
+            CellRectangle::new(x, SRGB_MIX_ROW, 1, STRIP_ROWS),
             Cell::new(' ', Color::WHITE, srgb_color),
         );
         grid.fill_rectangle(
-            CellRectangle::new(x.cast_signed(), OKLAB_MIX_ROW, 1, STRIP_ROWS),
+            CellRectangle::new(x, OKLAB_MIX_ROW, 1, STRIP_ROWS),
             Cell::new(' ', Color::WHITE, oklab_color),
         );
     }
@@ -88,10 +96,10 @@ fn paint_mix_strips(grid: &mut GridCanvas) {
 
 fn paint_hue_ring(grid: &mut GridCanvas) {
     let palette = ColorPalette::hues(HUE_COUNT, HUE_LIGHTNESS, HUE_CHROMA);
-    for (index, color) in (0..HUE_COUNT).zip(palette.colors()) {
-        let x = index * HUE_SWATCH_COLUMNS;
+    for (index, color) in (0..HUE_COUNT.cast_signed()).zip(palette.colors()) {
+        let x = index * HUE_SWATCH_COLUMNS.cast_signed();
         grid.fill_rectangle(
-            CellRectangle::new(x.cast_signed(), HUE_ROW, HUE_SWATCH_COLUMNS, STRIP_ROWS),
+            CellRectangle::new(x, HUE_ROW, HUE_SWATCH_COLUMNS, STRIP_ROWS),
             Cell::new(' ', Color::WHITE, *color),
         );
     }
@@ -124,12 +132,12 @@ fn paint_snapped_gradient(grid: &mut GridCanvas) {
         CellColorPart::Background,
     );
     let palette = ColorPalette::from_gradient(&gradient, SNAP_COLOR_COUNT);
-    for x in 0..COLUMNS {
+    for x in 0..COLUMNS.cast_signed() {
         let position = (x as f32 + 0.5) / COLUMNS as f32;
         let sampled = gradient.sample(position);
         let snapped = palette.nearest(sampled).unwrap_or(sampled);
         grid.fill_rectangle(
-            CellRectangle::new(x.cast_signed(), SNAPPED_ROW, 1, STRIP_ROWS),
+            CellRectangle::new(x, SNAPPED_ROW, 1, STRIP_ROWS),
             Cell::new(' ', Color::WHITE, snapped),
         );
     }

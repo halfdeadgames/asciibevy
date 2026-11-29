@@ -17,26 +17,29 @@ const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::MixedBorders);
 const BOX_WIDTH: u32 = 12;
 const BOX_HEIGHT: u32 = 5;
 
-const TABLE_LABEL_WIDTH: u32 = 14;
-const TABLE_COLUMN_PITCH: u32 = 16;
-const TABLE_ROW_PITCH: u32 = 6;
-const TABLE_HEADER_ROW: u32 = 1;
-const TABLE_FIRST_ROW: u32 = 2;
-const TABLE_BOTTOM: u32 = TABLE_FIRST_ROW + 2 * TABLE_ROW_PITCH + BOX_HEIGHT;
+/// The height of a box as a row distance, for positions.
+const BOX_HEIGHT_ROWS: i32 = BOX_HEIGHT.cast_signed();
 
-const CUSTOM_JOINS_COLUMN: u32 = 62;
+const TABLE_LABEL_WIDTH: i32 = 14;
+const TABLE_COLUMN_PITCH: i32 = 16;
+const TABLE_ROW_PITCH: i32 = 6;
+const TABLE_HEADER_ROW: i32 = 1;
+const TABLE_FIRST_ROW: i32 = 2;
+const TABLE_BOTTOM: i32 = TABLE_FIRST_ROW + 2 * TABLE_ROW_PITCH + BOX_HEIGHT_ROWS;
+
+const CUSTOM_JOINS_COLUMN: i32 = 62;
 const CUSTOM_JOINS_WIDTH: u32 = 12;
 
-const CORNERS_LABEL_ROW: u32 = TABLE_BOTTOM + 1;
-const CORNERS_FIRST_ROW: u32 = CORNERS_LABEL_ROW + 1;
+const CORNERS_LABEL_ROW: i32 = TABLE_BOTTOM + 1;
+const CORNERS_FIRST_ROW: i32 = CORNERS_LABEL_ROW + 1;
 // Room for the longest label, "Double top and bottom, heavy sides" (17 drawing columns).
-const CORNERS_COLUMN_PITCH: u32 = 18;
-const CORNERS_ROW_PITCH: u32 = BOX_HEIGHT + 2;
-const CORNERS_PER_ROW: u32 = 3;
-const CORNER_BAND_COUNT: u32 = 2;
+const CORNERS_COLUMN_PITCH: i32 = 18;
+const CORNERS_ROW_PITCH: i32 = BOX_HEIGHT_ROWS + 2;
+const CORNERS_PER_ROW: i32 = 3;
+const CORNER_BAND_COUNT: i32 = 2;
 
-const COLUMNS: u32 = CUSTOM_JOINS_COLUMN + CUSTOM_JOINS_WIDTH;
-const ROWS: u32 = CORNERS_FIRST_ROW + CORNER_BAND_COUNT * CORNERS_ROW_PITCH - 1;
+const COLUMNS: u32 = CUSTOM_JOINS_COLUMN.cast_unsigned() + CUSTOM_JOINS_WIDTH;
+const ROWS: u32 = (CORNERS_FIRST_ROW + CORNER_BAND_COUNT * CORNERS_ROW_PITCH - 1).cast_unsigned();
 
 /// Registers the mixed borders scene.
 pub fn register(app: &mut App) {
@@ -66,18 +69,20 @@ fn build_mixed_borders(text: &mut TextLayer) -> GridCanvas {
 }
 
 fn draw_frame_and_divider_table(grid: &mut GridCanvas, text: &mut TextLayer) {
-    text.label(0, 0, "Frame and divider");
-    for (column_index, (name, _)) in (0u32..).zip(JUNCTION_STYLES) {
+    text.label(IVec2::ZERO, "Frame and divider");
+    for (column_index, (name, _)) in (0i32..).zip(JUNCTION_STYLES) {
         let x = TABLE_LABEL_WIDTH + column_index * TABLE_COLUMN_PITCH;
-        text.label(x, TABLE_HEADER_ROW, &format!("{name} divider"));
+        text.label(IVec2::new(x, TABLE_HEADER_ROW), &format!("{name} divider"));
     }
-    for (row_index, (row_name, frame)) in (0u32..).zip(JUNCTION_STYLES) {
+    for (row_index, (row_name, frame)) in (0i32..).zip(JUNCTION_STYLES) {
         let y = TABLE_FIRST_ROW + row_index * TABLE_ROW_PITCH;
-        text.label(0, y + BOX_HEIGHT / 2, &format!("{row_name} frame"));
-        for (column_index, (_, divider)) in (0u32..).zip(JUNCTION_STYLES) {
+        text.label(
+            IVec2::new(0, y + BOX_HEIGHT_ROWS / 2),
+            &format!("{row_name} frame"),
+        );
+        for (column_index, (_, divider)) in (0i32..).zip(JUNCTION_STYLES) {
             let x = TABLE_LABEL_WIDTH + column_index * TABLE_COLUMN_PITCH;
-            let rectangle =
-                CellRectangle::new(x.cast_signed(), y.cast_signed(), BOX_WIDTH, BOX_HEIGHT);
+            let rectangle = CellRectangle::new(x, y, BOX_WIDTH, BOX_HEIGHT);
             draw_divided_box(grid, rectangle, frame, divider);
         }
     }
@@ -92,15 +97,19 @@ fn draw_divided_box(
     draw_scene_box(grid, rectangle, frame);
     draw_scene_horizontal_line(
         grid,
-        rectangle.x,
-        rectangle.y + (rectangle.height / 2).cast_signed(),
+        IVec2::new(
+            rectangle.x,
+            rectangle.y + (rectangle.height / 2).cast_signed(),
+        ),
         rectangle.width,
         divider,
     );
     draw_scene_vertical_line(
         grid,
-        rectangle.x + (rectangle.width / 2).cast_signed(),
-        rectangle.y,
+        IVec2::new(
+            rectangle.x + (rectangle.width / 2).cast_signed(),
+            rectangle.y,
+        ),
         rectangle.height,
         divider,
     );
@@ -109,26 +118,30 @@ fn draw_divided_box(
 /// A double box split by heavy lines, so heavy meets double at four tees that only the fonts'
 /// custom junction glyphs can draw.
 fn draw_custom_joins(grid: &mut GridCanvas, text: &mut TextLayer) {
-    text.label(CUSTOM_JOINS_COLUMN, 0, "Custom joins");
-    let frame = CellRectangle::new(CUSTOM_JOINS_COLUMN.cast_signed(), 1, CUSTOM_JOINS_WIDTH, 7);
+    text.label(IVec2::new(CUSTOM_JOINS_COLUMN, 0), "Custom joins");
+    let frame = CellRectangle::new(CUSTOM_JOINS_COLUMN, 1, CUSTOM_JOINS_WIDTH, 7);
     draw_scene_box(grid, frame, LineStyle::Double);
-    draw_scene_horizontal_line(grid, frame.x, frame.y + 3, frame.width, LineStyle::Heavy);
+    draw_scene_horizontal_line(
+        grid,
+        IVec2::new(frame.x, frame.y + 3),
+        frame.width,
+        LineStyle::Heavy,
+    );
     let vertical_lines = [
         (frame.x + 4, LineStyle::Single),
         (frame.x + 8, LineStyle::Heavy),
     ];
     for (x, style) in vertical_lines {
-        draw_scene_vertical_line(grid, x, frame.y, frame.height, style);
+        draw_scene_vertical_line(grid, IVec2::new(x, frame.y), frame.height, style);
     }
 }
 
 fn draw_mixed_corners(grid: &mut GridCanvas, text: &mut TextLayer) {
-    text.label(0, CORNERS_LABEL_ROW, "Mixed corners");
+    text.label(IVec2::new(0, CORNERS_LABEL_ROW), "Mixed corners");
     for (name, rectangle, top_and_bottom, sides) in mixed_corner_boxes() {
         draw_mixed_corner_box(grid, rectangle, top_and_bottom, sides);
         text.label(
-            rectangle.x.cast_unsigned(),
-            rectangle.y.cast_unsigned() + BOX_HEIGHT,
+            IVec2::new(rectangle.x, rectangle.y + BOX_HEIGHT_ROWS),
             &name,
         );
     }
@@ -142,7 +155,7 @@ fn mixed_corner_boxes() -> impl Iterator<Item = (String, CellRectangle, LineStyl
             .filter(move |sides| sides.1 != top_and_bottom.1)
             .map(move |sides| (top_and_bottom, sides))
     });
-    (0u32..).zip(pairs).map(
+    (0i32..).zip(pairs).map(
         |(index, ((top_and_bottom_name, top_and_bottom), (sides_name, sides)))| {
             let column = index % CORNERS_PER_ROW;
             let band = index / CORNERS_PER_ROW;
@@ -151,8 +164,8 @@ fn mixed_corner_boxes() -> impl Iterator<Item = (String, CellRectangle, LineStyl
                 sides_name.to_lowercase()
             );
             let rectangle = CellRectangle::new(
-                (column * CORNERS_COLUMN_PITCH).cast_signed(),
-                (CORNERS_FIRST_ROW + band * CORNERS_ROW_PITCH).cast_signed(),
+                column * CORNERS_COLUMN_PITCH,
+                CORNERS_FIRST_ROW + band * CORNERS_ROW_PITCH,
                 BOX_WIDTH,
                 BOX_HEIGHT,
             );
@@ -213,11 +226,11 @@ mod tests {
         let boxes: Vec<_> = mixed_corner_boxes().collect();
         assert_eq!(boxes.len(), 6);
         for (name, rectangle, _, _) in boxes {
-            let (left, top) = (rectangle.x.cast_unsigned(), rectangle.y.cast_unsigned());
-            let right = left + rectangle.width - 1;
-            let bottom = top + rectangle.height - 1;
+            let (left, top) = (rectangle.x, rectangle.y);
+            let right = left + rectangle.width.cast_signed() - 1;
+            let bottom = top + rectangle.height.cast_signed() - 1;
             for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
-                let glyph = grid.get(x, y).map(|cell| cell.glyph);
+                let glyph = grid.get(IVec2::new(x, y)).map(|cell| cell.glyph);
                 assert!(
                     glyph.is_some_and(is_corner_glyph),
                     "{name}: corner {x},{y} is {glyph:?}"

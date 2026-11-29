@@ -171,14 +171,16 @@ impl TerminalGrid {
         self.cells.len() == self.width as usize * self.height as usize
     }
 
-    /// The cell at `x` (left to right) and `y` (top to bottom), or `None` outside the grid.
-    pub fn get(&self, x: u32, y: u32) -> Option<&Cell> {
-        self.index_of(x, y).and_then(|index| self.cells.get(index))
+    /// The cell at `position` (x counts left to right, y top to bottom, both from 0), or `None`
+    /// outside the grid, including at negative positions.
+    pub fn get(&self, position: IVec2) -> Option<&Cell> {
+        self.index_of(position)
+            .and_then(|index| self.cells.get(index))
     }
 
-    /// Replaces the cell at `x`, `y`. Returns `false` and changes nothing outside the grid.
-    pub(super) fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
-        match self.classify_edit(x, y, &cell) {
+    /// Replaces the cell at `position`. Returns `false` and changes nothing outside the grid.
+    pub(super) fn set(&mut self, position: IVec2, cell: Cell) -> bool {
+        match self.classify_edit(position, &cell) {
             CellEdit::OutsideGrid => false,
             CellEdit::Unchanged => true,
             CellEdit::Changed(index) => {
@@ -190,9 +192,9 @@ impl TerminalGrid {
         }
     }
 
-    /// Looks up what setting `cell` at `x`, `y` would do, so callers can skip no-op writes.
-    pub(super) fn classify_edit(&self, x: u32, y: u32, cell: &Cell) -> CellEdit {
-        let Some(index) = self.index_of(x, y) else {
+    /// Looks up what setting `cell` at `position` would do, so callers can skip no-op writes.
+    pub(super) fn classify_edit(&self, position: IVec2, cell: &Cell) -> CellEdit {
+        let Some(index) = self.index_of(position) else {
             return CellEdit::OutsideGrid;
         };
         match self.cells.get(index) {
@@ -202,20 +204,25 @@ impl TerminalGrid {
         }
     }
 
-    /// Writes `text` starting at `x`, `y`, clipping at the right edge.
+    /// Writes `text` starting at `position`, showing only the part that is inside the grid.
     ///
     /// Returns how many cells were written.
     pub(super) fn write_text(
         &mut self,
-        x: u32,
-        y: u32,
+        position: IVec2,
         text: &str,
         foreground: Color,
         background: Color,
     ) -> usize {
-        write_text_with(x, y, text, foreground, background, |column, row, cell| {
-            self.set(column, row, cell)
-        })
+        let size = UVec2::new(self.width, self.height);
+        write_text_with(
+            size,
+            position,
+            text,
+            foreground,
+            background,
+            |cell_position, cell| self.set(cell_position, cell),
+        )
     }
 
     /// Changes the size to `width` by `height`, moving the old cell at `x`, `y` to
@@ -229,7 +236,7 @@ impl TerminalGrid {
             for column in columns.clone() {
                 let new_column = shifted(column, shift.x);
                 let new_row = shifted(row, shift.y);
-                let old_index = self.index_of(column, row);
+                let old_index = self.index_of_unsigned(column, row);
                 let new_index = new_row as usize * width as usize + new_column as usize;
                 if let (Some(&moved), Some(slot)) = (
                     old_index.and_then(|index| self.cells.get(index)),
@@ -250,7 +257,14 @@ impl TerminalGrid {
         self.cells.pop();
     }
 
-    fn index_of(&self, x: u32, y: u32) -> Option<usize> {
+    /// The row-major index of `position`, or `None` when it is negative or outside the grid.
+    fn index_of(&self, position: IVec2) -> Option<usize> {
+        let x = u32::try_from(position.x).ok()?;
+        let y = u32::try_from(position.y).ok()?;
+        self.index_of_unsigned(x, y)
+    }
+
+    fn index_of_unsigned(&self, x: u32, y: u32) -> Option<usize> {
         if x >= self.width || y >= self.height {
             return None;
         }
@@ -280,20 +294,35 @@ fn shifted(coordinate: u32, shift: i32) -> u32 {
 }
 
 /// The one text-writing loop, shared by every type that edits cells.
+///
+/// Characters left of the grid are skipped, writing stops at the right edge, and a row outside the
+/// grid writes nothing. Column math runs in `i64`, so no start position overflows.
 fn write_text_with(
-    x: u32,
-    y: u32,
+    size: UVec2,
+    position: IVec2,
     text: &str,
     foreground: Color,
     background: Color,
-    mut set_cell: impl FnMut(u32, u32, Cell) -> bool,
+    mut set_cell: impl FnMut(IVec2, Cell) -> bool,
 ) -> usize {
+    let row_inside = u32::try_from(position.y).is_ok_and(|row| row < size.y);
+    if !row_inside {
+        return 0;
+    }
     let mut written = 0;
-    for (offset, glyph) in (0u32..).zip(text.chars()) {
-        let Some(column) = x.checked_add(offset) else {
+    for (offset, glyph) in (0i64..).zip(text.chars()) {
+        let column = i64::from(position.x) + offset;
+        if column < 0 {
+            continue;
+        }
+        if column >= i64::from(size.x) {
+            break;
+        }
+        let Ok(column) = i32::try_from(column) else {
             break;
         };
-        if !set_cell(column, y, Cell::new(glyph, foreground, background)) {
+        let cell = Cell::new(glyph, foreground, background);
+        if !set_cell(IVec2::new(column, position.y), cell) {
             break;
         }
         written += 1;
@@ -329,28 +358,30 @@ impl GridCanvas {
         self.grid.height()
     }
 
-    /// The cell at `x` (left to right) and `y` (top to bottom), or `None` outside the canvas.
-    pub fn get(&self, x: u32, y: u32) -> Option<&Cell> {
-        self.grid.get(x, y)
+    /// The cell at `position` (x counts left to right, y top to bottom, both from 0), or `None`
+    /// outside the canvas, including at negative positions.
+    pub fn get(&self, position: IVec2) -> Option<&Cell> {
+        self.grid.get(position)
     }
 
-    /// Replaces the cell at `x`, `y`. Returns `false` and changes nothing outside the canvas.
-    pub fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
-        self.grid.set(x, y, cell)
+    /// Replaces the cell at `position`. Returns `false` and changes nothing outside the canvas.
+    pub fn set(&mut self, position: IVec2, cell: Cell) -> bool {
+        self.grid.set(position, cell)
     }
 
-    /// Writes `text` starting at `x`, `y`, clipping at the right edge.
+    /// Writes `text` starting at `position`, showing only the part that is inside the canvas: text
+    /// that starts left of the canvas loses its first characters, and it is clipped at the right
+    /// edge. A row outside the canvas writes nothing.
     ///
     /// Returns how many cells were written.
     pub fn write_text(
         &mut self,
-        x: u32,
-        y: u32,
+        position: IVec2,
         text: &str,
         foreground: Color,
         background: Color,
     ) -> usize {
-        self.grid.write_text(x, y, text, foreground, background)
+        self.grid.write_text(position, text, foreground, background)
     }
 
     #[cfg_attr(
@@ -495,39 +526,47 @@ impl GridWriterItem<'_, '_> {
         self.grid.height()
     }
 
-    /// The cell at `x` (left to right) and `y` (top to bottom), or `None` outside the grid.
-    pub fn get(&self, x: u32, y: u32) -> Option<&Cell> {
-        self.grid.get(x, y)
+    /// The cell at `position` (x counts left to right, y top to bottom, both from 0), or `None`
+    /// outside the grid, including at negative positions.
+    pub fn get(&self, position: IVec2) -> Option<&Cell> {
+        self.grid.get(position)
     }
 
-    /// Replaces the cell at `x`, `y`. Returns `false` and changes nothing outside the grid.
-    pub fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
-        match self.grid.classify_edit(x, y, &cell) {
+    /// Replaces the cell at `position`. Returns `false` and changes nothing outside the grid.
+    pub fn set(&mut self, position: IVec2, cell: Cell) -> bool {
+        match self.grid.classify_edit(position, &cell) {
             CellEdit::OutsideGrid => false,
             CellEdit::Unchanged => true,
             CellEdit::Changed(index) => {
                 let cell_count = self.grid.cells().len();
-                self.grid.set(x, y, cell);
+                self.grid.set(position, cell);
                 self.dirty_cells.record(index, cell_count);
                 true
             }
         }
     }
 
-    /// Writes `text` starting at `x`, `y`, clipping at the right edge.
+    /// Writes `text` starting at `position`, showing only the part that is inside the grid: text
+    /// that starts left of the grid loses its first characters, and it is clipped at the right
+    /// edge. A row outside the grid writes nothing.
     ///
     /// Returns how many cells were written.
     pub fn write_text(
         &mut self,
-        x: u32,
-        y: u32,
+        position: IVec2,
         text: &str,
         foreground: Color,
         background: Color,
     ) -> usize {
-        write_text_with(x, y, text, foreground, background, |column, row, cell| {
-            self.set(column, row, cell)
-        })
+        let size = UVec2::new(self.grid.width(), self.grid.height());
+        write_text_with(
+            size,
+            position,
+            text,
+            foreground,
+            background,
+            |cell_position, cell| self.set(cell_position, cell),
+        )
     }
 
     #[cfg_attr(
@@ -602,16 +641,16 @@ mod tests {
     /// A 3 by 2 canvas holding `abc` over `def`.
     fn letter_canvas() -> GridCanvas {
         let mut canvas = GridCanvas::new(3, 2, Cell::default());
-        canvas.write_text(0, 0, "abc", Color::WHITE, Color::BLACK);
-        canvas.write_text(0, 1, "def", Color::WHITE, Color::BLACK);
+        canvas.write_text(IVec2::ZERO, "abc", Color::WHITE, Color::BLACK);
+        canvas.write_text(IVec2::new(0, 1), "def", Color::WHITE, Color::BLACK);
         canvas
     }
 
     fn rows_of(canvas: &GridCanvas) -> Vec<String> {
-        (0..canvas.height())
+        (0..canvas.height().cast_signed())
             .map(|y| {
-                (0..canvas.width())
-                    .map(|x| canvas.get(x, y).map_or('?', |cell| cell.glyph))
+                (0..canvas.width().cast_signed())
+                    .map(|x| canvas.get(IVec2::new(x, y)).map_or('?', |cell| cell.glyph))
                     .collect()
             })
             .collect()
@@ -704,26 +743,40 @@ mod tests {
             .expect("system runs");
         assert_eq!(pending_of(&world, entity), PendingCells::All);
         let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
-        assert_eq!(grid.get(0, 0).map(|cell| cell.glyph), Some(FILL_GLYPH));
+        assert_eq!(
+            grid.get(IVec2::ZERO).map(|cell| cell.glyph),
+            Some(FILL_GLYPH)
+        );
     }
 
     #[test]
     fn index_is_row_major_from_the_top() {
         let mut grid = TerminalGrid::new(3, 2, Cell::default());
-        assert!(grid.set(2, 1, marked_cell('x')));
+        assert!(grid.set(IVec2::new(2, 1), marked_cell('x')));
         assert_eq!(grid.cells()[5].glyph, 'x');
-        assert_eq!(grid.get(2, 1).map(|cell| cell.glyph), Some('x'));
-        assert!(grid.set(0, 0, marked_cell('t')));
+        assert_eq!(grid.get(IVec2::new(2, 1)).map(|cell| cell.glyph), Some('x'));
+        assert!(grid.set(IVec2::ZERO, marked_cell('t')));
         assert_eq!(grid.cells()[0].glyph, 't');
     }
 
     #[test]
     fn out_of_bounds_is_rejected() {
         let mut grid = TerminalGrid::new(3, 2, Cell::default());
-        assert!(!grid.set(3, 0, marked_cell('x')));
-        assert!(!grid.set(0, 2, marked_cell('x')));
-        assert!(grid.get(3, 0).is_none());
-        assert!(grid.get(0, 2).is_none());
+        let outside = [
+            IVec2::new(3, 0),
+            IVec2::new(0, 2),
+            IVec2::new(-1, 0),
+            IVec2::new(0, -1),
+            IVec2::new(-1, -1),
+            IVec2::MIN,
+            IVec2::MAX,
+            IVec2::new(i32::MIN, 0),
+            IVec2::new(0, i32::MAX),
+        ];
+        for position in outside {
+            assert!(!grid.set(position, marked_cell('x')), "{position}");
+            assert!(grid.get(position).is_none(), "{position}");
+        }
         assert!(grid.cells().iter().all(|cell| cell.glyph == ' '));
     }
 
@@ -739,33 +792,68 @@ mod tests {
     #[test]
     fn write_text_clips_at_right_edge() {
         let mut grid = TerminalGrid::new(4, 2, Cell::default());
-        let written = grid.write_text(2, 0, "abcd", Color::WHITE, Color::BLACK);
+        let written = grid.write_text(IVec2::new(2, 0), "abcd", Color::WHITE, Color::BLACK);
         assert_eq!(written, 2);
-        assert_eq!(grid.get(2, 0).map(|cell| cell.glyph), Some('a'));
-        assert_eq!(grid.get(3, 0).map(|cell| cell.glyph), Some('b'));
-        assert_eq!(grid.get(0, 1).map(|cell| cell.glyph), Some(' '));
+        assert_eq!(grid.get(IVec2::new(2, 0)).map(|cell| cell.glyph), Some('a'));
+        assert_eq!(grid.get(IVec2::new(3, 0)).map(|cell| cell.glyph), Some('b'));
+        assert_eq!(grid.get(IVec2::new(0, 1)).map(|cell| cell.glyph), Some(' '));
     }
 
     #[test]
     fn write_text_below_the_grid_writes_nothing() {
         let mut grid = TerminalGrid::new(4, 2, Cell::default());
-        assert_eq!(grid.write_text(0, 2, "abc", Color::WHITE, Color::BLACK), 0);
+        let written = grid.write_text(IVec2::new(0, 2), "abc", Color::WHITE, Color::BLACK);
+        assert_eq!(written, 0);
+        let written = grid.write_text(IVec2::new(0, -1), "abc", Color::WHITE, Color::BLACK);
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn write_text_starting_left_of_the_grid_shows_the_tail() {
+        let mut grid = TerminalGrid::new(4, 2, Cell::default());
+        let written = grid.write_text(IVec2::new(-2, 1), "abcdef", Color::WHITE, Color::BLACK);
+        assert_eq!(written, 4);
+        let row: String = grid.cells()[4..].iter().map(|cell| cell.glyph).collect();
+        assert_eq!(row, "cdef");
+        let written = grid.write_text(IVec2::new(-3, 0), "abcd", Color::WHITE, Color::BLACK);
+        assert_eq!(written, 1);
+        assert_eq!(grid.cells()[0].glyph, 'd');
+    }
+
+    #[test]
+    fn write_text_far_outside_the_grid_writes_nothing() {
+        let mut grid = TerminalGrid::new(4, 2, Cell::default());
+        for position in [
+            IVec2::new(i32::MIN, 0),
+            IVec2::new(i32::MAX, 0),
+            IVec2::new(0, i32::MIN),
+            IVec2::new(0, i32::MAX),
+            IVec2::MIN,
+            IVec2::MAX,
+        ] {
+            let written = grid.write_text(position, "abc", Color::WHITE, Color::BLACK);
+            assert_eq!(written, 0, "{position}");
+        }
+        assert!(grid.cells().iter().all(|cell| cell.glyph == ' '));
     }
 
     #[test]
     fn canvas_builds_the_same_cells_as_the_equivalent_writes() {
         let mut canvas = GridCanvas::new(4, 2, Cell::default());
-        assert!(canvas.set(0, 1, marked_cell('z')));
-        assert!(!canvas.set(4, 0, marked_cell('q')));
+        assert!(canvas.set(IVec2::new(0, 1), marked_cell('z')));
+        assert!(!canvas.set(IVec2::new(4, 0), marked_cell('q')));
         assert_eq!(
-            canvas.write_text(2, 0, "abcd", Color::WHITE, Color::BLACK),
+            canvas.write_text(IVec2::new(2, 0), "abcd", Color::WHITE, Color::BLACK),
             2
         );
         let mut expected = TerminalGrid::new(4, 2, Cell::default());
-        expected.set(0, 1, marked_cell('z'));
-        expected.write_text(2, 0, "abcd", Color::WHITE, Color::BLACK);
+        expected.set(IVec2::new(0, 1), marked_cell('z'));
+        expected.write_text(IVec2::new(2, 0), "abcd", Color::WHITE, Color::BLACK);
         assert_eq!((canvas.width(), canvas.height()), (4, 2));
-        assert_eq!(canvas.get(2, 0).map(|cell| cell.glyph), Some('a'));
+        assert_eq!(
+            canvas.get(IVec2::new(2, 0)).map(|cell| cell.glyph),
+            Some('a')
+        );
         let built = TerminalGrid::from(canvas);
         assert_eq!(built.cells(), expected.cells());
         assert!(built.is_consistent());
@@ -815,13 +903,13 @@ mod tests {
         world
             .run_system_once(|mut writers: Query<GridWriter>| {
                 for mut writer in &mut writers {
-                    assert!(writer.set(2, 1, marked_cell('x')));
+                    assert!(writer.set(IVec2::new(2, 1), marked_cell('x')));
                 }
             })
             .expect("system runs");
         assert_eq!(pending_of(&world, entity), PendingCells::Indices(vec![5]));
         let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
-        assert_eq!(grid.get(2, 1).map(|cell| cell.glyph), Some('x'));
+        assert_eq!(grid.get(IVec2::new(2, 1)).map(|cell| cell.glyph), Some('x'));
     }
 
     #[test]
@@ -831,10 +919,11 @@ mod tests {
         world
             .run_system_once(|mut writers: Query<GridWriter>| {
                 for mut writer in &mut writers {
-                    assert!(writer.set(1, 1, Cell::default()));
-                    assert!(!writer.set(3, 0, marked_cell('x')));
+                    assert!(writer.set(IVec2::new(1, 1), Cell::default()));
+                    assert!(!writer.set(IVec2::new(3, 0), marked_cell('x')));
+                    assert!(!writer.set(IVec2::new(-1, 0), marked_cell('x')));
                     assert_eq!(
-                        writer.write_text(0, 2, "abc", Color::WHITE, Color::BLACK),
+                        writer.write_text(IVec2::new(0, 2), "abc", Color::WHITE, Color::BLACK),
                         0
                     );
                 }
@@ -854,12 +943,15 @@ mod tests {
             .run_system_once(|mut writers: Query<GridWriter>| {
                 for mut writer in &mut writers {
                     assert_eq!(
-                        writer.write_text(4, 0, "abc", Color::WHITE, Color::BLACK),
+                        writer.write_text(IVec2::new(4, 0), "abc", Color::WHITE, Color::BLACK),
                         2
                     );
                     assert_eq!(writer.width(), 6);
                     assert_eq!(writer.height(), 2);
-                    assert_eq!(writer.get(4, 0).map(|cell| cell.glyph), Some('a'));
+                    assert_eq!(
+                        writer.get(IVec2::new(4, 0)).map(|cell| cell.glyph),
+                        Some('a')
+                    );
                 }
             })
             .expect("system runs");

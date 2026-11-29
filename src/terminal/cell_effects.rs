@@ -737,7 +737,7 @@ impl EffectedLayer {
                     .get(index)
                     .copied()
                     .flatten()
-                    .or_else(|| grid.get(x, y).copied())
+                    .or_else(|| grid.get(grid_cell).copied())
                 else {
                     continue;
                 };
@@ -907,7 +907,7 @@ pub(crate) fn drawn_cells(
                 .get(index)
                 .copied()
                 .flatten()
-                .or_else(|| grid.get(x, row).copied())
+                .or_else(|| grid.get(super::draw::cell_position(x, row)).copied())
         })
         .collect()
 }

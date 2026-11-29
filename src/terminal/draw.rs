@@ -164,17 +164,18 @@ pub trait DrawTarget {
     /// Height in cells.
     fn height(&self) -> u32;
 
-    /// The cell at `x`, `y`, or `None` outside the grid.
-    fn get(&self, x: u32, y: u32) -> Option<&Cell>;
+    /// The cell at `position` (x counts left to right, y top to bottom, both from 0), or `None`
+    /// outside the grid, including at negative positions.
+    fn get(&self, position: IVec2) -> Option<&Cell>;
 
-    /// Replaces the cell at `x`, `y`. Returns `false` and changes nothing outside the grid.
-    fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool;
+    /// Replaces the cell at `position`. Returns `false` and changes nothing outside the grid.
+    fn set(&mut self, position: IVec2, cell: Cell) -> bool;
 
     /// Sets every cell of `rectangle` to `cell`. Parts outside the grid, including parts left of
     /// or above it, are skipped.
     fn fill_rectangle(&mut self, rectangle: CellRectangle, cell: Cell) {
-        for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
-            self.set(x, y, cell);
+        for position in visible_cells(rectangle, self.width(), self.height()) {
+            self.set(position, cell);
         }
     }
 
@@ -190,9 +191,9 @@ pub trait DrawTarget {
         if amount <= 0.0 {
             return;
         }
-        for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
-            if let Some(cell) = self.get(x, y).copied() {
-                self.set(x, y, dim_cell(cell, amount));
+        for position in visible_cells(rectangle, self.width(), self.height()) {
+            if let Some(cell) = self.get(position).copied() {
+                self.set(position, dim_cell(cell, amount));
             }
         }
     }
@@ -221,10 +222,10 @@ pub trait DrawTarget {
             rectangle.height
         };
         let filled_total = filled_eighths(fill, u64::from(length) * EIGHTHS_PER_CELL);
-        for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
-            let position = position_along_bar(rectangle, direction, x, y);
-            let eighths = eighths_in_cell(filled_total, position);
-            self.set(x, y, bar_cell(direction, eighths, filled, empty));
+        for position in visible_cells(rectangle, self.width(), self.height()) {
+            let distance = position_along_bar(rectangle, direction, position);
+            let eighths = eighths_in_cell(filled_total, distance);
+            self.set(position, bar_cell(direction, eighths, filled, empty));
         }
     }
 
@@ -240,7 +241,7 @@ pub trait DrawTarget {
         let mut cells = line_cells(start, end, steps);
         cells.skip_to_inside(self.width(), self.height());
         for position in cells {
-            self.set(position.x.cast_unsigned(), position.y.cast_unsigned(), cell);
+            self.set(position, cell);
         }
     }
 
@@ -251,11 +252,11 @@ pub trait DrawTarget {
     /// visited, so a huge or infinite radius costs no more than the grid's size.
     fn draw_shape<S: CellShape>(&mut self, shape: S, fill: ShapeFill, cell: Cell) {
         for position in shape_cells_within(shape, fill, self.width(), self.height()) {
-            self.set(position.x.cast_unsigned(), position.y.cast_unsigned(), cell);
+            self.set(position, cell);
         }
     }
 
-    /// Draws a horizontal line of `length` cells starting at `x`, `y` and going right.
+    /// Draws a horizontal line of `length` cells starting at `start` and going right.
     ///
     /// Merges into box-drawing glyphs already in the cells, and replaces anything else.
     ///
@@ -265,8 +266,7 @@ pub trait DrawTarget {
     /// with a full arm toward the left edge. A line above or below the grid draws nothing.
     fn draw_horizontal_line(
         &mut self,
-        x: i32,
-        y: i32,
+        start: IVec2,
         length: u32,
         style: LineStyle,
         foreground: Color,
@@ -274,8 +274,8 @@ pub trait DrawTarget {
     ) {
         draw_line_on(
             self,
-            x,
-            y,
+            start.x,
+            start.y,
             length,
             Axis::Horizontal,
             LinePaint {
@@ -286,7 +286,7 @@ pub trait DrawTarget {
         );
     }
 
-    /// Draws a vertical line of `length` cells starting at `x`, `y` and going down.
+    /// Draws a vertical line of `length` cells starting at `start` and going down.
     ///
     /// Merges into box-drawing glyphs already in the cells, and replaces anything else.
     ///
@@ -296,8 +296,7 @@ pub trait DrawTarget {
     /// a full arm toward the top edge. A line left or right of the grid draws nothing.
     fn draw_vertical_line(
         &mut self,
-        x: i32,
-        y: i32,
+        start: IVec2,
         length: u32,
         style: LineStyle,
         foreground: Color,
@@ -305,8 +304,8 @@ pub trait DrawTarget {
     ) {
         draw_line_on(
             self,
-            x,
-            y,
+            start.x,
+            start.y,
             length,
             Axis::Vertical,
             LinePaint {
@@ -376,7 +375,7 @@ pub trait DrawTarget {
     fn clear(&mut self, fill: Cell) {
         for y in 0..self.height() {
             for x in 0..self.width() {
-                self.set(x, y, fill);
+                self.set(cell_position(x, y), fill);
             }
         }
     }
@@ -409,8 +408,10 @@ pub trait DrawTarget {
                 let source_column = source_coordinate(x, shift.x, &columns);
                 let moved = source_column
                     .zip(source_row)
-                    .and_then(|(source_x, source_y)| self.get(source_x, source_y).copied());
-                self.set(x, y, moved.unwrap_or(fill));
+                    .and_then(|(source_x, source_y)| {
+                        self.get(cell_position(source_x, source_y)).copied()
+                    });
+                self.set(cell_position(x, y), moved.unwrap_or(fill));
             }
         }
     }
@@ -428,11 +429,11 @@ pub trait DrawTarget {
         direction: GradientDirection,
         part: CellColorPart,
     ) {
-        for (x, y) in visible_cells(rectangle, self.width(), self.height()) {
-            let Some(cell) = self.get(x, y).copied() else {
+        for position in visible_cells(rectangle, self.width(), self.height()) {
+            let Some(cell) = self.get(position).copied() else {
                 continue;
             };
-            let color = gradient.sample(gradient_position(rectangle, direction, x, y));
+            let color = gradient.sample(gradient_position(rectangle, direction, position));
             let painted = match part {
                 CellColorPart::Foreground => Cell {
                     foreground: color,
@@ -448,7 +449,7 @@ pub trait DrawTarget {
                     ..cell
                 },
             };
-            self.set(x, y, painted);
+            self.set(position, painted);
         }
     }
 
@@ -695,10 +696,11 @@ fn write_placements<T: DrawTarget + ?Sized>(
         ) else {
             continue;
         };
-        let Some(existing) = target.get(x, y).copied() else {
+        let position = cell_position(x, y);
+        let Some(existing) = target.get(position).copied() else {
             continue;
         };
-        target.set(x, y, paint.painted_cell(placed, total, existing));
+        target.set(position, paint.painted_cell(placed, total, existing));
     }
 }
 
@@ -725,8 +727,17 @@ fn set_window_cell<T: DrawTarget + ?Sized>(
 /// Sets the cell at `column`, `y` unless `column` lies outside the grid.
 fn set_if_on_grid<T: DrawTarget + ?Sized>(target: &mut T, column: i64, y: u32, cell: Cell) {
     if let Some(x) = position_on_grid(column, target.width()) {
-        target.set(x, y, cell);
+        target.set(cell_position(x, y), cell);
     }
+}
+
+/// The position of column `x` and row `y`, which must already lie on a grid. A coordinate above
+/// `i32::MAX` saturates, which lies off every grid that can be stored, so the edit is rejected.
+pub(super) fn cell_position(x: u32, y: u32) -> IVec2 {
+    IVec2::new(
+        i32::try_from(x).unwrap_or(i32::MAX),
+        i32::try_from(y).unwrap_or(i32::MAX),
+    )
 }
 
 /// The values of `range`, from the last to the first when `descending`.
@@ -749,18 +760,17 @@ fn source_coordinate(destination: u32, shift: i32, range: &Range<u32>) -> Option
         .filter(|source| range.contains(source))
 }
 
-/// The gradient position (0.0 to 1.0) of the center of cell `x`, `y`, counted along the whole
-/// rectangle whether or not its start is on the grid.
+/// The gradient position (0.0 to 1.0) of the center of the cell at `position`, counted along the
+/// whole rectangle whether or not its start is on the grid.
 ///
-/// `x` and `y` must lie inside `rectangle`, which then has a width and height of at least 1.
+/// `position` must lie inside `rectangle`, which then has a width and height of at least 1.
 fn gradient_position(
     rectangle: CellRectangle,
     direction: GradientDirection,
-    x: u32,
-    y: u32,
+    position: IVec2,
 ) -> f32 {
-    let from_left = i64::from(x) - i64::from(rectangle.x);
-    let from_top = i64::from(y) - i64::from(rectangle.y);
+    let from_left = i64::from(position.x) - i64::from(rectangle.x);
+    let from_top = i64::from(position.y) - i64::from(rectangle.y);
     let (distance, length) = match direction {
         GradientDirection::LeftToRight => (from_left, rectangle.width),
         GradientDirection::RightToLeft => {
@@ -783,12 +793,12 @@ impl DrawTarget for GridCanvas {
         GridCanvas::height(self)
     }
 
-    fn get(&self, x: u32, y: u32) -> Option<&Cell> {
-        GridCanvas::get(self, x, y)
+    fn get(&self, position: IVec2) -> Option<&Cell> {
+        GridCanvas::get(self, position)
     }
 
-    fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
-        GridCanvas::set(self, x, y, cell)
+    fn set(&mut self, position: IVec2, cell: Cell) -> bool {
+        GridCanvas::set(self, position, cell)
     }
 }
 
@@ -801,24 +811,20 @@ impl DrawTarget for GridWriterItem<'_, '_> {
         GridWriterItem::height(self)
     }
 
-    fn get(&self, x: u32, y: u32) -> Option<&Cell> {
-        GridWriterItem::get(self, x, y)
+    fn get(&self, position: IVec2) -> Option<&Cell> {
+        GridWriterItem::get(self, position)
     }
 
-    fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
-        GridWriterItem::set(self, x, y, cell)
+    fn set(&mut self, position: IVec2, cell: Cell) -> bool {
+        GridWriterItem::set(self, position, cell)
     }
 }
 
-/// Coordinates of the cells of `rectangle` that lie inside a `width` by `height` grid.
-fn visible_cells(
-    rectangle: CellRectangle,
-    width: u32,
-    height: u32,
-) -> impl Iterator<Item = (u32, u32)> {
+/// Positions of the cells of `rectangle` that lie inside a `width` by `height` grid.
+fn visible_cells(rectangle: CellRectangle, width: u32, height: u32) -> impl Iterator<Item = IVec2> {
     let columns = visible_range(i64::from(rectangle.x), rectangle.last_column() + 1, width);
     visible_range(i64::from(rectangle.y), rectangle.last_row() + 1, height)
-        .flat_map(move |y| columns.clone().map(move |x| (x, y)))
+        .flat_map(move |y| columns.clone().map(move |x| cell_position(x, y)))
 }
 
 const EIGHTHS_PER_CELL: u64 = 8;
@@ -844,10 +850,10 @@ fn filled_eighths(fill: f32, total_eighths: u64) -> u64 {
 /// Zero-based distance in cells from the edge the bar starts at, counted along the whole bar
 /// whether or not its start is on the grid.
 ///
-/// `x` and `y` must lie inside `rectangle`.
-fn position_along_bar(rectangle: CellRectangle, direction: BarDirection, x: u32, y: u32) -> u64 {
-    let from_left = i64::from(x) - i64::from(rectangle.x);
-    let from_top = i64::from(y) - i64::from(rectangle.y);
+/// `position` must lie inside `rectangle`.
+fn position_along_bar(rectangle: CellRectangle, direction: BarDirection, position: IVec2) -> u64 {
+    let from_left = i64::from(position.x) - i64::from(rectangle.x);
+    let from_top = i64::from(position.y) - i64::from(rectangle.y);
     let distance = match direction {
         BarDirection::LeftToRight => from_left,
         BarDirection::RightToLeft => i64::from(rectangle.width) - 1 - from_left,
@@ -1443,7 +1449,8 @@ fn draw_line_cell<T: DrawTarget + ?Sized>(
     contribution: Contribution,
     paint: LinePaint,
 ) {
-    let Some(existing) = target.get(x, y).copied() else {
+    let position = cell_position(x, y);
+    let Some(existing) = target.get(position).copied() else {
         return;
     };
     let existing_arms = decode_glyph(existing.glyph);
@@ -1454,7 +1461,10 @@ fn draw_line_cell<T: DrawTarget + ?Sized>(
     };
     let merged = existing_arms.map_or(drawn, |old| old.merged_with(drawn));
     let glyph = glyph_for_merged_arms(merged, existing_arms, drawn, paint.style, existing.glyph);
-    target.set(x, y, Cell::new(glyph, paint.foreground, paint.background));
+    target.set(
+        position,
+        Cell::new(glyph, paint.foreground, paint.background),
+    );
 }
 
 fn glyph_for_merged_arms(
@@ -1493,7 +1503,11 @@ mod tests {
 
     fn row_text(canvas: &GridCanvas, y: u32) -> String {
         (0..canvas.width())
-            .map(|x| canvas.get(x, y).map_or('?', |cell| cell.glyph))
+            .map(|x| {
+                canvas
+                    .get(cell_position(x, y))
+                    .map_or('?', |cell| cell.glyph)
+            })
             .collect()
     }
 
@@ -1516,11 +1530,13 @@ mod tests {
         length: u32,
         style: LineStyle,
     ) {
-        canvas.draw_horizontal_line(x, y, length, style, Color::WHITE, Color::BLACK);
+        let start = IVec2::new(x, y);
+        canvas.draw_horizontal_line(start, length, style, Color::WHITE, Color::BLACK);
     }
 
     fn vertical_line_with(canvas: &mut GridCanvas, x: i32, y: i32, length: u32, style: LineStyle) {
-        canvas.draw_vertical_line(x, y, length, style, Color::WHITE, Color::BLACK);
+        let start = IVec2::new(x, y);
+        canvas.draw_vertical_line(start, length, style, Color::WHITE, Color::BLACK);
     }
 
     #[test]
@@ -1571,7 +1587,7 @@ mod tests {
     #[test]
     fn a_double_line_end_over_a_half_line_joins_it_with_a_custom_junction() {
         let mut canvas = blank_canvas(3, 1);
-        canvas.set(0, 0, marked_cell('╴'));
+        canvas.set(IVec2::ZERO, marked_cell('╴'));
         horizontal_line_with(&mut canvas, 0, 0, 3, LineStyle::Double);
         // Single left, double right.
         assert_eq!(row_text(&canvas, 0), "\u{F0006}══");
@@ -1695,9 +1711,15 @@ mod tests {
         let mut canvas = blank_canvas(3, 3);
         vertical_line_with(&mut canvas, 1, 0, 3, LineStyle::Heavy);
         horizontal_line_with(&mut canvas, 0, 1, 2, LineStyle::Double);
-        assert_eq!(canvas.get(1, 1).map(|cell| cell.glyph), Some('\u{F00F8}'));
+        assert_eq!(
+            canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph),
+            Some('\u{F00F8}')
+        );
         horizontal_line_with(&mut canvas, 1, 1, 2, LineStyle::Double);
-        assert_eq!(canvas.get(1, 1).map(|cell| cell.glyph), Some('\u{F00FA}'));
+        assert_eq!(
+            canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph),
+            Some('\u{F00FA}')
+        );
     }
 
     #[test]
@@ -1710,7 +1732,8 @@ mod tests {
                 let mut vertical_last = blank_canvas(3, 3);
                 horizontal_line_with(&mut vertical_last, 0, 1, 3, horizontal);
                 vertical_line_with(&mut vertical_last, 1, 0, 3, vertical);
-                let center = |canvas: &GridCanvas| canvas.get(1, 1).map(|cell| cell.glyph);
+                let center =
+                    |canvas: &GridCanvas| canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph);
                 assert_eq!(
                     center(&horizontal_last),
                     Some(expected_center(horizontal, vertical)),
@@ -1728,7 +1751,7 @@ mod tests {
     #[test]
     fn a_line_over_empty_space_is_full_width_and_replaces_text() {
         let mut canvas = blank_canvas(5, 1);
-        canvas.write_text(0, 0, "abcde", Color::WHITE, Color::BLACK);
+        canvas.write_text(IVec2::ZERO, "abcde", Color::WHITE, Color::BLACK);
         horizontal_line_with(&mut canvas, 0, 0, 5, LineStyle::Double);
         assert_eq!(row_text(&canvas, 0), "═════");
     }
@@ -1736,7 +1759,7 @@ mod tests {
     #[test]
     fn single_box_outline_leaves_the_interior_alone() {
         let mut canvas = blank_canvas(6, 4);
-        canvas.set(2, 1, marked_cell('x'));
+        canvas.set(IVec2::new(2, 1), marked_cell('x'));
         draw_box_with(
             &mut canvas,
             CellRectangle::new(0, 0, 5, 4),
@@ -1915,7 +1938,10 @@ mod tests {
     }
 
     fn arms_at(canvas: &GridCanvas, x: u32, y: u32) -> Arms {
-        let glyph = canvas.get(x, y).expect("cell is inside the grid").glyph;
+        let glyph = canvas
+            .get(cell_position(x, y))
+            .expect("cell is inside the grid")
+            .glyph;
         decode_glyph(glyph).expect("cell holds a box-drawing glyph")
     }
 
@@ -2018,12 +2044,12 @@ mod tests {
     #[test]
     fn dim_rectangle_zero_changes_nothing_and_one_gives_black() {
         let mut canvas = colored_canvas();
-        let original = *canvas.get(0, 0).expect("cell exists");
+        let original = *canvas.get(IVec2::ZERO).expect("cell exists");
         canvas.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 0.0);
-        assert_eq!(canvas.get(1, 1), Some(&original));
+        assert_eq!(canvas.get(IVec2::new(1, 1)), Some(&original));
         canvas.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 1.0);
         let black = LinearRgba::new(0.0, 0.0, 0.0, 1.0);
-        let dimmed = canvas.get(1, 1).expect("cell exists");
+        let dimmed = canvas.get(IVec2::new(1, 1)).expect("cell exists");
         assert_eq!(dimmed.glyph, 'a');
         assert_eq!(LinearRgba::from(dimmed.foreground), black);
         assert_eq!(LinearRgba::from(dimmed.background), black);
@@ -2033,12 +2059,12 @@ mod tests {
     fn dim_rectangle_keeps_the_glyph_tint() {
         let mut canvas = colored_canvas();
         let own_colors = canvas
-            .get(0, 0)
+            .get(IVec2::ZERO)
             .expect("cell exists")
             .with_tint(GlyphTint::OwnColors);
-        canvas.set(0, 0, own_colors);
+        canvas.set(IVec2::ZERO, own_colors);
         canvas.dim_rectangle(CellRectangle::new(0, 0, 1, 1), 0.5);
-        let dimmed = canvas.get(0, 0).expect("cell exists");
+        let dimmed = canvas.get(IVec2::ZERO).expect("cell exists");
         assert_eq!(dimmed.tint, GlyphTint::OwnColors);
         assert_ne!(dimmed.foreground, own_colors.foreground);
     }
@@ -2047,16 +2073,16 @@ mod tests {
     fn dim_rectangle_clamps_the_amount_and_halves_linear_light() {
         let mut half = colored_canvas();
         half.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 0.5);
-        let foreground = LinearRgba::from(half.get(0, 0).expect("cell exists").foreground);
+        let foreground = LinearRgba::from(half.get(IVec2::ZERO).expect("cell exists").foreground);
         assert!((foreground.red - 0.5).abs() < 1e-6 && (foreground.alpha - 1.0).abs() < 1e-6);
         let mut over = colored_canvas();
         over.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 7.0);
         let mut full = colored_canvas();
         full.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 1.0);
-        assert_eq!(over.get(0, 0), full.get(0, 0));
+        assert_eq!(over.get(IVec2::ZERO), full.get(IVec2::ZERO));
         let mut under = colored_canvas();
         under.dim_rectangle(CellRectangle::new(0, 0, 3, 2), -3.0);
-        assert_eq!(under.get(0, 0), colored_canvas().get(0, 0));
+        assert_eq!(under.get(IVec2::ZERO), colored_canvas().get(IVec2::ZERO));
     }
 
     #[test]
@@ -2069,8 +2095,14 @@ mod tests {
             1.0,
         );
         let untouched = colored_canvas();
-        assert_eq!(canvas.get(1, 1), untouched.get(1, 1));
-        assert_ne!(canvas.get(2, 1), untouched.get(2, 1));
+        assert_eq!(
+            canvas.get(IVec2::new(1, 1)),
+            untouched.get(IVec2::new(1, 1))
+        );
+        assert_ne!(
+            canvas.get(IVec2::new(2, 1)),
+            untouched.get(IVec2::new(2, 1))
+        );
     }
 
     #[test]
@@ -2121,7 +2153,7 @@ mod tests {
             .expect("grid has DirtyCells");
         assert_eq!(dirty.pending(), &PendingCells::Indices(Vec::new()));
         let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
-        assert_eq!(grid.get(0, 0), Some(&black_cell));
+        assert_eq!(grid.get(IVec2::ZERO), Some(&black_cell));
     }
 
     #[test]
@@ -2132,7 +2164,7 @@ mod tests {
             Cell::new('a', Color::srgb(0.5, 0.5, 0.5), Color::srgb(1.0, 0.0, 0.0)),
         );
         canvas.dim_rectangle(CellRectangle::new(0, 0, 1, 1), 0.5);
-        let cell = canvas.get(0, 0).expect("cell exists");
+        let cell = canvas.get(IVec2::ZERO).expect("cell exists");
         assert!(matches!(cell.foreground, Color::Srgba(_)));
         assert!(matches!(cell.background, Color::Srgba(_)));
         assert_ne!(cell.foreground, Color::srgb(0.5, 0.5, 0.5));
@@ -2154,10 +2186,13 @@ mod tests {
     #[test]
     fn a_single_line_ending_on_a_double_tee_uses_the_custom_junction() {
         let mut canvas = blank_canvas(3, 1);
-        canvas.set(1, 0, marked_cell('╠'));
+        canvas.set(IVec2::new(1, 0), marked_cell('╠'));
         horizontal_line_with(&mut canvas, 0, 0, 2, LineStyle::Single);
         // Double up and down, single left, double right.
-        assert_eq!(canvas.get(1, 0).map(|cell| cell.glyph), Some('\u{F00A6}'));
+        assert_eq!(
+            canvas.get(IVec2::new(1, 0)).map(|cell| cell.glyph),
+            Some('\u{F00A6}')
+        );
     }
 
     #[test]
@@ -2169,7 +2204,10 @@ mod tests {
             LineStyle::Rounded,
         );
         vertical_line_with(&mut canvas, 0, 1, 2, LineStyle::Single);
-        assert_eq!(canvas.get(0, 2).map(|cell| cell.glyph), Some('╰'));
+        assert_eq!(
+            canvas.get(IVec2::new(0, 2)).map(|cell| cell.glyph),
+            Some('╰')
+        );
         assert_eq!(all_rows(&canvas), ["╭─╮", "│ │", "╰─╯"]);
     }
 
@@ -2187,12 +2225,12 @@ mod tests {
     #[test]
     fn a_horizontal_line_starting_left_of_the_grid_is_cut_like_a_window() {
         let mut canvas = blank_canvas(3, 1);
-        canvas.set(0, 0, marked_cell('│'));
+        canvas.set(IVec2::ZERO, marked_cell('│'));
         horizontal_line_with(&mut canvas, -3, 0, 5, LineStyle::Single);
         // Offset 3 is interior (a full cross), and offset 4 is the real line end.
         assert_eq!(row_text(&canvas, 0), "┼─ ");
         let mut from_the_edge = blank_canvas(3, 1);
-        from_the_edge.set(0, 0, marked_cell('│'));
+        from_the_edge.set(IVec2::ZERO, marked_cell('│'));
         horizontal_line_with(&mut from_the_edge, 0, 0, 2, LineStyle::Single);
         assert_eq!(row_text(&from_the_edge, 0), "├─ ");
     }
@@ -2200,7 +2238,7 @@ mod tests {
     #[test]
     fn a_vertical_line_starting_above_the_grid_is_cut_like_a_window() {
         let mut canvas = blank_canvas(1, 3);
-        canvas.set(0, 0, marked_cell('─'));
+        canvas.set(IVec2::ZERO, marked_cell('─'));
         vertical_line_with(&mut canvas, 0, -3, 5, LineStyle::Single);
         assert_eq!(all_rows(&canvas), ["┼", "│", " "]);
     }
@@ -2289,9 +2327,15 @@ mod tests {
         let mut colored = colored_canvas();
         colored.dim_rectangle(CellRectangle::new(-1, -1, 2, 2), 1.0);
         let untouched = colored_canvas();
-        assert_ne!(colored.get(0, 0), untouched.get(0, 0));
-        assert_eq!(colored.get(1, 0), untouched.get(1, 0));
-        assert_eq!(colored.get(0, 1), untouched.get(0, 1));
+        assert_ne!(colored.get(IVec2::ZERO), untouched.get(IVec2::ZERO));
+        assert_eq!(
+            colored.get(IVec2::new(1, 0)),
+            untouched.get(IVec2::new(1, 0))
+        );
+        assert_eq!(
+            colored.get(IVec2::new(0, 1)),
+            untouched.get(IVec2::new(0, 1))
+        );
     }
 
     const BAR_FILLED: Color = Color::srgb(0.0, 1.0, 0.0);
@@ -2344,15 +2388,15 @@ mod tests {
     fn left_to_right_partial_cells_use_left_glyphs_with_filled_foreground() {
         let canvas = horizontal_bar(BarDirection::LeftToRight, 0.5);
         assert_eq!(row_text(&canvas, 0), "█▌ ");
-        let partial = canvas.get(1, 0).expect("cell exists");
+        let partial = canvas.get(IVec2::new(1, 0)).expect("cell exists");
         assert_eq!(partial.foreground, BAR_FILLED);
         assert_eq!(partial.background, BAR_EMPTY);
         assert_eq!(
-            canvas.get(0, 0),
+            canvas.get(IVec2::ZERO),
             Some(&Cell::new('█', BAR_FILLED, BAR_EMPTY))
         );
         assert_eq!(
-            canvas.get(2, 0),
+            canvas.get(IVec2::new(2, 0)),
             Some(&Cell::new(' ', BAR_EMPTY, BAR_EMPTY))
         );
     }
@@ -2368,7 +2412,7 @@ mod tests {
                 BarDirection::LeftToRight,
                 fill,
             );
-            assert_eq!(canvas.get(0, 0).map(|cell| cell.glyph), Some(*glyph));
+            assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph), Some(*glyph));
         }
     }
 
@@ -2377,10 +2421,10 @@ mod tests {
         let canvas = horizontal_bar(BarDirection::RightToLeft, 0.5);
         assert_eq!(row_text(&canvas, 0), " ▌█");
         assert_eq!(
-            canvas.get(2, 0),
+            canvas.get(IVec2::new(2, 0)),
             Some(&Cell::new('█', BAR_FILLED, BAR_EMPTY))
         );
-        let partial = canvas.get(1, 0).expect("cell exists");
+        let partial = canvas.get(IVec2::new(1, 0)).expect("cell exists");
         assert_eq!(partial.foreground, BAR_EMPTY);
         assert_eq!(partial.background, BAR_FILLED);
     }
@@ -2395,7 +2439,7 @@ mod tests {
             0.125,
         );
         assert_eq!(
-            canvas.get(0, 0),
+            canvas.get(IVec2::ZERO),
             Some(&Cell::new('▉', BAR_EMPTY, BAR_FILLED))
         );
     }
@@ -2411,7 +2455,7 @@ mod tests {
         );
         assert_eq!(all_rows(&canvas), [" ", "▄", "█"]);
         assert_eq!(
-            canvas.get(0, 1),
+            canvas.get(IVec2::new(0, 1)),
             Some(&Cell::new('▄', BAR_FILLED, BAR_EMPTY))
         );
     }
@@ -2427,7 +2471,7 @@ mod tests {
         );
         assert_eq!(all_rows(&canvas), ["█", "▄", " "]);
         assert_eq!(
-            canvas.get(0, 1),
+            canvas.get(IVec2::new(0, 1)),
             Some(&Cell::new('▄', BAR_EMPTY, BAR_FILLED))
         );
     }
@@ -2444,7 +2488,10 @@ mod tests {
         assert_eq!(all_rows(&canvas), ["█▋  ", "█▋  ", "█▋  "]);
         for y in 1..3 {
             for x in 0..4 {
-                assert_eq!(canvas.get(x, y), canvas.get(x, 0));
+                assert_eq!(
+                    canvas.get(cell_position(x, y)),
+                    canvas.get(cell_position(x, 0))
+                );
             }
         }
     }
@@ -2494,7 +2541,7 @@ mod tests {
         );
         assert_eq!(all_rows(&canvas), ["█", "█", "▆"]);
         assert_eq!(
-            canvas.get(0, 2),
+            canvas.get(IVec2::new(0, 2)),
             Some(&Cell::new('▆', BAR_EMPTY, BAR_FILLED))
         );
     }
@@ -2572,8 +2619,7 @@ mod tests {
             .run_system_once(|mut writers: Query<GridWriter>| {
                 for mut writer in &mut writers {
                     writer.draw_horizontal_line(
-                        2,
-                        0,
+                        IVec2::new(2, 0),
                         3,
                         LineStyle::Single,
                         Color::WHITE,
@@ -2587,7 +2633,7 @@ mod tests {
             .expect("grid has DirtyCells");
         assert_eq!(dirty.pending(), &PendingCells::Indices(vec![2, 3, 4]));
         let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
-        assert_eq!(grid.get(3, 0).map(|cell| cell.glyph), Some('─'));
+        assert_eq!(grid.get(IVec2::new(3, 0)).map(|cell| cell.glyph), Some('─'));
     }
 
     const SCROLL_FILL: char = '.';
@@ -2595,8 +2641,9 @@ mod tests {
     /// A 4 by 3 canvas holding `abcd`, `efgh`, and `ijkl`.
     fn letter_canvas() -> GridCanvas {
         let mut canvas = blank_canvas(4, 3);
-        for (y, text) in ["abcd", "efgh", "ijkl"].into_iter().enumerate() {
-            canvas.write_text(0, y as u32, text, Color::WHITE, Color::BLACK);
+        for (y, text) in (0i32..).zip(["abcd", "efgh", "ijkl"]) {
+            let row = IVec2::new(0, y);
+            canvas.write_text(row, text, Color::WHITE, Color::BLACK);
         }
         canvas
     }
@@ -2739,7 +2786,11 @@ mod text_tests {
 
     fn row_text(canvas: &GridCanvas, y: u32) -> String {
         (0..canvas.width())
-            .map(|x| canvas.get(x, y).map_or('?', |cell| cell.glyph))
+            .map(|x| {
+                canvas
+                    .get(cell_position(x, y))
+                    .map_or('?', |cell| cell.glyph)
+            })
             .collect()
     }
 

@@ -782,10 +782,10 @@ mod tests {
     #[test]
     fn cells_keep_the_grids_top_down_order() {
         let mut grid = TerminalGrid::new(2, 2, Cell::default());
-        grid.set(0, 0, plain_cell('a'));
-        grid.set(1, 0, plain_cell('b'));
-        grid.set(0, 1, plain_cell('c'));
-        grid.set(1, 1, plain_cell('d'));
+        grid.set(IVec2::new(0, 0), plain_cell('a'));
+        grid.set(IVec2::new(1, 0), plain_cell('b'));
+        grid.set(IVec2::new(0, 1), plain_cell('c'));
+        grid.set(IVec2::new(1, 1), plain_cell('d'));
         let (font, mut atlas) = test_font();
         let data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
         assert_eq!(glyph_spots(&data), vec![1, 2, 3, 4]);
@@ -912,7 +912,7 @@ mod tests {
         let mut grid = TerminalGrid::new(3, 2, plain_cell('a'));
         let mut data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
         let before = data.clone();
-        grid.set(1, 0, plain_cell('d'));
+        grid.set(IVec2::new(1, 0), plain_cell('d'));
 
         let changed = sync_cell_data(
             &grid,
@@ -973,7 +973,7 @@ mod tests {
         let (font, mut atlas) = test_font();
         let mut grid = TerminalGrid::new(3, 2, plain_cell('a'));
         let mut data = packed_cell_data(&grid, &font, &mut atlas).unwrap();
-        grid.set(0, 0, plain_cell('b'));
+        grid.set(IVec2::ZERO, plain_cell('b'));
         assert!(sync_cell_data(
             &grid,
             &font,

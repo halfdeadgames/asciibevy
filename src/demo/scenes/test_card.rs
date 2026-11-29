@@ -18,11 +18,11 @@ const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TestCard);
 const CARD_FONT: GridFont = GridFont::SAIKSISTT_8X16;
 const CARD_COLUMNS: u32 = 80;
 const CARD_ROWS: u32 = 25;
-const GLYPH_DUMP_FIRST_ROW: u32 = 2;
-const HUE_BAND_ROWS: Range<u32> = 13..15;
-const GRAY_BAND_ROW: u32 = 15;
-const SWAP_PANEL_ROWS: Range<u32> = 20..25;
-const SWAP_PANEL_COLUMNS: Range<u32> = 0..40;
+const GLYPH_DUMP_FIRST_ROW: i32 = 2;
+const HUE_BAND_ROWS: Range<i32> = 13..15;
+const GRAY_BAND_ROW: i32 = 15;
+const SWAP_PANEL_ROWS: Range<i32> = 20..25;
+const SWAP_PANEL_COLUMNS: Range<i32> = 0..40;
 const PANEL_FOREGROUND: Color = Color::srgb(1.0, 0.9, 0.2);
 const PANEL_BACKGROUND: Color = Color::srgb(0.1, 0.1, 0.4);
 
@@ -61,13 +61,15 @@ fn swap_panel_colors(mut grids: Query<GridWriter, With<TestCardGrid>>) -> Result
     let mut grid = grids.single_mut()?;
     for y in SWAP_PANEL_ROWS {
         for x in SWAP_PANEL_COLUMNS {
-            let cell = *grid.get(x, y).ok_or(DemoError::CellOutsideGrid { x, y })?;
+            let position = IVec2::new(x, y);
+            let cell = *grid
+                .get(position)
+                .ok_or(DemoError::CellOutsideGrid { position })?;
             if !grid.set(
-                x,
-                y,
+                position,
                 Cell::new(cell.glyph, cell.background, cell.foreground),
             ) {
-                return Err(DemoError::CellOutsideGrid { x, y }.into());
+                return Err(DemoError::CellOutsideGrid { position }.into());
             }
         }
     }
@@ -78,8 +80,7 @@ fn build_test_card(slots: &[Option<char>]) -> Result<GridCanvas, DemoError> {
     let mut grid = GridCanvas::new(CARD_COLUMNS, CARD_ROWS, Cell::default());
     label(
         &mut grid,
-        0,
-        0,
+        IVec2::ZERO,
         "Saiksistt 8x16 test card: The quick brown fox jumps over the lazy dog.",
     );
     draw_glyph_dump(&mut grid, slots)?;
@@ -90,25 +91,29 @@ fn build_test_card(slots: &[Option<char>]) -> Result<GridCanvas, DemoError> {
 
 /// Draws every slot of the font in slot order, wrapping at the grid width.
 fn draw_glyph_dump(grid: &mut GridCanvas, slots: &[Option<char>]) -> Result<(), DemoError> {
-    for (index, slot) in (0u32..).zip(slots) {
-        let x = index % CARD_COLUMNS;
-        let y = GLYPH_DUMP_FIRST_ROW + index / CARD_COLUMNS;
+    let columns = CARD_COLUMNS.cast_signed();
+    for (index, slot) in (0i32..).zip(slots) {
+        let position = IVec2::new(index % columns, GLYPH_DUMP_FIRST_ROW + index / columns);
         let glyph = slot.unwrap_or(' ');
-        put_cell(grid, x, y, Cell::new(glyph, Color::WHITE, Color::BLACK))?;
+        put_cell(grid, position, Cell::new(glyph, Color::WHITE, Color::BLACK))?;
     }
     Ok(())
 }
 
 fn draw_color_bands(grid: &mut GridCanvas) -> Result<(), DemoError> {
-    for x in 0..CARD_COLUMNS {
+    for x in 0..CARD_COLUMNS.cast_signed() {
         let progress = x as f32 / (CARD_COLUMNS - 1) as f32;
         for y in HUE_BAND_ROWS {
             let hue = Color::hsl(progress * 360.0, 1.0, 0.5);
-            put_cell(grid, x, y, Cell::new(' ', Color::BLACK, hue))?;
+            put_cell(grid, IVec2::new(x, y), Cell::new(' ', Color::BLACK, hue))?;
         }
         let gray = Color::srgb(progress, progress, progress);
         let contrast = Color::srgb(1.0 - progress, 1.0 - progress, 1.0 - progress);
-        put_cell(grid, x, GRAY_BAND_ROW, Cell::new('#', contrast, gray))?;
+        put_cell(
+            grid,
+            IVec2::new(x, GRAY_BAND_ROW),
+            Cell::new('#', contrast, gray),
+        )?;
     }
     Ok(())
 }
@@ -118,8 +123,7 @@ fn draw_swap_panel(grid: &mut GridCanvas) -> Result<(), DemoError> {
         for x in SWAP_PANEL_COLUMNS {
             put_cell(
                 grid,
-                x,
-                y,
+                IVec2::new(x, y),
                 Cell::new(' ', PANEL_FOREGROUND, PANEL_BACKGROUND),
             )?;
         }
@@ -130,10 +134,9 @@ fn draw_swap_panel(grid: &mut GridCanvas) -> Result<(), DemoError> {
         "of this panel. Press it again",
         "to put them back.",
     ];
-    for (row_offset, line) in (1u32..).zip(lines) {
+    for (row_offset, line) in (1i32..).zip(lines) {
         grid.write_text(
-            1,
-            first_row + row_offset,
+            IVec2::new(1, first_row + row_offset),
             line,
             PANEL_FOREGROUND,
             PANEL_BACKGROUND,

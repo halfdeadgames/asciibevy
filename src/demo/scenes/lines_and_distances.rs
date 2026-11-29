@@ -31,8 +31,8 @@ const FAN_OFFSETS: [IVec2; 8] = [
 ];
 const DISTANCE_MARKER_A: IVec2 = IVec2::new(57, 4);
 const DISTANCE_MARKER_B: IVec2 = IVec2::new(60, 8);
-const DISTANCE_TEXT_COLUMN: u32 = 55;
-const DISTANCE_TEXT_FIRST_ROW: u32 = 10;
+const DISTANCE_TEXT_COLUMN: i32 = 55;
+const DISTANCE_TEXT_FIRST_ROW: i32 = 10;
 
 /// Registers the lines and distances scene.
 pub fn register(app: &mut App) {
@@ -55,9 +55,12 @@ fn spawn_lines_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
 
 fn build_lines_demo(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    text.label(0, 0, "Lines demo: line_cells, draw_line, and distances");
-    text.label(0, 1, "With diagonals");
-    text.label(28, 1, "Sides only");
+    text.label(
+        IVec2::ZERO,
+        "Lines demo: line_cells, draw_line, and distances",
+    );
+    text.label(IVec2::new(0, 1), "With diagonals");
+    text.label(IVec2::new(28, 1), "Sides only");
     draw_line_fan(
         &mut grid,
         DIAGONALS_CENTER,
@@ -75,30 +78,18 @@ fn draw_line_fan(grid: &mut GridCanvas, center: IVec2, steps: LineSteps, color: 
     for offset in FAN_OFFSETS {
         grid.draw_line(center, center + offset, steps, line_cell);
     }
-    grid.set(
-        center.x.cast_unsigned(),
-        center.y.cast_unsigned(),
-        Cell::new('@', CENTER_COLOR, Color::BLACK),
-    );
+    grid.set(center, Cell::new('@', CENTER_COLOR, Color::BLACK));
 }
 
 /// Two marked cells and their distance under every [`DistanceMeasure`].
 fn draw_distances_panel(grid: &mut GridCanvas, text: &mut TextLayer) {
-    text.label(DISTANCE_TEXT_COLUMN, 1, "Distances");
+    text.label(IVec2::new(DISTANCE_TEXT_COLUMN, 1), "Distances");
     let path_cell = Cell::new('.', MARKER_COLOR, Color::BLACK);
     for position in line_cells(DISTANCE_MARKER_A, DISTANCE_MARKER_B, LineSteps::SidesOnly) {
-        grid.set(
-            position.x.cast_unsigned(),
-            position.y.cast_unsigned(),
-            path_cell,
-        );
+        grid.set(position, path_cell);
     }
     for (marker, glyph) in [(DISTANCE_MARKER_A, 'A'), (DISTANCE_MARKER_B, 'B')] {
-        grid.set(
-            marker.x.cast_unsigned(),
-            marker.y.cast_unsigned(),
-            Cell::new(glyph, MARKER_COLOR, Color::BLACK),
-        );
+        grid.set(marker, Cell::new(glyph, MARKER_COLOR, Color::BLACK));
     }
     let measures = [
         ("Euclidean", DistanceMeasure::Euclidean, 2),
@@ -108,8 +99,7 @@ fn draw_distances_panel(grid: &mut GridCanvas, text: &mut TextLayer) {
     for (row, (name, measure, decimals)) in (DISTANCE_TEXT_FIRST_ROW..).zip(measures) {
         let value = measure.between(DISTANCE_MARKER_A, DISTANCE_MARKER_B);
         text.label(
-            DISTANCE_TEXT_COLUMN,
-            row,
+            IVec2::new(DISTANCE_TEXT_COLUMN, row),
             &format!("{name} {value:.decimals$}"),
         );
     }

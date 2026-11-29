@@ -20,11 +20,11 @@ const MENU_TOP_LEFT: Vec3 = Vec3::new(-264.0, 340.0, 0.0);
 const MENU_COLUMNS: u32 = 66;
 /// Columns between the frame's left and right lines.
 const ENTRY_WIDTH: usize = 64;
-const TEXT_COLUMN: u32 = 2;
-const ENTRY_COLUMN: u32 = 1;
-const TITLE_ROW: u32 = 1;
+const TEXT_COLUMN: i32 = 2;
+const ENTRY_COLUMN: i32 = 1;
+const TITLE_ROW: i32 = 1;
 const TITLE_DIVIDER_ROW: i32 = 2;
-const FIRST_ENTRY_ROW: u32 = 3;
+const FIRST_ENTRY_ROW: i32 = 3;
 /// Rows that are not entries: top line, title, divider, blank, help, and bottom line.
 const NON_ENTRY_ROWS: u32 = 6;
 const SUBMENU_SUFFIX: &str = " >";
@@ -446,8 +446,8 @@ fn step_selection(current: usize, step: SelectionStep, entry_count: usize) -> us
 }
 
 /// The entry shown on grid row `row`, if one is.
-fn entry_on_row(row: u32, entry_count: usize) -> Option<usize> {
-    let index = row.checked_sub(FIRST_ENTRY_ROW)? as usize;
+fn entry_on_row(row: i32, entry_count: usize) -> Option<usize> {
+    let index = usize::try_from(row.checked_sub(FIRST_ENTRY_ROW)?).ok()?;
     (index < entry_count).then_some(index)
 }
 
@@ -468,10 +468,17 @@ fn entry_row_text(title: &str, is_submenu: bool, is_selected: bool) -> String {
 }
 
 struct EntryRow {
-    y: u32,
+    y: i32,
     text: String,
     foreground: Color,
     background: Color,
+}
+
+impl EntryRow {
+    /// The grid position of the row's first character.
+    fn position(&self) -> IVec2 {
+        IVec2::new(ENTRY_COLUMN, self.y)
+    }
 }
 
 /// Every row of `node` with the colors of a menu whose entry `selected` is highlighted: the
@@ -645,8 +652,7 @@ fn spawn_menu(
         Color::BLACK,
     );
     canvas.draw_horizontal_line(
-        0,
-        TITLE_DIVIDER_ROW,
+        IVec2::new(0, TITLE_DIVIDER_ROW),
         MENU_COLUMNS,
         LineStyle::Double,
         FRAME_COLOR,
@@ -654,25 +660,19 @@ fn spawn_menu(
     );
     label(
         &mut canvas,
-        TEXT_COLUMN,
-        TITLE_ROW,
+        IVec2::new(TEXT_COLUMN, TITLE_ROW),
         &breadcrumb_text(MenuTarget::Menu(menu))?,
     );
     for row in entry_rows(node, selections.get(menu)) {
-        canvas.write_text(
-            ENTRY_COLUMN,
-            row.y,
-            &row.text,
-            row.foreground,
-            row.background,
-        );
+        canvas.write_text(row.position(), &row.text, row.foreground, row.background);
     }
     let help = if DEMO_TREE.parent_of(MenuTarget::Menu(menu)).is_some() {
         HELP_TEXT_WITH_ESCAPE
     } else {
         HELP_TEXT
     };
-    label(&mut canvas, TEXT_COLUMN, height - 2, help);
+    let help_row = i32::try_from(height)? - 2;
+    label(&mut canvas, IVec2::new(TEXT_COLUMN, help_row), help);
     spawn_grid(&mut commands, "Demo menu", canvas, MENU_FONT, MENU_TOP_LEFT).insert(MenuGrid);
     Ok(())
 }
@@ -686,16 +686,18 @@ fn spawn_scene_header(mut commands: Commands, state: Res<State<DemoScreen>>) -> 
         .parent_of(target)
         .ok_or(DemoError::TreeIncomplete)?;
     let hint = format!("Escape: back to {}", current_node(parent)?.title);
-    let hint_column = HEADER_COLUMNS
-        .checked_sub(u32::try_from(hint.chars().count())? + 1)
-        .ok_or(DemoError::HeaderTooNarrow)?;
+    let hint_column = i32::try_from(HEADER_COLUMNS)? - i32::try_from(hint.chars().count())? - 1;
+    if hint_column < 0 {
+        return Err(DemoError::HeaderTooNarrow.into());
+    }
     let mut canvas = GridCanvas::new(
         HEADER_COLUMNS,
         1,
         Cell::new(' ', HEADER_FOREGROUND, HEADER_BACKGROUND),
     );
     for (column, text) in [(1, breadcrumb_text(target)?), (hint_column, hint)] {
-        canvas.write_text(column, 0, &text, HEADER_FOREGROUND, HEADER_BACKGROUND);
+        let position = IVec2::new(column, 0);
+        canvas.write_text(position, &text, HEADER_FOREGROUND, HEADER_BACKGROUND);
     }
     spawn_grid(
         &mut commands,
@@ -849,13 +851,7 @@ fn redraw_menu_rows(
     let menu = current_menu(&state)?;
     let mut grid = grids.single_mut()?;
     for row in entry_rows(current_node(menu)?, selections.get(menu)) {
-        grid.write_text(
-            ENTRY_COLUMN,
-            row.y,
-            &row.text,
-            row.foreground,
-            row.background,
-        );
+        grid.write_text(row.position(), &row.text, row.foreground, row.background);
     }
     Ok(())
 }

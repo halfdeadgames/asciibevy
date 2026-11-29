@@ -24,7 +24,7 @@ use bevy::{
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    draw::{CellRectangle, DrawTarget},
+    draw::{CellRectangle, DrawTarget, cell_position},
     grid::{Cell, CellEdit, DirtyCells, TerminalGrid},
     layers::{self, LayerOffset},
 };
@@ -54,25 +54,19 @@ impl MapView {
         self.origin
     }
 
-    /// The map cell shown at `grid_cell`. A coordinate past the end of the `i32` range stays at
-    /// its end.
-    pub fn map_cell(&self, grid_cell: UVec2) -> IVec2 {
-        IVec2::new(
-            self.origin.x.saturating_add_unsigned(grid_cell.x),
-            self.origin.y.saturating_add_unsigned(grid_cell.y),
-        )
+    /// The map cell shown at `grid_cell`. A grid cell left of or above the grid (a negative
+    /// coordinate) gives the map cell the window would show there. A coordinate past the end of
+    /// the `i32` range stays at its end.
+    pub fn map_cell(&self, grid_cell: IVec2) -> IVec2 {
+        self.origin.saturating_add(grid_cell)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// The grid cell that shows `map_cell` in a grid of `width` by `height` cells, or `None` when
     /// the map cell is outside the window.
-    pub fn grid_cell(&self, map_cell: IVec2, width: u32, height: u32) -> Option<UVec2> {
+    pub fn grid_cell(&self, map_cell: IVec2, width: u32, height: u32) -> Option<IVec2> {
         let column = u32::try_from(i64::from(map_cell.x) - i64::from(self.origin.x)).ok()?;
         let row = u32::try_from(i64::from(map_cell.y) - i64::from(self.origin.y)).ok()?;
-        (column < width && row < height).then_some(UVec2::new(column, row))
+        (column < width && row < height).then(|| cell_position(column, row))
     }
 }
 
@@ -83,7 +77,7 @@ enum PendingFillCells {
     #[default]
     All,
     /// These grid cells need a fill. May hold duplicates.
-    Cells(Vec<UVec2>),
+    Cells(Vec<IVec2>),
 }
 
 /// The grid cells of a [`MapView`] layer that still need to be filled from the game's map.
@@ -99,7 +93,7 @@ pub struct PendingFills {
 }
 
 impl PendingFills {
-    fn mark(&mut self, cell: UVec2, cell_count: usize) {
+    fn mark(&mut self, cell: IVec2, cell_count: usize) {
         if let PendingFillCells::Cells(cells) = &mut self.cells {
             cells.push(cell);
             if cells.len() > cell_count / 2 {
@@ -123,7 +117,7 @@ impl PendingFills {
             let moved_y = i64::from(cell.y) + i64::from(shift.y);
             match (u32::try_from(moved_x), u32::try_from(moved_y)) {
                 (Ok(x), Ok(y)) if x < width && y < height => {
-                    *cell = UVec2::new(x, y);
+                    *cell = cell_position(x, y);
                     true
                 }
                 _ => false,
@@ -137,14 +131,17 @@ impl PendingFills {
 
     /// Hands out the pending cells inside a `width` by `height` grid, row by row without
     /// duplicates, and starts a fresh empty list.
-    fn take(&mut self, width: u32, height: u32) -> Vec<UVec2> {
+    fn take(&mut self, width: u32, height: u32) -> Vec<IVec2> {
         let taken = std::mem::replace(&mut self.cells, PendingFillCells::Cells(Vec::new()));
         match taken {
             PendingFillCells::All => (0..height)
-                .flat_map(|y| (0..width).map(move |x| UVec2::new(x, y)))
+                .flat_map(|y| (0..width).map(move |x| cell_position(x, y)))
                 .collect(),
             PendingFillCells::Cells(mut cells) => {
-                cells.retain(|cell| cell.x < width && cell.y < height);
+                cells.retain(|cell| {
+                    u32::try_from(cell.x).is_ok_and(|x| x < width)
+                        && u32::try_from(cell.y).is_ok_and(|y| y < height)
+                });
                 cells.sort_by_key(|cell| (cell.y, cell.x));
                 cells.dedup();
                 cells
@@ -178,21 +175,22 @@ impl MapViewWriterItem<'_, '_> {
         self.grid.height()
     }
 
-    /// The cell at grid position `x`, `y`, or `None` outside the grid.
-    pub fn get(&self, x: u32, y: u32) -> Option<&Cell> {
-        self.grid.get(x, y)
+    /// The cell at grid `position` (x counts left to right, y top to bottom, both from 0), or
+    /// `None` outside the grid, including at negative positions.
+    pub fn get(&self, position: IVec2) -> Option<&Cell> {
+        self.grid.get(position)
     }
 
-    /// Replaces the cell at grid position `x`, `y` and records it for redrawing. Returns `false`
-    /// and changes nothing outside the grid. This is how the game fills the cells that
+    /// Replaces the cell at grid `position` and records it for redrawing. Returns `false` and
+    /// changes nothing outside the grid. This is how the game fills the cells that
     /// [`drain_pending`](Self::drain_pending) returned.
-    pub fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
-        match self.grid.classify_edit(x, y, &cell) {
+    pub fn set(&mut self, position: IVec2, cell: Cell) -> bool {
+        match self.grid.classify_edit(position, &cell) {
             CellEdit::OutsideGrid => false,
             CellEdit::Unchanged => true,
             CellEdit::Changed(index) => {
                 let cell_count = self.grid.cells().len();
-                self.grid.set(x, y, cell);
+                self.grid.set(position, cell);
                 self.dirty_cells.record(index, cell_count);
                 true
             }
@@ -232,7 +230,7 @@ impl MapViewWriterItem<'_, '_> {
         for y in 0..height {
             for x in 0..width {
                 if is_uncovered(x, shift_x, width) || is_uncovered(y, shift_y, height) {
-                    self.pending.mark(UVec2::new(x, y), cell_count);
+                    self.pending.mark(cell_position(x, y), cell_count);
                 }
             }
         }
@@ -267,7 +265,7 @@ impl MapViewWriterItem<'_, '_> {
         let cell_count = self.grid.cells().len();
         for y in rows {
             for x in columns.clone() {
-                self.pending.mark(UVec2::new(x, y), cell_count);
+                self.pending.mark(cell_position(x, y), cell_count);
             }
         }
     }
@@ -346,12 +344,12 @@ impl DrawTarget for MapViewWriterItem<'_, '_> {
         MapViewWriterItem::height(self)
     }
 
-    fn get(&self, x: u32, y: u32) -> Option<&Cell> {
-        MapViewWriterItem::get(self, x, y)
+    fn get(&self, position: IVec2) -> Option<&Cell> {
+        MapViewWriterItem::get(self, position)
     }
 
-    fn set(&mut self, x: u32, y: u32, cell: Cell) -> bool {
-        MapViewWriterItem::set(self, x, y, cell)
+    fn set(&mut self, position: IVec2, cell: Cell) -> bool {
+        MapViewWriterItem::set(self, position, cell)
     }
 }
 
@@ -384,7 +382,7 @@ fn clamp_to_limit(value: i64, limit: u32) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingFill {
     /// The cell of the grid to write.
-    pub grid_cell: UVec2,
+    pub grid_cell: IVec2,
     /// The map cell that grid cell shows now.
     pub map_cell: IVec2,
 }
@@ -463,15 +461,14 @@ mod tests {
                 let mut view = views.single_mut().unwrap();
                 let pending = view.drain_pending();
                 for fill in &pending {
-                    let (x, y) = (fill.grid_cell.x, fill.grid_cell.y);
-                    view.set(x, y, map_cell_content(fill.map_cell));
+                    view.set(fill.grid_cell, map_cell_content(fill.map_cell));
                 }
                 pending
             })
             .unwrap()
     }
 
-    fn drain(world: &mut World) -> Vec<UVec2> {
+    fn drain(world: &mut World) -> Vec<IVec2> {
         world
             .run_system_once(|mut views: Query<MapViewWriter>| {
                 let mut view = views.single_mut().unwrap();
@@ -488,8 +485,9 @@ mod tests {
         let (grid, view) = views.single(world).unwrap();
         (0..grid.height()).all(|y| {
             (0..grid.width()).all(|x| {
-                let expected = map_cell_content(view.map_cell(UVec2::new(x, y)));
-                grid.get(x, y) == Some(&expected)
+                let grid_cell = cell_position(x, y);
+                let expected = map_cell_content(view.map_cell(grid_cell));
+                grid.get(grid_cell) == Some(&expected)
             })
         })
     }
@@ -509,17 +507,16 @@ mod tests {
                 let pending = view.drain_pending();
                 for y in 0..height {
                     for x in 0..width {
-                        let grid_cell = UVec2::new(x, y);
+                        let grid_cell = cell_position(x, y);
                         if pending.iter().any(|fill| fill.grid_cell == grid_cell) {
                             continue;
                         }
                         let expected = map_cell_content(view.view.map_cell(grid_cell));
-                        assert_eq!(view.get(x, y), Some(&expected), "{grid_cell}");
+                        assert_eq!(view.get(grid_cell), Some(&expected), "{grid_cell}");
                     }
                 }
                 for fill in &pending {
-                    let (x, y) = (fill.grid_cell.x, fill.grid_cell.y);
-                    view.set(x, y, map_cell_content(fill.map_cell));
+                    view.set(fill.grid_cell, map_cell_content(fill.map_cell));
                 }
                 pending.len()
             })
@@ -610,10 +607,10 @@ mod tests {
         let expected: Vec<PendingFill> = (0..2)
             .flat_map(|y| {
                 (0..3).map(move |x| {
-                    let grid_cell = UVec2::new(x, y);
+                    let grid_cell = IVec2::new(x, y);
                     PendingFill {
                         grid_cell,
-                        map_cell: IVec2::new(5, 5) + grid_cell.as_ivec2(),
+                        map_cell: IVec2::new(5, 5) + grid_cell,
                     }
                 })
             })
@@ -634,10 +631,10 @@ mod tests {
             })
             .unwrap();
         let expected = vec![
-            UVec2::new(0, 0),
-            UVec2::new(1, 0),
-            UVec2::new(0, 1),
-            UVec2::new(1, 1),
+            IVec2::new(0, 0),
+            IVec2::new(1, 0),
+            IVec2::new(0, 1),
+            IVec2::new(1, 1),
         ];
         assert_eq!(drain(&mut world), expected);
     }
@@ -688,7 +685,7 @@ mod tests {
                 view.mark_cell(IVec2::new(0, 2));
             })
             .unwrap();
-        assert_eq!(drain(&mut world), vec![UVec2::new(2, 2)]);
+        assert_eq!(drain(&mut world), vec![IVec2::new(2, 2)]);
     }
 
     #[test]
@@ -710,7 +707,7 @@ mod tests {
             cells: PendingFillCells::Cells(Vec::new()),
         };
         for x in 0..3 {
-            pending.mark(UVec2::new(x, 0), 4);
+            pending.mark(IVec2::new(x, 0), 4);
         }
         assert_eq!(pending.cells, PendingFillCells::All);
     }
@@ -761,11 +758,11 @@ mod tests {
     #[test]
     fn map_cell_and_grid_cell_are_inverse_inside_the_window() {
         let view = MapView::new(IVec2::new(-3, 7));
-        assert_eq!(view.map_cell(UVec2::new(0, 0)), IVec2::new(-3, 7));
-        assert_eq!(view.map_cell(UVec2::new(4, 2)), IVec2::new(1, 9));
+        assert_eq!(view.map_cell(IVec2::ZERO), IVec2::new(-3, 7));
+        assert_eq!(view.map_cell(IVec2::new(4, 2)), IVec2::new(1, 9));
         assert_eq!(
             view.grid_cell(IVec2::new(1, 9), 6, 4),
-            Some(UVec2::new(4, 2))
+            Some(IVec2::new(4, 2))
         );
         assert_eq!(view.grid_cell(IVec2::new(-4, 7), 6, 4), None);
         assert_eq!(view.grid_cell(IVec2::new(3, 7), 6, 4), None);
@@ -774,9 +771,23 @@ mod tests {
     }
 
     #[test]
+    fn negative_grid_cells_map_outside_the_window_and_round_trip_inside_it() {
+        let view = MapView::new(IVec2::new(-3, 7));
+        let outside = IVec2::new(-1, -2);
+        assert_eq!(view.map_cell(outside), IVec2::new(-4, 5));
+        assert_eq!(view.grid_cell(view.map_cell(outside), 6, 4), None);
+        for grid_cell in [IVec2::ZERO, IVec2::new(5, 3), IVec2::new(2, 1)] {
+            let map_cell = view.map_cell(grid_cell);
+            assert_eq!(view.grid_cell(map_cell, 6, 4), Some(grid_cell));
+        }
+    }
+
+    #[test]
     fn map_cells_saturate_instead_of_overflowing() {
         let view = MapView::new(IVec2::MAX);
-        assert_eq!(view.map_cell(UVec2::MAX), IVec2::MAX);
+        assert_eq!(view.map_cell(IVec2::MAX), IVec2::MAX);
+        let view = MapView::new(IVec2::MIN);
+        assert_eq!(view.map_cell(IVec2::MIN), IVec2::MIN);
         let view = MapView::new(IVec2::MIN);
         assert_eq!(view.grid_cell(IVec2::MAX, u32::MAX, u32::MAX), None);
     }

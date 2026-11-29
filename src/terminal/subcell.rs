@@ -584,11 +584,11 @@ impl SubCellCanvas {
             }
             let x = i64::from(origin.x) + (index % columns) as i64;
             let y = i64::from(origin.y) + (index / columns) as i64;
-            let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
                 continue;
             };
             let glyph = pattern_character(self.grid, mode, *bits);
-            target.set(x, y, Cell::new(glyph, foreground, background));
+            target.set(IVec2::new(x, y), Cell::new(glyph, foreground, background));
         }
     }
 }
@@ -605,7 +605,10 @@ mod tests {
     fn stamped_glyph(canvas: &SubCellCanvas, mode: SubCellMode) -> char {
         let mut target = GridCanvas::new(1, 1, Cell::default());
         canvas.stamp_onto(&mut target, IVec2::ZERO, mode, Color::WHITE, Color::BLACK);
-        target.get(0, 0).map(|cell| cell.glyph).unwrap_or('!')
+        target
+            .get(IVec2::ZERO)
+            .map(|cell| cell.glyph)
+            .unwrap_or('!')
     }
 
     fn dot_count(canvas: &SubCellCanvas) -> usize {
@@ -845,7 +848,7 @@ mod tests {
             Color::BLACK,
         );
         let glyphs: Vec<Option<char>> = (0..3)
-            .map(|x| target.get(x, 0).map(|cell| cell.glyph))
+            .map(|x| target.get(IVec2::new(x, 0)).map(|cell| cell.glyph))
             .collect();
         assert_eq!(glyphs, vec![Some('x'), Some('\u{2801}'), Some('x')]);
     }
@@ -863,7 +866,7 @@ mod tests {
             Color::BLACK,
         );
         let glyphs: Vec<Option<char>> = (0..2)
-            .map(|x| target.get(x, 0).map(|cell| cell.glyph))
+            .map(|x| target.get(IVec2::new(x, 0)).map(|cell| cell.glyph))
             .collect();
         assert_eq!(glyphs, vec![Some('\u{2588}'), Some('\u{2588}')]);
         let mut shifted = GridCanvas::new(2, 1, Cell::default());
@@ -874,6 +877,9 @@ mod tests {
             Color::WHITE,
             Color::BLACK,
         );
-        assert_eq!(shifted.get(1, 0).map(|cell| cell.glyph), Some(' '));
+        assert_eq!(
+            shifted.get(IVec2::new(1, 0)).map(|cell| cell.glyph),
+            Some(' ')
+        );
     }
 }

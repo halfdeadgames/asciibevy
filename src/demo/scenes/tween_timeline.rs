@@ -38,10 +38,10 @@ const STYLE: TextStyle = TextStyle::new(Color::WHITE, Color::BLACK);
 const LINE_COLUMN: i32 = 1;
 const LINE_WIDTH: u32 = 78;
 
-const GLYPH_ROW: u32 = 3;
-const FADE_ROW: u32 = 6;
-const STAGGER_ROW: u32 = 9;
-const PULSE_ROW: u32 = 12;
+const GLYPH_ROW: i32 = 3;
+const FADE_ROW: i32 = 6;
+const STAGGER_ROW: i32 = 9;
+const PULSE_ROW: i32 = 12;
 const STATUS_TEXT_ROW: i32 = 0;
 const GLYPH_TEXT_ROW: i32 = 2;
 const FADE_TEXT_ROW: i32 = 5;
@@ -65,22 +65,22 @@ const FADE_START_SECONDS: f32 = 0.5;
 const FADE_SECONDS: f32 = 3.0;
 const FADE_FROM: Color = Color::srgb(0.1, 0.2, 0.9);
 const FADE_TO: Color = Color::srgb(1.0, 0.85, 0.1);
-const FADE_FIRST_COLUMN: u32 = 2;
-const FADE_CELLS: u32 = 36;
+const FADE_FIRST_COLUMN: i32 = 2;
+const FADE_CELLS: i32 = 36;
 
 const STAGGER_COUNT: usize = 12;
 const STAGGER_START_SECONDS: f32 = 0.5;
 const STAGGER_SECONDS: f32 = 1.0;
 const STAGGER_STEP_SECONDS: f32 = 0.1;
-const STAGGER_FIRST_COLUMN: u32 = 2;
+const STAGGER_FIRST_COLUMN: i32 = 2;
 const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
 
 const PULSE_START_SECONDS: f32 = 1.0;
 const PULSE_RISE_SECONDS: f32 = 2.0;
 const PULSE_HOLD_SECONDS: f32 = 1.0;
 const PULSE_FALL_SECONDS: f32 = 1.0;
-const PULSE_FIRST_COLUMN: u32 = 2;
-const PULSE_CELLS: u32 = 20;
+const PULSE_FIRST_COLUMN: i32 = 2;
+const PULSE_CELLS: i32 = 20;
 const PULSE_FILLED: char = '=';
 const PULSE_COLOR: Color = Color::srgb(0.4, 0.9, 0.5);
 
@@ -316,16 +316,16 @@ fn draw_text_grid(
     Ok(())
 }
 
-fn put(target: &mut impl DrawTarget, x: u32, y: u32, cell: Cell) -> Result<(), DemoError> {
-    if target.set(x, y, cell) {
+fn put(target: &mut impl DrawTarget, position: IVec2, cell: Cell) -> Result<(), DemoError> {
+    if target.set(position, cell) {
         Ok(())
     } else {
-        Err(DemoError::CellOutsideGrid { x, y })
+        Err(DemoError::CellOutsideGrid { position })
     }
 }
 
-fn glyph_column(glyph_x: f32) -> u32 {
-    glyph_x.round().clamp(GLYPH_FROM, GLYPH_TO) as u32
+fn glyph_column(glyph_x: f32) -> i32 {
+    glyph_x.round().clamp(GLYPH_FROM, GLYPH_TO) as i32
 }
 
 /// The ramp glyph for a value from 0 to 1, rounded down so each glyph covers an equal range.
@@ -335,8 +335,8 @@ fn ramp_glyph(value: f32) -> char {
     RAMP[index.min(top)]
 }
 
-fn pulse_cells(pulse: f32) -> u32 {
-    (pulse.clamp(0.0, 1.0) * PULSE_CELLS as f32).floor() as u32
+fn pulse_cells(pulse: f32) -> i32 {
+    (pulse.clamp(0.0, 1.0) * PULSE_CELLS as f32).floor() as i32
 }
 
 fn draw_art(target: &mut impl DrawTarget, values: &AnimatedValues) -> Result<(), DemoError> {
@@ -349,18 +349,18 @@ fn draw_art(target: &mut impl DrawTarget, values: &AnimatedValues) -> Result<(),
 
 fn draw_glyph_row(target: &mut impl DrawTarget, glyph_x: f32) -> Result<(), DemoError> {
     let track = Cell::new(GLYPH_TRACK, Color::srgb(0.3, 0.3, 0.4), ART_BACKGROUND);
-    let (first_column, last_column) = (GLYPH_FROM as u32, GLYPH_TO as u32);
+    let (first_column, last_column) = (GLYPH_FROM as i32, GLYPH_TO as i32);
     for column in first_column..=last_column {
-        put(target, column, GLYPH_ROW, track)?;
+        put(target, IVec2::new(column, GLYPH_ROW), track)?;
     }
     let glyph = Cell::new(GLYPH, GLYPH_COLOR, ART_BACKGROUND);
-    put(target, glyph_column(glyph_x), GLYPH_ROW, glyph)
+    put(target, IVec2::new(glyph_column(glyph_x), GLYPH_ROW), glyph)
 }
 
 fn draw_fade_row(target: &mut impl DrawTarget, fade: Color) -> Result<(), DemoError> {
     let cell = Cell::new(' ', Color::WHITE, fade);
     for column in FADE_FIRST_COLUMN..FADE_FIRST_COLUMN + FADE_CELLS {
-        put(target, column, FADE_ROW, cell)?;
+        put(target, IVec2::new(column, FADE_ROW), cell)?;
     }
     Ok(())
 }
@@ -371,7 +371,7 @@ fn draw_stagger_row(
 ) -> Result<(), DemoError> {
     for (column, value) in (STAGGER_FIRST_COLUMN..).zip(stagger) {
         let cell = Cell::new(ramp_glyph(*value), Color::WHITE, ART_BACKGROUND);
-        put(target, column, STAGGER_ROW, cell)?;
+        put(target, IVec2::new(column, STAGGER_ROW), cell)?;
     }
     Ok(())
 }
@@ -381,7 +381,11 @@ fn draw_pulse_row(target: &mut impl DrawTarget, pulse: f32) -> Result<(), DemoEr
     for offset in 0..PULSE_CELLS {
         let glyph = if offset < filled { PULSE_FILLED } else { ' ' };
         let cell = Cell::new(glyph, PULSE_COLOR, ART_BACKGROUND);
-        put(target, PULSE_FIRST_COLUMN + offset, PULSE_ROW, cell)?;
+        put(
+            target,
+            IVec2::new(PULSE_FIRST_COLUMN + offset, PULSE_ROW),
+            cell,
+        )?;
     }
     Ok(())
 }

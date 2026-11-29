@@ -44,18 +44,12 @@ const JUNCTION_STYLES: [(&str, LineStyle); 3] = [
     ("Heavy", LineStyle::Heavy),
 ];
 
-fn draw_scene_horizontal_line(
-    grid: &mut GridCanvas,
-    x: i32,
-    y: i32,
-    length: u32,
-    style: LineStyle,
-) {
-    grid.draw_horizontal_line(x, y, length, style, BOX_FOREGROUND, Color::BLACK);
+fn draw_scene_horizontal_line(grid: &mut GridCanvas, start: IVec2, length: u32, style: LineStyle) {
+    grid.draw_horizontal_line(start, length, style, BOX_FOREGROUND, Color::BLACK);
 }
 
-fn draw_scene_vertical_line(grid: &mut GridCanvas, x: i32, y: i32, length: u32, style: LineStyle) {
-    grid.draw_vertical_line(x, y, length, style, BOX_FOREGROUND, Color::BLACK);
+fn draw_scene_vertical_line(grid: &mut GridCanvas, start: IVec2, length: u32, style: LineStyle) {
+    grid.draw_vertical_line(start, length, style, BOX_FOREGROUND, Color::BLACK);
 }
 
 fn draw_scene_box(grid: &mut GridCanvas, rectangle: CellRectangle, style: LineStyle) {

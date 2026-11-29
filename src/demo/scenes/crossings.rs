@@ -11,14 +11,14 @@ use crate::{
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::Crossings);
 const SAMPLE_WIDTH: u32 = 5;
 const SAMPLE_HEIGHT: u32 = 3;
-const SAMPLE_COLUMN_PITCH: u32 = 6;
-const SAMPLE_ROW_PITCH: u32 = 4;
+const SAMPLE_COLUMN_PITCH: i32 = 6;
+const SAMPLE_ROW_PITCH: i32 = 4;
 // Room for the longest row label, "Heavy across, double down" (13 drawing columns).
-const FIRST_SAMPLE_COLUMN: u32 = 14;
-const HEADER_ROW: u32 = 2;
-const FIRST_SAMPLE_ROW: u32 = 3;
-const COLUMNS: u32 = FIRST_SAMPLE_COLUMN + 5 * SAMPLE_COLUMN_PITCH;
-const ROWS: u32 = FIRST_SAMPLE_ROW + 8 * SAMPLE_ROW_PITCH + SAMPLE_HEIGHT;
+const FIRST_SAMPLE_COLUMN: i32 = 14;
+const HEADER_ROW: i32 = 2;
+const FIRST_SAMPLE_ROW: i32 = 3;
+const COLUMNS: u32 = (FIRST_SAMPLE_COLUMN + 5 * SAMPLE_COLUMN_PITCH).cast_unsigned();
+const ROWS: u32 = (FIRST_SAMPLE_ROW + 8 * SAMPLE_ROW_PITCH).cast_unsigned() + SAMPLE_HEIGHT;
 const TITLE: &str = "Crossings and tees: every pair of Single, Double, and Heavy";
 
 /// One way two lines meet.
@@ -54,19 +54,28 @@ impl Junction {
     fn draw(
         self,
         grid: &mut GridCanvas,
-        left: u32,
-        top: u32,
+        left: i32,
+        top: i32,
         horizontal: LineStyle,
         vertical: LineStyle,
     ) {
-        let (left, top) = (left.cast_signed(), top.cast_signed());
         let middle_column = left + (SAMPLE_WIDTH / 2).cast_signed();
         let middle_row = top + (SAMPLE_HEIGHT / 2).cast_signed();
         let draw_through_horizontal = |grid: &mut GridCanvas| {
-            draw_scene_horizontal_line(grid, left, middle_row, SAMPLE_WIDTH, horizontal);
+            draw_scene_horizontal_line(
+                grid,
+                IVec2::new(left, middle_row),
+                SAMPLE_WIDTH,
+                horizontal,
+            );
         };
         let draw_through_vertical = |grid: &mut GridCanvas| {
-            draw_scene_vertical_line(grid, middle_column, top, SAMPLE_HEIGHT, vertical);
+            draw_scene_vertical_line(
+                grid,
+                IVec2::new(middle_column, top),
+                SAMPLE_HEIGHT,
+                vertical,
+            );
         };
         match self {
             Self::Cross => {
@@ -75,19 +84,24 @@ impl Junction {
             }
             Self::TeeDown => {
                 draw_through_horizontal(grid);
-                draw_scene_vertical_line(grid, middle_column, middle_row, 2, vertical);
+                draw_scene_vertical_line(grid, IVec2::new(middle_column, middle_row), 2, vertical);
             }
             Self::TeeUp => {
                 draw_through_horizontal(grid);
-                draw_scene_vertical_line(grid, middle_column, top, 2, vertical);
+                draw_scene_vertical_line(grid, IVec2::new(middle_column, top), 2, vertical);
             }
             Self::TeeRight => {
                 draw_through_vertical(grid);
-                draw_scene_horizontal_line(grid, middle_column, middle_row, 3, horizontal);
+                draw_scene_horizontal_line(
+                    grid,
+                    IVec2::new(middle_column, middle_row),
+                    3,
+                    horizontal,
+                );
             }
             Self::TeeLeft => {
                 draw_through_vertical(grid);
-                draw_scene_horizontal_line(grid, left, middle_row, 3, horizontal);
+                draw_scene_horizontal_line(grid, IVec2::new(left, middle_row), 3, horizontal);
             }
         }
     }
@@ -114,7 +128,7 @@ fn spawn_crossings(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
 
 fn build_crossings(text: &mut TextLayer) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-    text.label(0, 0, TITLE);
+    text.label(IVec2::ZERO, TITLE);
     draw_headers(text);
     let pairs = JUNCTION_STYLES.into_iter().flat_map(|horizontal| {
         JUNCTION_STYLES
@@ -122,14 +136,14 @@ fn build_crossings(text: &mut TextLayer) -> GridCanvas {
             .map(move |vertical| (horizontal, vertical))
     });
     for (row_index, ((horizontal_name, horizontal), (vertical_name, vertical))) in
-        (0u32..).zip(pairs)
+        (0i32..).zip(pairs)
     {
         let top = FIRST_SAMPLE_ROW + row_index * SAMPLE_ROW_PITCH;
         let row_label = format!(
             "{horizontal_name} across, {} down",
             vertical_name.to_lowercase()
         );
-        text.label(0, top + 1, &row_label);
+        text.label(IVec2::new(0, top + 1), &row_label);
         draw_row(&mut grid, top, horizontal, vertical);
     }
     grid
@@ -137,16 +151,16 @@ fn build_crossings(text: &mut TextLayer) -> GridCanvas {
 
 fn draw_headers(text: &mut TextLayer) {
     for (column, junction) in sample_columns().zip(Junction::ALL) {
-        text.label(column, HEADER_ROW, junction.header());
+        text.label(IVec2::new(column, HEADER_ROW), junction.header());
     }
 }
 
-fn draw_row(grid: &mut GridCanvas, top: u32, horizontal: LineStyle, vertical: LineStyle) {
+fn draw_row(grid: &mut GridCanvas, top: i32, horizontal: LineStyle, vertical: LineStyle) {
     for (left, junction) in sample_columns().zip(Junction::ALL) {
         junction.draw(grid, left, top, horizontal, vertical);
     }
 }
 
-fn sample_columns() -> impl Iterator<Item = u32> {
-    (0u32..).map(|index| FIRST_SAMPLE_COLUMN + index * SAMPLE_COLUMN_PITCH)
+fn sample_columns() -> impl Iterator<Item = i32> {
+    (0i32..).map(|index| FIRST_SAMPLE_COLUMN + index * SAMPLE_COLUMN_PITCH)
 }

@@ -47,8 +47,7 @@ const MAP_TEXT_ROW: i32 = 32;
 const HELP_TEXT_ROW: i32 = 33;
 
 const MAP_START: IVec2 = IVec2::new(1000, 500);
-const MAP_BLOCK_COLUMN: u32 = 27;
-const MAP_BLOCK_ROW: u32 = 23;
+const MAP_BLOCK_START: IVec2 = IVec2::new(27, 23);
 
 const SEEK_STEP_SECONDS: f32 = 0.5;
 const HELP_TEXT: &str = "Space pauses, Comma and Period seek 0.5 s, R restarts, arrows scroll";
@@ -189,7 +188,7 @@ const PLAIN_BLOCKS: [(i32, i32); 7] = [
 ];
 
 /// Labels over the blocks: the drawing column, the row, and the words.
-const LABELS: [(u32, u32, &str); 12] = [
+const LABELS: [(i32, i32, &str); 12] = [
     (1, 2, "Wave"),
     (27, 2, "Pulse (oval)"),
     (53, 2, "Flash"),
@@ -254,17 +253,17 @@ fn spawn_scene(commands: Commands, fonts: Res<GlyphFonts>) -> Result {
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
     for (column, row, words) in LABELS {
-        text.label(column, row, words);
+        text.label(IVec2::new(column, row), words);
     }
     spawn_grid_pair(commands, NAME, DRAWING_FONT, build_art()?, text);
     Ok(())
 }
 
-fn put(target: &mut impl DrawTarget, x: u32, y: u32, cell: Cell) -> Result<(), DemoError> {
-    if target.set(x, y, cell) {
+fn put(target: &mut impl DrawTarget, position: IVec2, cell: Cell) -> Result<(), DemoError> {
+    if target.set(position, cell) {
         Ok(())
     } else {
-        Err(DemoError::CellOutsideGrid { x, y })
+        Err(DemoError::CellOutsideGrid { position })
     }
 }
 
@@ -279,15 +278,10 @@ fn map_block_cell(map_cell: IVec2) -> Cell {
 }
 
 fn draw_map_block(target: &mut impl DrawTarget, view: &MapView) -> Result<(), DemoError> {
-    for row in 0..BLOCK_HEIGHT {
-        for column in 0..BLOCK_WIDTH {
-            let (x, y) = (MAP_BLOCK_COLUMN + column, MAP_BLOCK_ROW + row);
-            put(
-                target,
-                x,
-                y,
-                map_block_cell(view.map_cell(UVec2::new(x, y))),
-            )?;
+    for row in 0..BLOCK_HEIGHT.cast_signed() {
+        for column in 0..BLOCK_WIDTH.cast_signed() {
+            let position = MAP_BLOCK_START + IVec2::new(column, row);
+            put(target, position, map_block_cell(view.map_cell(position)))?;
         }
     }
     Ok(())

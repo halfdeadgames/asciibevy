@@ -21,9 +21,9 @@ const FALLBACK_LAYOUT_FILE: &str = "fonts/test-12x12/test-12x12.ron";
 // 56 by 22 cells of 12 pixels: 672 by 264 pixels.
 const FALLBACK_COLUMNS: u32 = 56;
 const FALLBACK_ROWS: u32 = 22;
-const FALLBACK_BOX_ROW: u32 = 4;
+const FALLBACK_BOX_ROW: i32 = 4;
 const FALLBACK_BOX_HEIGHT: u32 = 7;
-const FALLBACK_SECOND_ROW: u32 = 13;
+const FALLBACK_SECOND_ROW: i32 = 13;
 const FALLBACK_MISSING_CHARACTER: char = '\u{4E00}';
 
 /// Registers the glyph sheet and the fallback scene.
@@ -51,11 +51,10 @@ fn build_fallback_demo() -> GridCanvas {
     let mut grid = GridCanvas::new(FALLBACK_COLUMNS, FALLBACK_ROWS, Cell::default());
     label(
         &mut grid,
-        0,
-        0,
+        IVec2::ZERO,
         "Test 12x12 sheet: CP437 glyphs from the sheet,",
     );
-    label(&mut grid, 0, 1, "the rest from Saiksistt");
+    label(&mut grid, IVec2::new(0, 1), "the rest from Saiksistt");
     draw_sheet_crossing(&mut grid);
     draw_borrowed_heavy_box(&mut grid);
     draw_custom_joins(&mut grid);
@@ -67,20 +66,22 @@ fn build_fallback_demo() -> GridCanvas {
 
 /// Single box with a double line across and down: every glyph is in the sheet itself.
 fn draw_sheet_crossing(grid: &mut GridCanvas) {
-    label(grid, 0, FALLBACK_BOX_ROW - 1, "Single and double");
-    let frame = CellRectangle::new(0, FALLBACK_BOX_ROW.cast_signed(), 16, FALLBACK_BOX_HEIGHT);
+    label(
+        grid,
+        IVec2::new(0, FALLBACK_BOX_ROW - 1),
+        "Single and double",
+    );
+    let frame = CellRectangle::new(0, FALLBACK_BOX_ROW, 16, FALLBACK_BOX_HEIGHT);
     grid.draw_box(frame, LineStyle::Single, BOX_FOREGROUND, Color::BLACK);
     grid.draw_horizontal_line(
-        frame.x,
-        frame.y + 3,
+        IVec2::new(frame.x, frame.y + 3),
         frame.width,
         LineStyle::Double,
         BOX_FOREGROUND,
         Color::BLACK,
     );
     grid.draw_vertical_line(
-        frame.x + 7,
-        frame.y,
+        IVec2::new(frame.x + 7, frame.y),
         frame.height,
         LineStyle::Double,
         BOX_FOREGROUND,
@@ -90,19 +91,22 @@ fn draw_sheet_crossing(grid: &mut GridCanvas) {
 
 /// Heavy lines are not in code page 437, so every glyph here comes from Saiksistt.
 fn draw_borrowed_heavy_box(grid: &mut GridCanvas) {
-    label(grid, 18, FALLBACK_BOX_ROW - 1, "Heavy, borrowed");
-    let frame = CellRectangle::new(18, FALLBACK_BOX_ROW.cast_signed(), 14, FALLBACK_BOX_HEIGHT);
+    label(
+        grid,
+        IVec2::new(18, FALLBACK_BOX_ROW - 1),
+        "Heavy, borrowed",
+    );
+    let frame = CellRectangle::new(18, FALLBACK_BOX_ROW, 14, FALLBACK_BOX_HEIGHT);
     grid.draw_box(frame, LineStyle::Heavy, BOX_FOREGROUND, Color::BLACK);
 }
 
 /// A double box split by heavy and single lines, like the mixed borders scene's custom joins.
 fn draw_custom_joins(grid: &mut GridCanvas) {
-    label(grid, 34, FALLBACK_BOX_ROW - 1, "Custom joins");
-    let frame = CellRectangle::new(34, FALLBACK_BOX_ROW.cast_signed(), 14, FALLBACK_BOX_HEIGHT);
+    label(grid, IVec2::new(34, FALLBACK_BOX_ROW - 1), "Custom joins");
+    let frame = CellRectangle::new(34, FALLBACK_BOX_ROW, 14, FALLBACK_BOX_HEIGHT);
     grid.draw_box(frame, LineStyle::Double, BOX_FOREGROUND, Color::BLACK);
     grid.draw_horizontal_line(
-        frame.x,
-        frame.y + 3,
+        IVec2::new(frame.x, frame.y + 3),
         frame.width,
         LineStyle::Heavy,
         BOX_FOREGROUND,
@@ -114,8 +118,7 @@ fn draw_custom_joins(grid: &mut GridCanvas) {
     ];
     for (x, style) in vertical_lines {
         grid.draw_vertical_line(
-            x,
-            frame.y,
+            IVec2::new(x, frame.y),
             frame.height,
             style,
             BOX_FOREGROUND,
@@ -125,19 +128,22 @@ fn draw_custom_joins(grid: &mut GridCanvas) {
 }
 
 fn draw_rounded_box(grid: &mut GridCanvas) {
-    label(grid, 0, FALLBACK_SECOND_ROW - 1, "Rounded corners");
-    let frame = CellRectangle::new(
-        0,
-        FALLBACK_SECOND_ROW.cast_signed(),
-        14,
-        FALLBACK_BOX_HEIGHT,
+    label(
+        grid,
+        IVec2::new(0, FALLBACK_SECOND_ROW - 1),
+        "Rounded corners",
     );
+    let frame = CellRectangle::new(0, FALLBACK_SECOND_ROW, 14, FALLBACK_BOX_HEIGHT);
     grid.draw_box(frame, LineStyle::Rounded, BOX_FOREGROUND, Color::BLACK);
 }
 
 fn draw_bars(grid: &mut GridCanvas) {
-    label(grid, 16, FALLBACK_SECOND_ROW - 1, "Eighth-block bars");
-    let first_bar_row = FALLBACK_SECOND_ROW.cast_signed();
+    label(
+        grid,
+        IVec2::new(16, FALLBACK_SECOND_ROW - 1),
+        "Eighth-block bars",
+    );
+    let first_bar_row = FALLBACK_SECOND_ROW;
     let bars = [
         (
             CellRectangle::new(16, first_bar_row, 20, 1),
@@ -157,15 +163,14 @@ fn draw_bars(grid: &mut GridCanvas) {
 
 /// Neither font has this character, so it shows the layout's fallback glyph.
 fn draw_missing_character(grid: &mut GridCanvas) {
+    let last_row = FALLBACK_ROWS.cast_signed() - 1;
     label(
         grid,
-        0,
-        FALLBACK_ROWS - 1,
+        IVec2::new(0, last_row),
         "In neither font, drawn as the fallback:",
     );
     grid.set(
-        41,
-        FALLBACK_ROWS - 1,
+        IVec2::new(41, last_row),
         Cell::new(FALLBACK_MISSING_CHARACTER, Color::WHITE, Color::BLACK),
     );
 }

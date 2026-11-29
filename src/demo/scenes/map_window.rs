@@ -56,8 +56,8 @@ const NUMBER_POSITION: i64 = 4;
 const LINE_FOREGROUND: Color = Color::srgb(0.6, 0.85, 1.0);
 const NUMBER_FOREGROUND: Color = Color::WHITE;
 const FLOOR_FOREGROUND: Color = Color::srgb(0.45, 0.45, 0.5);
-const ORIGIN_ROW: u32 = VIEW_ROWS - 2;
-const POINTER_ROW: u32 = VIEW_ROWS - 1;
+const ORIGIN_ROW: i32 = VIEW_ROWS.cast_signed() - 2;
+const POINTER_ROW: i32 = VIEW_ROWS.cast_signed() - 1;
 
 /// Marks the grid layer that shows the map.
 #[derive(Component, Reflect, Default, Debug)]
@@ -237,7 +237,7 @@ fn fill_pending_cells(mut views: Query<MapViewWriter, With<MapWindowGrid>>) -> R
         map_cell,
     } in view.drain_pending()
     {
-        view.set(grid_cell.x, grid_cell.y, map_cell_content(map_cell));
+        view.set(grid_cell, map_cell_content(map_cell));
     }
     Ok(())
 }
@@ -308,10 +308,12 @@ fn write_readout(
         Err(error) => return Err(error.into()),
     };
     let origin_line = padded(&origin_text(view.origin(), offset.pixels()), width);
-    text_layer.write_text(0, ORIGIN_ROW, &origin_line, Color::WHITE, Color::BLACK);
+    let origin_position = IVec2::new(0, ORIGIN_ROW);
+    text_layer.write_text(origin_position, &origin_line, Color::WHITE, Color::BLACK);
     if let Some(PointerMapCell(map_cell)) = cells.read().last() {
         let pointer_line = padded(&pointer_text(*map_cell), width);
-        text_layer.write_text(0, POINTER_ROW, &pointer_line, Color::WHITE, Color::BLACK);
+        let pointer_position = IVec2::new(0, POINTER_ROW);
+        text_layer.write_text(pointer_position, &pointer_line, Color::WHITE, Color::BLACK);
     }
     Ok(())
 }
@@ -356,7 +358,7 @@ mod tests {
     fn readout_rows_are_padded_and_fit_the_text_layer() {
         assert_eq!(padded("ab", 4), "ab  ");
         assert_eq!(padded("too long", 3), "too long");
-        const { assert!(POINTER_ROW < VIEW_ROWS) };
+        const { assert!(POINTER_ROW < VIEW_ROWS.cast_signed()) };
         assert_eq!(
             origin_text(IVec2::new(9, -9), Vec2::new(-12.5, -3.0)),
             "Origin 9,-9  Offset -12.5,-3.0"

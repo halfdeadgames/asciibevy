@@ -191,9 +191,13 @@ mod tests {
         canvas
     }
 
-    fn text_at(canvas: &GridCanvas, x: u32, y: u32, length: u32) -> String {
+    fn text_at(canvas: &GridCanvas, x: i32, y: i32, length: i32) -> String {
         (x..x + length)
-            .map(|column| canvas.get(column, y).map_or('?', |cell| cell.glyph))
+            .map(|column| {
+                canvas
+                    .get(IVec2::new(column, y))
+                    .map_or('?', |cell| cell.glyph)
+            })
             .collect()
     }
 
