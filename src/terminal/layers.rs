@@ -1013,7 +1013,7 @@ mod tests {
         // `*grid = other` and a writer edit in the same frame: the list holds one cell and
         // looks edited, but the grid is a different one.
         let mut replacement = TerminalGrid::new(4, 4, plain_cell('b'));
-        replacement.set(0, 0, plain_cell('c'));
+        replacement.set(IVec2::ZERO, plain_cell('c'));
         dirty_cells.record(0, 16);
         let grid_replaced = dirty_cells.drawn_grid_serial() != replacement.serial();
         assert!(grid_replaced);
