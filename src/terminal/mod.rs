@@ -86,6 +86,12 @@
 //! grid's own cells never change and removing the zone needs no cleanup. See [`CellEffect`] and
 //! [`CellEffectRegistry`], which builds effects from text.
 //!
+//! # Pixel fit
+//!
+//! [`largest_whole_scale`] and [`first_fitting_font`] pick the largest whole-number scale, and the
+//! first font of a ladder, that fit a window, so pixel fonts stay crisp. They only do arithmetic
+//! on physical window pixels and read no window. A live resize system is not part of them.
+//!
 //! # Pointers
 //!
 //! [`GridPointer`] turns a point in logical window pixels, such as the cursor or a touch, into the
@@ -121,6 +127,7 @@ pub mod map_view;
 // Public so `layer_point_from_world` and `cell_at_layer_point` stay reachable by path without
 // unused re-exports.
 pub mod picking;
+mod pixel_fit;
 mod shape;
 // Public so `LAYER_DEPTH_STEP` stays reachable by path without an unused re-export.
 pub mod stack;
@@ -166,6 +173,8 @@ pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use map_view::{MapView, MapViewWriter, PendingFill};
 pub use picking::{GridPointer, LayerHit};
+#[expect(unused_imports, reason = "public API that no game code uses yet")]
+pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};
 pub use stack::{GridStack, GridStackCommands};
 pub use text_layout::{
