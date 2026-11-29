@@ -61,6 +61,51 @@ impl Cell {
     }
 }
 
+/// Why a checked write to a grid did not happen.
+///
+/// Only [`set_checked`](GridCanvas::set_checked) reports this. Every other drawing call skips
+/// positions off the grid without a word, because clipping is a drawing feature. See the "Errors"
+/// section of the terminal module docs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GridError {
+    /// The position lies outside the grid, so nothing was written.
+    ///
+    /// A grid loaded from a broken savestate can hold fewer cells than its width and height say.
+    /// A write to one of the missing cells is reported with this variant too, even though the
+    /// position looks inside the size; the drawing code warns about such grids.
+    OutsideGrid {
+        /// The position that was asked for (x counts left to right, y top to bottom, from 0).
+        position: IVec2,
+        /// The size of the grid in cells: width in x and height in y.
+        size: UVec2,
+    },
+}
+
+impl std::fmt::Display for GridError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutsideGrid { position, size } => write!(
+                formatter,
+                "cell {},{} is outside the grid, which is {} by {} cells",
+                position.x, position.y, size.x, size.y
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GridError {}
+
+impl GridError {
+    /// The error for a write at `position` to a grid of `width` by `height` cells.
+    pub(super) fn outside(position: IVec2, width: u32, height: u32) -> Self {
+        Self::OutsideGrid {
+            position,
+            size: UVec2::new(width, height),
+        }
+    }
+}
+
 impl Default for Cell {
     fn default() -> Self {
         Self::new(' ', Color::WHITE, Color::BLACK)
@@ -369,6 +414,18 @@ impl GridCanvas {
         self.grid.set(position, cell)
     }
 
+    /// Like [`set`](Self::set), but reports a position outside the canvas as an error.
+    ///
+    /// # Errors
+    /// Returns [`GridError::OutsideGrid`] with the canvas size when `position` is off the canvas.
+    pub fn set_checked(&mut self, position: IVec2, cell: Cell) -> Result<(), GridError> {
+        if self.set(position, cell) {
+            Ok(())
+        } else {
+            Err(GridError::outside(position, self.width(), self.height()))
+        }
+    }
+
     /// Writes `text` starting at `position`, showing only the part that is inside the canvas: text
     /// that starts left of the canvas loses its first characters, and it is clipped at the right
     /// edge. A row outside the canvas writes nothing.
@@ -543,6 +600,18 @@ impl GridWriterItem<'_, '_> {
                 self.dirty_cells.record(index, cell_count);
                 true
             }
+        }
+    }
+
+    /// Like [`set`](Self::set), but reports a position outside the grid as an error.
+    ///
+    /// # Errors
+    /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
+    pub fn set_checked(&mut self, position: IVec2, cell: Cell) -> Result<(), GridError> {
+        if self.set(position, cell) {
+            Ok(())
+        } else {
+            Err(GridError::outside(position, self.width(), self.height()))
         }
     }
 
@@ -910,6 +979,87 @@ mod tests {
         assert_eq!(pending_of(&world, entity), PendingCells::Indices(vec![5]));
         let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
         assert_eq!(grid.get(IVec2::new(2, 1)).map(|cell| cell.glyph), Some('x'));
+    }
+
+    fn positions_off_a_three_by_two_grid() -> [IVec2; 8] {
+        [
+            IVec2::new(3, 0),
+            IVec2::new(0, 2),
+            IVec2::new(-1, 0),
+            IVec2::new(0, -1),
+            IVec2::new(i32::MIN, 0),
+            IVec2::new(0, i32::MIN),
+            IVec2::MIN,
+            IVec2::MAX,
+        ]
+    }
+
+    #[test]
+    fn canvas_set_checked_writes_inside_and_reports_outside() {
+        let mut canvas = GridCanvas::new(3, 2, Cell::default());
+        assert_eq!(
+            canvas.set_checked(IVec2::new(2, 1), marked_cell('x')),
+            Ok(())
+        );
+        assert_eq!(
+            canvas.get(IVec2::new(2, 1)).map(|cell| cell.glyph),
+            Some('x')
+        );
+        for position in positions_off_a_three_by_two_grid() {
+            assert_eq!(
+                canvas.set_checked(position, marked_cell('q')),
+                Err(GridError::OutsideGrid {
+                    position,
+                    size: UVec2::new(3, 2)
+                }),
+                "{position}"
+            );
+        }
+        let written = TerminalGrid::from(canvas);
+        assert_eq!(
+            written
+                .cells()
+                .iter()
+                .filter(|cell| cell.glyph != ' ')
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn writer_set_checked_writes_inside_and_reports_outside() {
+        let mut world = World::new();
+        let entity = spawn_clean_grid(&mut world, 3, 2);
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    assert_eq!(
+                        writer.set_checked(IVec2::new(2, 1), marked_cell('x')),
+                        Ok(())
+                    );
+                    for position in positions_off_a_three_by_two_grid() {
+                        assert_eq!(
+                            writer.set_checked(position, marked_cell('q')),
+                            Err(GridError::OutsideGrid {
+                                position,
+                                size: UVec2::new(3, 2)
+                            }),
+                            "{position}"
+                        );
+                    }
+                }
+            })
+            .expect("system runs");
+        assert_eq!(pending_of(&world, entity), PendingCells::Indices(vec![5]));
+    }
+
+    #[test]
+    fn grid_error_names_the_position_and_the_size() {
+        let error = GridError::outside(IVec2::new(-1, 4), 3, 2);
+        assert_eq!(
+            error.to_string(),
+            "cell -1,4 is outside the grid, which is 3 by 2 cells"
+        );
     }
 
     #[test]

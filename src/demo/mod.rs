@@ -15,7 +15,7 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 use menu::{DemoScene, DemoScreen, MenuPlugin};
 
 use crate::terminal::{
-    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridFont, GridStack,
+    Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridFont, GridStack,
     GridStackCommands, TerminalGrid,
 };
 
@@ -53,11 +53,8 @@ impl Plugin for DemoPlugin {
 pub enum DemoError {
     /// The font a screen needs is not in `GlyphFonts`.
     FontNotLoaded(GridFont),
-    /// A write landed outside its grid.
-    CellOutsideGrid {
-        /// The grid position of the write.
-        position: IVec2,
-    },
+    /// A checked write landed outside its grid.
+    Grid(GridError),
     /// A menu system ran while a scene was showing.
     NotOnMenuScreen,
     /// A scene system ran while a menu was showing.
@@ -77,13 +74,7 @@ impl fmt::Display for DemoError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::FontNotLoaded(font) => write!(formatter, "font {} is not loaded", font.name()),
-            Self::CellOutsideGrid { position } => {
-                write!(
-                    formatter,
-                    "cell {},{} is outside the grid",
-                    position.x, position.y
-                )
-            }
+            Self::Grid(error) => write!(formatter, "a grid write failed: {error}"),
             Self::NotOnMenuScreen => write!(formatter, "a menu system ran outside a menu"),
             Self::NotOnSceneScreen => write!(formatter, "a scene system ran outside a scene"),
             Self::TreeIncomplete => write!(formatter, "the demo tree is missing a screen"),
@@ -94,6 +85,12 @@ impl fmt::Display for DemoError {
 }
 
 impl std::error::Error for DemoError {}
+
+impl From<GridError> for DemoError {
+    fn from(error: GridError) -> Self {
+        Self::Grid(error)
+    }
+}
 
 fn despawn_screen_content(mut commands: Commands, content: Query<Entity, With<DemoScreenContent>>) {
     for entity in &content {
@@ -279,11 +276,7 @@ pub fn spawn_grid<'a>(
 
 /// Writes `cell` at `position`, or reports that the cell is outside the grid.
 pub fn put_cell(grid: &mut GridCanvas, position: IVec2, cell: Cell) -> Result<(), DemoError> {
-    if grid.set(position, cell) {
-        Ok(())
-    } else {
-        Err(DemoError::CellOutsideGrid { position })
-    }
+    Ok(grid.set_checked(position, cell)?)
 }
 
 /// Writes white text on black at `position`.

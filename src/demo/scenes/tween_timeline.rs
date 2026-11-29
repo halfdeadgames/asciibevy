@@ -17,11 +17,11 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, TextLayer,
+        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, TextLayer,
         spawn_grid_pair,
     },
     terminal::{
-        Cell, CellRectangle, ColorTrack, DrawTarget, GlyphFonts, GridCanvas, GridWriter,
+        Cell, CellRectangle, ColorTrack, DrawTarget, GlyphFonts, GridCanvas, GridError, GridWriter,
         StaggeredTrack, TextLine, TextStyle, Timeline, Tween, TweenClock, TweenError,
         TweenSequence,
     },
@@ -316,14 +316,6 @@ fn draw_text_grid(
     Ok(())
 }
 
-fn put(target: &mut impl DrawTarget, position: IVec2, cell: Cell) -> Result<(), DemoError> {
-    if target.set(position, cell) {
-        Ok(())
-    } else {
-        Err(DemoError::CellOutsideGrid { position })
-    }
-}
-
 fn glyph_column(glyph_x: f32) -> i32 {
     glyph_x.round().clamp(GLYPH_FROM, GLYPH_TO) as i32
 }
@@ -339,7 +331,7 @@ fn pulse_cells(pulse: f32) -> i32 {
     (pulse.clamp(0.0, 1.0) * PULSE_CELLS as f32).floor() as i32
 }
 
-fn draw_art(target: &mut impl DrawTarget, values: &AnimatedValues) -> Result<(), DemoError> {
+fn draw_art(target: &mut impl DrawTarget, values: &AnimatedValues) -> Result<(), GridError> {
     target.fill_rectangle(CellRectangle::new(0, 0, ART_COLUMNS, ROWS), ART_FILL);
     draw_glyph_row(target, values.glyph_x)?;
     draw_fade_row(target, values.fade)?;
@@ -347,20 +339,20 @@ fn draw_art(target: &mut impl DrawTarget, values: &AnimatedValues) -> Result<(),
     draw_pulse_row(target, values.pulse)
 }
 
-fn draw_glyph_row(target: &mut impl DrawTarget, glyph_x: f32) -> Result<(), DemoError> {
+fn draw_glyph_row(target: &mut impl DrawTarget, glyph_x: f32) -> Result<(), GridError> {
     let track = Cell::new(GLYPH_TRACK, Color::srgb(0.3, 0.3, 0.4), ART_BACKGROUND);
     let (first_column, last_column) = (GLYPH_FROM as i32, GLYPH_TO as i32);
     for column in first_column..=last_column {
-        put(target, IVec2::new(column, GLYPH_ROW), track)?;
+        target.set_checked(IVec2::new(column, GLYPH_ROW), track)?;
     }
     let glyph = Cell::new(GLYPH, GLYPH_COLOR, ART_BACKGROUND);
-    put(target, IVec2::new(glyph_column(glyph_x), GLYPH_ROW), glyph)
+    target.set_checked(IVec2::new(glyph_column(glyph_x), GLYPH_ROW), glyph)
 }
 
-fn draw_fade_row(target: &mut impl DrawTarget, fade: Color) -> Result<(), DemoError> {
+fn draw_fade_row(target: &mut impl DrawTarget, fade: Color) -> Result<(), GridError> {
     let cell = Cell::new(' ', Color::WHITE, fade);
     for column in FADE_FIRST_COLUMN..FADE_FIRST_COLUMN + FADE_CELLS {
-        put(target, IVec2::new(column, FADE_ROW), cell)?;
+        target.set_checked(IVec2::new(column, FADE_ROW), cell)?;
     }
     Ok(())
 }
@@ -368,24 +360,20 @@ fn draw_fade_row(target: &mut impl DrawTarget, fade: Color) -> Result<(), DemoEr
 fn draw_stagger_row(
     target: &mut impl DrawTarget,
     stagger: &[f32; STAGGER_COUNT],
-) -> Result<(), DemoError> {
+) -> Result<(), GridError> {
     for (column, value) in (STAGGER_FIRST_COLUMN..).zip(stagger) {
         let cell = Cell::new(ramp_glyph(*value), Color::WHITE, ART_BACKGROUND);
-        put(target, IVec2::new(column, STAGGER_ROW), cell)?;
+        target.set_checked(IVec2::new(column, STAGGER_ROW), cell)?;
     }
     Ok(())
 }
 
-fn draw_pulse_row(target: &mut impl DrawTarget, pulse: f32) -> Result<(), DemoError> {
+fn draw_pulse_row(target: &mut impl DrawTarget, pulse: f32) -> Result<(), GridError> {
     let filled = pulse_cells(pulse);
     for offset in 0..PULSE_CELLS {
         let glyph = if offset < filled { PULSE_FILLED } else { ' ' };
         let cell = Cell::new(glyph, PULSE_COLOR, ART_BACKGROUND);
-        put(
-            target,
-            IVec2::new(PULSE_FIRST_COLUMN + offset, PULSE_ROW),
-            cell,
-        )?;
+        target.set_checked(IVec2::new(PULSE_FIRST_COLUMN + offset, PULSE_ROW), cell)?;
     }
     Ok(())
 }

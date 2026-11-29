@@ -13,6 +13,17 @@
 //! A spawned [`TerminalGrid`] is read-only. Edit it with a `Query<GridWriter>`, which records the
 //! changed cells in the grid's [`DirtyCells`] so only those cells are rewritten.
 //!
+//! # Errors
+//!
+//! Three rules decide how a bad value is handled:
+//! - A bad input value is rejected with a `Result` when something is built, such as
+//!   [`TypewriterReveal::new`].
+//! - A position off the grid is skipped silently, because clipping is a drawing feature: text, boxes,
+//!   and shapes may hang over any edge.
+//! - A caller that needs to know whether a position was on the grid uses `set_checked` (on
+//!   [`DrawTarget`], [`GridCanvas`], [`GridWriter`] items, and map view writers), which returns
+//!   [`GridError::OutsideGrid`] for a position off the grid.
+//!
 //! # Resizing, scrolling, and clearing
 //!
 //! [`GridCanvas`] and [`GridWriter`] items resize in place with `resize` (the top-left corner
@@ -189,7 +200,7 @@ pub(crate) use font_atlas::FontAtlas;
 pub(crate) use font_atlas::FontAtlases;
 pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
-pub use grid::{Cell, DirtyCells, GlyphTint, GridCanvas, GridWriter, TerminalGrid};
+pub use grid::{Cell, DirtyCells, GlyphTint, GridCanvas, GridError, GridWriter, TerminalGrid};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
 pub use hyphenation::{HyphenationError, Hyphenator};
 pub use layer_placement::LayerPlacement;

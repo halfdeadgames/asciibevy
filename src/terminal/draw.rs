@@ -21,7 +21,7 @@ use bevy::{
 
 use super::{
     color::{CellColorPart, GradientDirection, OklabGradient},
-    grid::{Cell, GridCanvas, GridWriterItem},
+    grid::{Cell, GridCanvas, GridError, GridWriterItem},
     line::{LineSteps, line_cells},
     shape::{CellShape, ShapeFill, shape_cells_within},
     text_layout::{
@@ -156,7 +156,9 @@ impl BarDirection {
 ///
 /// Implemented for [`GridCanvas`] and for the item of [`GridWriter`](super::GridWriter) queries.
 /// The drawing methods take signed positions, clip at all four grid edges, and never panic for any
-/// position or size.
+/// position or size. Positions off the grid are skipped silently; use
+/// [`set_checked`](Self::set_checked) when a write must be known to land (see the "Errors" section
+/// of the terminal module docs).
 pub trait DrawTarget {
     /// Width in cells.
     fn width(&self) -> u32;
@@ -170,6 +172,22 @@ pub trait DrawTarget {
 
     /// Replaces the cell at `position`. Returns `false` and changes nothing outside the grid.
     fn set(&mut self, position: IVec2, cell: Cell) -> bool;
+
+    /// Like [`set`](Self::set), but reports a position outside the grid as an error, for callers
+    /// that need to know whether the position was on the grid. `Ok` means the position was on
+    /// the grid; writing a cell identical to the one already there is also `Ok`, though it changes
+    /// nothing. The drawing methods below skip off-grid positions silently; see the "Errors"
+    /// section of the terminal module docs.
+    ///
+    /// # Errors
+    /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
+    fn set_checked(&mut self, position: IVec2, cell: Cell) -> Result<(), GridError> {
+        if self.set(position, cell) {
+            Ok(())
+        } else {
+            Err(GridError::outside(position, self.width(), self.height()))
+        }
+    }
 
     /// Sets every cell of `rectangle` to `cell`. Parts outside the grid, including parts left of
     /// or above it, are skipped.

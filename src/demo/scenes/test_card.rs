@@ -11,7 +11,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use crate::{
     demo::{DemoError, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, put_cell, spawn_grid},
-    terminal::{Cell, GlyphFonts, GridCanvas, GridFont, GridWriter},
+    terminal::{Cell, GlyphFonts, GridCanvas, GridError, GridFont, GridWriter},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TestCard);
@@ -62,15 +62,14 @@ fn swap_panel_colors(mut grids: Query<GridWriter, With<TestCardGrid>>) -> Result
     for y in SWAP_PANEL_ROWS {
         for x in SWAP_PANEL_COLUMNS {
             let position = IVec2::new(x, y);
-            let cell = *grid
-                .get(position)
-                .ok_or(DemoError::CellOutsideGrid { position })?;
-            if !grid.set(
+            let cell = *grid.get(position).ok_or_else(|| GridError::OutsideGrid {
+                position,
+                size: UVec2::new(grid.width(), grid.height()),
+            })?;
+            grid.set_checked(
                 position,
                 Cell::new(cell.glyph, cell.background, cell.foreground),
-            ) {
-                return Err(DemoError::CellOutsideGrid { position }.into());
-            }
+            )?;
         }
     }
     Ok(())

@@ -25,7 +25,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     draw::{CellRectangle, DrawTarget, cell_position},
-    grid::{Cell, CellEdit, DirtyCells, TerminalGrid},
+    grid::{Cell, CellEdit, DirtyCells, GridError, TerminalGrid},
     layers::{self, LayerOffset},
 };
 
@@ -194,6 +194,22 @@ impl MapViewWriterItem<'_, '_> {
                 self.dirty_cells.record(index, cell_count);
                 true
             }
+        }
+    }
+
+    /// Like [`set`](Self::set), but reports a position outside the grid as an error.
+    ///
+    /// # Errors
+    /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn set_checked(&mut self, position: IVec2, cell: Cell) -> Result<(), GridError> {
+        if self.set(position, cell) {
+            Ok(())
+        } else {
+            Err(GridError::outside(position, self.width(), self.height()))
         }
     }
 
@@ -466,6 +482,25 @@ mod tests {
                 pending
             })
             .unwrap()
+    }
+
+    #[test]
+    fn set_checked_reports_a_position_outside_the_grid() {
+        let mut world = World::new();
+        spawn_view(&mut world, 3, 2, IVec2::ZERO);
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                let mut view = views.single_mut().unwrap();
+                assert_eq!(view.set_checked(IVec2::new(2, 1), BLANK), Ok(()));
+                assert_eq!(
+                    view.set_checked(IVec2::new(3, 0), BLANK),
+                    Err(GridError::OutsideGrid {
+                        position: IVec2::new(3, 0),
+                        size: UVec2::new(3, 2)
+                    })
+                );
+            })
+            .unwrap();
     }
 
     fn drain(world: &mut World) -> Vec<IVec2> {

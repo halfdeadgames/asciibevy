@@ -255,9 +255,7 @@ fn fill_next_batch(
         .find(|(name, _)| name.as_str() == ART_NAME)
         .ok_or(AtlasStressError::GridMissing(ART_NAME))?;
     for (position, cell) in art_cells(&state.advance()) {
-        if !writer.set(position, cell) {
-            Err(DemoError::CellOutsideGrid { position })?;
-        }
+        writer.set_checked(position, cell)?;
     }
     Ok(())
 }

@@ -21,8 +21,8 @@ use crate::{
     },
     terminal::{
         Cell, CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellRectangle,
-        DrawTarget, GlyphFonts, GridCanvas, GridWriter, MapView, TerminalGrid, TextLine, TextStyle,
-        TweenClock, ZoneShape,
+        DrawTarget, GlyphFonts, GridCanvas, GridError, GridWriter, MapView, TerminalGrid, TextLine,
+        TextStyle, TweenClock, ZoneShape,
     },
 };
 
@@ -259,14 +259,6 @@ fn spawn_scene(commands: Commands, fonts: Res<GlyphFonts>) -> Result {
     Ok(())
 }
 
-fn put(target: &mut impl DrawTarget, position: IVec2, cell: Cell) -> Result<(), DemoError> {
-    if target.set(position, cell) {
-        Ok(())
-    } else {
-        Err(DemoError::CellOutsideGrid { position })
-    }
-}
-
 /// The plain pattern of the map block: a plus on every fourth map cell along the diagonals.
 fn map_block_cell(map_cell: IVec2) -> Cell {
     let glyph = if map_cell.x.wrapping_add(map_cell.y).rem_euclid(4) == 0 {
@@ -277,11 +269,11 @@ fn map_block_cell(map_cell: IVec2) -> Cell {
     Cell::new(glyph, MAP_FOREGROUND, ART_BACKGROUND)
 }
 
-fn draw_map_block(target: &mut impl DrawTarget, view: &MapView) -> Result<(), DemoError> {
+fn draw_map_block(target: &mut impl DrawTarget, view: &MapView) -> Result<(), GridError> {
     for row in 0..BLOCK_HEIGHT.cast_signed() {
         for column in 0..BLOCK_WIDTH.cast_signed() {
             let position = MAP_BLOCK_START + IVec2::new(column, row);
-            put(target, position, map_block_cell(view.map_cell(position)))?;
+            target.set_checked(position, map_block_cell(view.map_cell(position)))?;
         }
     }
     Ok(())
