@@ -18,6 +18,13 @@ bevy_save_state = { git = "https://github.com/halfdeadgames/bevy_save_state" }
 bevy_input_driver = { git = "https://github.com/halfdeadgames/bevy_input_driver", optional = true }
 # JSON values for the driver checks and game BRP methods; already built for the driver.
 serde_json = { version = "1", optional = true }
+# Only for the `opengl` feature: Bevy's main crate has no switch for the OpenGL
+# backend, so it is turned on through Bevy's own render crate. Keep this
+# version equal to bevy's, or Cargo builds a second copy of the renderer.
+# Renamed on purpose: Bevy's derive macros (ShaderType, AsBindGroup) write
+# `bevy_render::` paths when a dependency is named exactly `bevy_render`, which
+# breaks every build without this optional crate.
+bevy_render_opengl = { package = "bevy_render", version = "0.20.1", default-features = false, optional = true }
 
 # Light optimizations for local code (fast compile times)
 [profile.dev]
@@ -43,6 +50,10 @@ dev_tools = [
 # Opt-in so release builds never open the local control port. Lets Claude send
 # input, take screenshots, and control seed and time. Run with: cargo run --features input_driver
 input_driver = ["dep:bevy_input_driver", "dep:serde_json"]
+# Opt-in OpenGL backend, the graphics path phones and browsers use, for testing
+# on desktop. The first build with it recompiles the graphics crates. Run with:
+# WGPU_BACKEND=gl WGPU_SETTINGS_PRIO=webgl2 cargo dev --features opengl
+opengl = ["dep:bevy_render_opengl", "bevy_render_opengl/gles"]
 
 # Bevy-specific lint settings, read by bevy_lint (not plain cargo). The pedantic
 # group is off by default; it gives picky but usually sound Bevy advice.
