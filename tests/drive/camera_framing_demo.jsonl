@@ -1,0 +1,60 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":29},"equals":"Demos > Maps > Camera framing"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":25,"column":0,"length":21},"equals":"Marker map cell 60,40"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":26,"column":0,"length":18},"equals":"Camera 576.0,448.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":27,"column":0,"length":6},"equals":"Zoom 1"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":28,"column":0,"length":47},"equals":"Map large 120x80 cells  Alignment Center Center"}
+{"command":"screenshot","path":"screenshots/camera-framing/01-start.png"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowRight","hold_frames":200}
+{"command":"key_tap","key":"ArrowDown","hold_frames":200}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":25,"column":0,"length":22},"equals":"Marker map cell 119,79"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":26,"column":0,"length":19},"equals":"Camera 1152.0,896.0"}
+{"command":"screenshot","path":"screenshots/camera-framing/02-corner.png"}
+{"command":"key_tap","key":"Equal"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":27,"column":0,"length":6},"equals":"Zoom 2"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":26,"column":0,"length":20},"equals":"Camera 1536.0,1088.0"}
+{"command":"screenshot","path":"screenshots/camera-framing/03-zoomed.png"}
+{"command":"key_tap","key":"Equal"}
+{"command":"key_tap","key":"Equal"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":27,"column":0,"length":6},"equals":"Zoom 3"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":26,"column":0,"length":20},"equals":"Camera 1664.0,1152.0"}
+{"command":"key_tap","key":"Minus"}
+{"command":"key_tap","key":"Minus"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":27,"column":0,"length":6},"equals":"Zoom 1"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":26,"column":0,"length":19},"equals":"Camera 1152.0,896.0"}
+{"command":"key_tap","key":"KeyM"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":25,"column":0,"length":20},"equals":"Marker map cell 19,9"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":26,"column":0,"length":14},"equals":"Camera 0.0,0.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":28,"column":0,"length":44},"equals":"Map small 20x10 cells  Alignment Start Start"}
+{"command":"key_tap","key":"KeyM"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":26,"column":0,"length":20},"equals":"Camera -224.0,-112.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":28,"column":0,"length":46},"equals":"Map small 20x10 cells  Alignment Center Center"}
+{"command":"screenshot","path":"screenshots/camera-framing/04-small-map-centered.png"}
+{"command":"key_tap","key":"KeyM"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":26,"column":0,"length":20},"equals":"Camera -448.0,-224.0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Camera framing text","row":28,"column":0,"length":40},"equals":"Map small 20x10 cells  Alignment End End"}
+{"command":"time_real"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"quit"}

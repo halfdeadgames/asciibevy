@@ -140,10 +140,12 @@ pub enum DemoScene {
     LayerPlacement,
     /// A TrueType font drawn with smooth and with hard edges, with Saiksistt as the fallback.
     TrueTypeFont,
+    /// A marker on a finite map that a camera frames, clamps at the edges, and zooms.
+    CameraFraming,
 }
 
 impl DemoScene {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -173,6 +175,7 @@ impl DemoScene {
         Self::CellEffects,
         Self::LayerPlacement,
         Self::TrueTypeFont,
+        Self::CameraFraming,
     ];
 }
 
@@ -408,6 +411,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
             entries: &[
                 scene("Map window", DemoScene::MapWindow),
                 scene("Layer placement and parallax", DemoScene::LayerPlacement),
+                scene("Camera framing", DemoScene::CameraFraming),
             ],
         },
         MenuNode {

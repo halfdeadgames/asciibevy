@@ -2,6 +2,7 @@
 //! only act while that scene is showing.
 
 mod atlas_stress;
+mod camera_framing;
 mod cell_effects;
 mod color_gradients;
 mod color_keyed_sheets;
@@ -93,5 +94,6 @@ impl Plugin for ScenesPlugin {
         cell_effects::register(app);
         layer_placement::register(app);
         true_type_font::register(app);
+        camera_framing::register(app);
     }
 }

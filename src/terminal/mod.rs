@@ -97,6 +97,12 @@
 //! first font of a ladder, that fit a window, so pixel fonts stay crisp. They only do arithmetic
 //! on physical window pixels and read no window. A live resize system is not part of them.
 //!
+//! # Camera framing
+//!
+//! [`MapFraming`] turns a target into a camera position for a finite map: it centers the target,
+//! keeps the map edges out of view, aligns a map smaller than the view, and zooms about a point.
+//! [`snap_to_pixels`] rounds a position to whole screen pixels. It is pure arithmetic in map pixels.
+//!
 //! # Pointers
 //!
 //! [`GridPointer`] turns a point in logical window pixels, such as the cursor or a touch, into the
@@ -107,6 +113,7 @@
 
 mod atlas;
 mod atlas_upload;
+mod camera_framing;
 mod cell_data;
 mod cell_effects;
 mod character_list;
@@ -149,6 +156,7 @@ use bevy_save_state::SaveStateAppExt;
 
 #[cfg(feature = "input_driver")]
 pub(crate) use atlas_upload::{RenderedAtlasStates, TextureSize};
+pub use camera_framing::{MapAlignment, MapFraming, snap_to_pixels};
 pub use cell_effects::{
     CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, ZoneShape,
 };
