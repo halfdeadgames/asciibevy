@@ -110,6 +110,7 @@ mod shape;
 // Public so `LAYER_DEPTH_STEP` stays reachable by path without an unused re-export.
 pub mod stack;
 mod text_layout;
+mod text_paint;
 // Public so `FloatTrack` and `SequenceBuilder` stay reachable by path without unused re-exports.
 pub mod tween;
 
@@ -145,6 +146,9 @@ pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, TextStyle, WrapAffinity, WrapLayout,
     WrapRules, WrappedLine,
 };
+pub use text_paint::{GradientSpan, TextHighlight, TextPaint, TypewriterReveal};
+#[expect(unused_imports, reason = "public API that no game code uses yet")]
+pub use text_paint::{TextForeground, TextPaintError};
 pub use tween::{
     ColorTrack, StaggeredTrack, Timeline, Tween, TweenClock, TweenError, TweenSequence,
 };

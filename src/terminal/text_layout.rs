@@ -403,6 +403,18 @@ impl WrapLayout {
         )
     }
 
+    /// The index, counted in characters of the text, of the first character of `line`'s content.
+    /// The content's characters are consecutive in the text, so the character at column offset
+    /// `k` of the line is at this index plus `k`.
+    pub(super) fn first_character_of_line(&self, line: usize) -> Option<usize> {
+        let start = self.lines.get(line)?.start;
+        Some(
+            match self.glyphs.binary_search_by_key(&start, |&(byte, _)| byte) {
+                Ok(index) | Err(index) => index,
+            },
+        )
+    }
+
     pub(super) fn lines(&self) -> &[WrappedLine] {
         &self.lines
     }

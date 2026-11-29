@@ -27,6 +27,7 @@ use super::{
     text_layout::{
         DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, TextStyle, WrapLayout, WrapRules,
     },
+    text_paint::{PlacedCharacter, TextPaint, number_placements},
 };
 
 /// A rectangle of cells with its top-left corner at `x`, `y`.
@@ -567,6 +568,137 @@ pub trait DrawTarget {
                 set_if_on_grid(self, fill_column, y, Cell::new(' ', foreground, background));
             }
         }
+    }
+
+    /// Writes one line of text like [`write_truncated_text`](Self::write_truncated_text), with the
+    /// colors of `paint`.
+    ///
+    /// The window and the cut-off rule are the same, and the ellipsis is the paint's
+    /// [`ellipsis`](TextPaint::ellipsis). Only the characters of the text are written: unlike the
+    /// plain writer the rest of the window is not filled with spaces, so cells there keep their
+    /// content, and the caller clears old text before drawing shorter text. A
+    /// gradient spreads over every character the plain writer would show, so it does not move
+    /// while the text is revealed.
+    ///
+    /// `visible_characters` limits the writing to the first that many characters of `text`, which
+    /// are not written at all when hidden; `None` shows all. Cells outside the grid are skipped.
+    fn write_painted_text(
+        &mut self,
+        line: TextLine,
+        text: &str,
+        paint: &TextPaint,
+        visible_characters: Option<usize>,
+    ) {
+        let width = line.width_cells as usize;
+        let characters: Vec<char> = text.chars().take(width.saturating_add(1)).collect();
+        let is_truncated = characters.len() > width;
+        let shown = characters.len().min(width);
+        let row = i64::from(line.y);
+        let mut placements: Vec<PlacedCharacter> = characters
+            .into_iter()
+            .take(shown)
+            .enumerate()
+            .map(|(cell, glyph)| {
+                let column =
+                    i64::from(line.x).saturating_add(i64::try_from(cell).unwrap_or(i64::MAX));
+                if is_truncated && cell + 1 == width {
+                    PlacedCharacter::added(paint.ellipsis(), column, row, 0, cell)
+                } else {
+                    PlacedCharacter::from_source(glyph, column, row, 0, cell)
+                }
+            })
+            .collect();
+        write_placements(self, &mut placements, paint, visible_characters);
+    }
+
+    /// Draws a text that `layout` wrapped like
+    /// [`write_wrapped_text`](Self::write_wrapped_text), with the colors of `paint`.
+    ///
+    /// Lines, rows, the ellipsis, and hyphens are placed as the plain writer does, but only the
+    /// characters are written: the spaces that fill the rest of each line are not, so the caller
+    /// clears old text before drawing a shorter layout. The ellipsis comes from the layout's
+    /// rules, not from the paint. A gradient
+    /// with [`GradientSpan::WholeText`](super::GradientSpan::WholeText) runs over every written
+    /// character, hyphens and the ellipsis included, whether or not they are on the grid.
+    /// Highlight indices count characters of the text given to [`WrapLayout::lay_out`]; spaces
+    /// dropped at a wrap keep their index, and a hyphen or ellipsis has none.
+    ///
+    /// `visible_characters` limits the writing to the first that many characters of that text; a
+    /// hyphen or ellipsis shows with the character before it. `None` shows all.
+    fn write_painted_wrapped_text(
+        &mut self,
+        top_row: i32,
+        layout: &WrapLayout,
+        paint: &TextPaint,
+        visible_characters: Option<usize>,
+    ) {
+        let text = layout.text();
+        let ellipsis = layout.rules().map_or(DEFAULT_ELLIPSIS, WrapRules::ellipsis);
+        let line_count = layout.line_count();
+        let mut placements = Vec::new();
+        for (line_number, line) in layout.lines().iter().enumerate() {
+            let offset = i64::try_from(line_number).unwrap_or(i64::MAX);
+            let row = i64::from(top_row).saturating_add(offset);
+            let first = layout.first_character_of_line(line_number).unwrap_or(0);
+            let content = text.get(line.start..line.end).unwrap_or_default();
+            let mut column = i64::from(line.start_column);
+            let mut next_index = first;
+            for glyph in content.chars() {
+                placements.push(PlacedCharacter::from_source(
+                    glyph,
+                    column,
+                    row,
+                    line_number,
+                    next_index,
+                ));
+                column += 1;
+                next_index += 1;
+            }
+            let ends_with_ellipsis = layout.is_truncated() && line_number + 1 == line_count;
+            let hyphen = line.hyphenated.then_some(HYPHEN);
+            for glyph in ends_with_ellipsis
+                .then_some(ellipsis)
+                .into_iter()
+                .chain(hyphen)
+            {
+                placements.push(PlacedCharacter::added(
+                    glyph,
+                    column,
+                    row,
+                    line_number,
+                    next_index,
+                ));
+                column += 1;
+            }
+        }
+        write_placements(self, &mut placements, paint, visible_characters);
+    }
+}
+
+/// Numbers `placements`, then writes each revealed one that lies on the grid, keeping the parts
+/// of the cell there that `paint` does not set.
+fn write_placements<T: DrawTarget + ?Sized>(
+    target: &mut T,
+    placements: &mut [PlacedCharacter],
+    paint: &TextPaint,
+    visible_characters: Option<usize>,
+) {
+    number_placements(placements);
+    let total = placements.len();
+    for placed in placements
+        .iter()
+        .filter(|placed| placed.is_revealed(visible_characters))
+    {
+        let (Some(x), Some(y)) = (
+            position_on_grid(placed.column, target.width()),
+            position_on_grid(placed.row, target.height()),
+        ) else {
+            continue;
+        };
+        let Some(existing) = target.get(x, y).copied() else {
+            continue;
+        };
+        target.set(x, y, paint.painted_cell(placed, total, existing));
     }
 }
 

@@ -1,0 +1,41 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":5,"column":1,"length":12},"equals":"> Text paint"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":0,"column":1,"length":19},"equals":"Whole-text gradient"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":1,"column":1,"length":38},"equals":"Painted text spreads one gradient over"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":3,"column":1,"length":28},"equals":"first character to the last."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":7,"column":1,"length":18},"equals":"Each-line gradient"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":8,"column":1,"length":38},"equals":"Painted text spreads one gradient over"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":0,"column":41,"length":10},"equals":"Highlights"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":1,"column":41,"length":37},"equals":"Foreground only, then background only"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":5,"column":41,"length":23},"equals":"Keeps the colors behind"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":6,"column":41,"length":21},"equals":"Overwrites the colors"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text paint text","row":9,"column":41,"length":10},"equals":"Typewriter"}
+{"command":"key_tap","key":"KeyR"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/text_paint/01-restart.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/text_paint/02-revealed.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

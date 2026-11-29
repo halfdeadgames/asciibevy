@@ -132,10 +132,12 @@ pub enum DemoScene {
     Hyphenation,
     /// Tweens, a staggered row, and nested timelines that a clock drives and the keys seek.
     TweenTimeline,
+    /// Gradients, highlights, kept backgrounds, and a typewriter reveal on painted text.
+    TextPaint,
 }
 
 impl DemoScene {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -161,6 +163,7 @@ impl DemoScene {
         Self::LayerColorEffects,
         Self::Hyphenation,
         Self::TweenTimeline,
+        Self::TextPaint,
     ];
 }
 
@@ -386,6 +389,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
             entries: &[
                 scene("Word wrap", DemoScene::WordWrap),
                 scene("Hyphenation", DemoScene::Hyphenation),
+                scene("Text paint", DemoScene::TextPaint),
             ],
         },
         MenuNode {
