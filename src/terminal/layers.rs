@@ -95,6 +95,7 @@ pub(super) struct CellDataImage(Handle<Image>);
 enum MissingDrawingPart {
     GlyphFonts,
     FontAtlases,
+    Grid,
     DirtyCells,
     Assets { asset_type: &'static str },
     CellDataImage,
@@ -108,6 +109,7 @@ impl fmt::Display for MissingDrawingPart {
         match self {
             Self::GlyphFonts => write!(formatter, "the GlyphFonts resource is missing"),
             Self::FontAtlases => write!(formatter, "the FontAtlases resource is missing"),
+            Self::Grid => write!(formatter, "the entity has no TerminalGrid component"),
             Self::DirtyCells => {
                 write!(formatter, "the grid has no DirtyCells component")
             }
@@ -226,9 +228,17 @@ pub(super) fn sync_changed_grids(
             continue;
         }
         // Draining the list must not flag it changed, or this would run every frame.
+        let grid_replaced = dirty_cells.drawn_grid_serial() != grid.serial();
         let taken_cells = dirty_cells.bypass_change_detection().take();
-        let dirty_cells =
-            effective_dirty_cells(grid.is_changed(), dirty_cells.is_changed(), taken_cells);
+        dirty_cells
+            .bypass_change_detection()
+            .set_drawn_grid_serial(grid.serial());
+        let dirty_cells = effective_dirty_cells(
+            grid.is_changed(),
+            dirty_cells.is_changed(),
+            grid_replaced,
+            taken_cells,
+        );
         let written = write_cell_data(
             &grid,
             loaded,
@@ -397,12 +407,15 @@ fn flag_modified<AssetType: Asset>(
 
 /// Decides which cells to redraw. A grid that changed without its dirty list changing was
 /// edited behind the writer's back (replaced, or mutated directly), so the list cannot be trusted.
+/// A grid that is not the one last drawn (`grid_replaced`, from the serials) was assigned a new
+/// grid, so the list is wrong even when a writer also edited it in the same frame.
 fn effective_dirty_cells(
     grid_changed: bool,
     dirty_cells_changed: bool,
+    grid_replaced: bool,
     taken_cells: PendingCells,
 ) -> PendingCells {
-    if grid_changed && !dirty_cells_changed {
+    if grid_replaced || (grid_changed && !dirty_cells_changed) {
         PendingCells::All
     } else {
         taken_cells
@@ -466,10 +479,16 @@ fn rebuild_grid_drawing(world: &mut World, grid_entity: Entity) -> Result {
             // The new drawing already shows every cell. Bypassing change detection keeps the
             // list from looking edited. The grid's own insert still makes the next sync treat
             // it as All; that only compares identical bytes and uploads nothing.
+            let grid_serial = world
+                .get::<TerminalGrid>(grid_entity)
+                .ok_or(MissingDrawingPart::Grid)?
+                .serial();
             let mut dirty_cells = world
                 .get_mut::<DirtyCells>(grid_entity)
                 .ok_or(MissingDrawingPart::DirtyCells)?;
-            dirty_cells.bypass_change_detection().mark_clean();
+            dirty_cells
+                .bypass_change_detection()
+                .mark_clean_for(grid_serial);
         }
     }
     Ok(())
@@ -969,15 +988,43 @@ mod tests {
     fn a_changed_grid_with_an_unchanged_list_redraws_everything() {
         let taken = PendingCells::Indices(vec![3]);
         assert_eq!(
-            effective_dirty_cells(true, false, taken.clone()),
+            effective_dirty_cells(true, false, false, taken.clone()),
             PendingCells::All
         );
-        assert_eq!(effective_dirty_cells(true, true, taken.clone()), taken);
-        assert_eq!(effective_dirty_cells(false, true, taken.clone()), taken);
         assert_eq!(
-            effective_dirty_cells(false, false, PendingCells::All),
+            effective_dirty_cells(true, true, false, taken.clone()),
+            taken
+        );
+        assert_eq!(
+            effective_dirty_cells(false, true, false, taken.clone()),
+            taken
+        );
+        assert_eq!(
+            effective_dirty_cells(false, false, false, PendingCells::All),
             PendingCells::All
         );
+    }
+
+    #[test]
+    fn a_replaced_grid_redraws_everything_even_after_a_writer_edit() {
+        let drawn = TerminalGrid::new(4, 4, plain_cell('a'));
+        let mut dirty_cells = DirtyCells::default();
+        dirty_cells.mark_clean_for(drawn.serial());
+        // `*grid = other` and a writer edit in the same frame: the list holds one cell and
+        // looks edited, but the grid is a different one.
+        let mut replacement = TerminalGrid::new(4, 4, plain_cell('b'));
+        replacement.set(0, 0, plain_cell('c'));
+        dirty_cells.record(0, 16);
+        let grid_replaced = dirty_cells.drawn_grid_serial() != replacement.serial();
+        assert!(grid_replaced);
+        assert_eq!(
+            effective_dirty_cells(true, true, grid_replaced, dirty_cells.take()),
+            PendingCells::All
+        );
+        let copy = drawn.clone();
+        let original_serial = drawn.serial();
+        let copy_serial = copy.serial();
+        assert_ne!(original_serial, copy_serial);
     }
 
     #[test]

@@ -57,8 +57,9 @@
 //! children without a grid are skipped. Every layer sits at the stack's top-left corner with its
 //! own font and cell size, [`stack::LAYER_DEPTH_STEP`] (1/1024) apart in z, so up to 1024 layers fit in
 //! one z unit. Add and rearrange layers with [`GridStackCommands`] on the stack's
-//! `EntityCommands`; layer indexes count grid layers only, 0 is the bottom. To hide or show a
-//! layer, set its `Visibility`.
+//! `EntityCommands`; layers are named by their entity, and a [`LayerPosition`] says where one goes
+//! (`Index` counts grid layers only, 0 is the bottom). A bad layer or position gives a
+//! [`StackError`] through Bevy's error handler. To hide or show a layer, set its `Visibility`.
 //!
 //! # Layer placement
 //!
@@ -199,7 +200,9 @@ pub use picking::{GridPointer, LayerHit};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeFill};
-pub use stack::{GridStack, GridStackCommands};
+#[expect(unused_imports, reason = "public API that no game code uses yet")]
+pub use stack::StackError;
+pub use stack::{GridStack, GridStackCommands, LayerPosition};
 pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
 pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, TextStyle, WrapAffinity, WrapLayout,

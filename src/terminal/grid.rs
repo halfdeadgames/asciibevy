@@ -3,7 +3,10 @@
 //! A grid is built with [`GridCanvas`] and edited through [`GridWriter`]. [`TerminalGrid`] itself
 //! only reads, so every edit goes through code that also records which cells changed.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use bevy::{
     ecs::{query::QueryData, reflect::ReflectComponent},
@@ -67,19 +70,60 @@ impl Default for Cell {
 /// A rectangle of [`Cell`]s stored row by row, with row 0 at the top.
 ///
 /// Read cells here; build a grid with [`GridCanvas`] and edit a spawned one with [`GridWriter`].
-/// To replace a spawned grid as a whole, insert the new one with `commands.entity(e).insert(..)`,
-/// which redraws it in full. Assigning through `&mut TerminalGrid` in the same frame as a
-/// [`GridWriter`] edit can leave cells undrawn.
+/// To replace a spawned grid as a whole, either insert the new one with
+/// `commands.entity(e).insert(..)` or assign it with `*grid = new_grid` through
+/// `&mut TerminalGrid`. Both redraw it in full, even in the same frame as a [`GridWriter`] edit,
+/// because every grid carries a private serial number that the drawing code compares.
 ///
 /// The cell count always equals `width * height` for a grid built from a [`GridCanvas`]. Loading a
 /// savestate bypasses that, so the drawing code checks [`TerminalGrid::is_consistent`].
-#[derive(Component, Clone, Debug, Reflect)]
+#[derive(Component, Debug, Reflect)]
 #[reflect(Component)]
 #[require(DirtyCells)]
 pub struct TerminalGrid {
     width: u32,
     height: u32,
     cells: Vec<Cell>,
+    /// Not saved: a loaded grid gets a fresh serial from `GridSerial::default`.
+    #[reflect(ignore)]
+    serial: GridSerial,
+}
+
+/// Tells grids apart for the drawing code: every grid that is built or cloned gets a number no
+/// other grid has had. Equality of grids does not use it. Cloning mints a new number (it is not
+/// `Copy`), so reflect-based cloning cannot carry a serial over to a different grid.
+#[derive(Debug, PartialEq, Eq)]
+struct GridSerial(u64);
+
+impl Clone for GridSerial {
+    fn clone(&self) -> Self {
+        Self::next()
+    }
+}
+
+impl GridSerial {
+    fn next() -> Self {
+        static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_SERIAL.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Default for GridSerial {
+    fn default() -> Self {
+        Self::next()
+    }
+}
+
+impl Clone for TerminalGrid {
+    /// The clone is a different grid to the drawing code, so it gets its own serial.
+    fn clone(&self) -> Self {
+        Self {
+            width: self.width,
+            height: self.height,
+            cells: self.cells.clone(),
+            serial: GridSerial::next(),
+        }
+    }
 }
 
 /// What an edit of one cell would do, decided without changing anything.
@@ -98,7 +142,13 @@ impl TerminalGrid {
             width,
             height,
             cells: vec![fill; cell_count],
+            serial: GridSerial::next(),
         }
+    }
+
+    /// The number the drawing code uses to tell this grid from a replaced one.
+    pub(super) fn serial(&self) -> u64 {
+        self.serial.0
     }
 
     /// Width in cells.
@@ -348,9 +398,12 @@ pub(super) enum PendingCells {
 /// Every grid gets one automatically. Only the terminal module changes it, through
 /// [`GridWriter`], so outside code can read it but never forge or clear it. It is not saved: a
 /// loaded grid starts with all cells pending and redraws fully.
+///
+/// The second field is the serial of the grid the drawing last showed; 0 means none yet. When it
+/// differs from the grid's serial, the grid was replaced and everything is redrawn.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default)]
-pub struct DirtyCells(PendingCells);
+pub struct DirtyCells(PendingCells, u64);
 
 #[cfg_attr(
     not(test),
@@ -381,8 +434,25 @@ impl DirtyCells {
     }
 
     /// Forgets all pending changes, because the layers were just rebuilt from the full grid.
+    #[cfg(test)]
     pub(super) fn mark_clean(&mut self) {
         self.0 = PendingCells::Indices(Vec::new());
+    }
+
+    /// Like `mark_clean`, and remembers that the drawing shows the grid with `grid_serial`.
+    pub(super) fn mark_clean_for(&mut self, grid_serial: u64) {
+        self.0 = PendingCells::Indices(Vec::new());
+        self.1 = grid_serial;
+    }
+
+    /// The serial of the grid the drawing last showed.
+    pub(super) fn drawn_grid_serial(&self) -> u64 {
+        self.1
+    }
+
+    /// Records which grid the drawing now shows.
+    pub(super) fn set_drawn_grid_serial(&mut self, grid_serial: u64) {
+        self.1 = grid_serial;
     }
 
     /// Marks every cell as changed, for edits such as a resize that move or replace them all.
@@ -503,6 +573,16 @@ mod tests {
             .expect("the require adds DirtyCells");
         dirty_cells.mark_clean();
         entity
+    }
+
+    #[test]
+    fn cloning_a_serial_or_a_grid_mints_a_new_serial() {
+        let original = GridSerial::next();
+        let copy = original.clone();
+        assert_ne!(original, copy);
+        let grid = TerminalGrid::new(2, 2, Cell::default());
+        let grid_copy = grid.clone();
+        assert_ne!(grid.serial(), grid_copy.serial());
     }
 
     fn pending_of(world: &World, entity: Entity) -> PendingCells {

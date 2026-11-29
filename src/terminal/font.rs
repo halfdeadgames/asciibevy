@@ -226,16 +226,48 @@ impl LoadedFont {
     }
 }
 
-/// Every font that loaded. A font that failed to load is absent.
+/// Every font that loaded. A font that failed to load is absent, and [`GlyphFonts::load_error`]
+/// says why.
 #[derive(Resource, Default, Debug)]
 pub struct GlyphFonts {
     fonts: HashMap<GridFont, LoadedFont>,
+    load_errors: HashMap<GridFont, FontLoadError>,
 }
 
 impl GlyphFonts {
-    /// The loaded font, or `None` if it failed to load or was never registered.
+    /// The loaded font, or `None` if it failed to load or was never registered. For a font that
+    /// failed, [`GlyphFonts::load_error`] gives the reason.
     pub fn get(&self, font: &GridFont) -> Option<&LoadedFont> {
         self.fonts.get(font)
+    }
+
+    /// Why `font` failed to load, or `None` if it loaded or was never registered.
+    ///
+    /// When two registrations share a name, the second is rejected with
+    /// [`FontLoadError::DuplicateName`]: that name then has a loaded font (the first) and, unless
+    /// the first one also failed, this error. Only the first error of a name is kept.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn load_error(&self, font: &GridFont) -> Option<&FontLoadError> {
+        self.load_errors.get(font)
+    }
+
+    /// Every font that failed to load with the reason, in no particular order.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn load_errors(&self) -> impl Iterator<Item = (&GridFont, &FontLoadError)> {
+        self.load_errors.iter()
+    }
+
+    /// Logs a load failure and keeps it for [`GlyphFonts::load_error`]. The first failure of a
+    /// name wins.
+    fn record_failure(&mut self, font: &GridFont, error: FontLoadError) {
+        error!("failed to load font {}: {error}", font.name());
+        self.load_errors.entry(font.clone()).or_insert(error);
     }
 
     /// Every loaded font with its name, in no particular order.
@@ -651,7 +683,7 @@ pub fn load_glyph_fonts(
     let limits = plan_atlas_limits(render_device.as_deref());
     let budget = plan_atlas_budget(&settings);
     let assets_folder = FileAssetReader::get_base_path().join(ASSETS_FOLDER);
-    let builtins = build_builtin_sets();
+    let builtins = build_builtin_sets(&mut glyph_fonts);
     let mut customs = Vec::new();
     let mut taken_names: HashSet<GridFont> = EMBEDDED_FONTS
         .iter()
@@ -663,6 +695,7 @@ pub fn load_glyph_fonts(
         &builtins,
         &mut taken_names,
         &mut customs,
+        &mut glyph_fonts,
     );
     load_generated_fonts(
         &generated_registrations,
@@ -670,6 +703,7 @@ pub fn load_glyph_fonts(
         &builtins,
         &mut taken_names,
         &mut customs,
+        &mut glyph_fonts,
     );
     load_true_type_fonts(
         &generated_registrations,
@@ -678,6 +712,7 @@ pub fn load_glyph_fonts(
         &builtins,
         &mut taken_names,
         &mut customs,
+        &mut glyph_fonts,
     );
     let builtins = builtins.into_iter().map(|(font, set)| (font, set, None));
     for (font, set, generator) in builtins.chain(customs) {
@@ -724,15 +759,15 @@ fn plan_atlas_budget(settings: &GlyphAtlasSettings) -> AtlasBudget {
     }
 }
 
-/// Claims `font`'s name; logs and returns false when a font already holds it.
-fn claim_font_name(taken_names: &mut HashSet<GridFont>, font: &GridFont) -> bool {
+/// Claims `font`'s name; logs, records the error, and returns false when a font already holds it.
+fn claim_font_name(
+    taken_names: &mut HashSet<GridFont>,
+    font: &GridFont,
+    glyph_fonts: &mut GlyphFonts,
+) -> bool {
     let claimed = taken_names.insert(font.clone());
     if !claimed {
-        error!(
-            "failed to load font {}: {}",
-            font.name(),
-            FontLoadError::DuplicateName
-        );
+        glyph_fonts.record_failure(font, FontLoadError::DuplicateName);
     }
     claimed
 }
@@ -744,14 +779,15 @@ fn load_sheet_fonts(
     builtins: &[(GridFont, GlyphSet)],
     taken_names: &mut HashSet<GridFont>,
     customs: &mut Vec<PendingFont>,
+    glyph_fonts: &mut GlyphFonts,
 ) {
     for (font, source) in registrations.entries() {
-        if !claim_font_name(taken_names, font) {
+        if !claim_font_name(taken_names, font, glyph_fonts) {
             continue;
         }
         match build_registered_set(source, assets_folder, builtins) {
             Ok(set) => customs.push((font.clone(), set, None)),
-            Err(error) => error!("failed to load font {}: {error}", font.name()),
+            Err(error) => glyph_fonts.record_failure(font, error),
         }
     }
 }
@@ -763,13 +799,14 @@ fn load_generated_fonts(
     builtins: &[(GridFont, GlyphSet)],
     taken_names: &mut HashSet<GridFont>,
     customs: &mut Vec<PendingFont>,
+    glyph_fonts: &mut GlyphFonts,
 ) {
     for (font, cell_size, generator) in &generated_registrations.entries {
-        if !claim_font_name(taken_names, font) {
+        if !claim_font_name(taken_names, font, glyph_fonts) {
             continue;
         }
         if let Err(error) = check_generated_cell_size(*cell_size, limits) {
-            error!("failed to load font {}: {error}", font.name());
+            glyph_fonts.record_failure(font, error);
             continue;
         }
         let set = build_generated_set(*cell_size, builtins);
@@ -786,14 +823,15 @@ fn load_true_type_fonts(
     builtins: &[(GridFont, GlyphSet)],
     taken_names: &mut HashSet<GridFont>,
     customs: &mut Vec<PendingFont>,
+    glyph_fonts: &mut GlyphFonts,
 ) {
     for (font, relative, settings) in &generated_registrations.true_type_entries {
-        if !claim_font_name(taken_names, font) {
+        if !claim_font_name(taken_names, font, glyph_fonts) {
             continue;
         }
         match build_true_type_font(relative, *settings, assets_folder, limits, builtins) {
             Ok((set, generator)) => customs.push((font.clone(), set, Some(generator))),
-            Err(error) => error!("failed to load font {}: {error}", font.name()),
+            Err(error) => glyph_fonts.record_failure(font, error),
         }
     }
 }
@@ -839,7 +877,7 @@ fn register_font_atlas(
             font_atlases.insert(font.clone(), font_atlas);
             glyph_fonts.fonts.insert(font, loaded);
         }
-        Err(error) => error!("failed to load font {}: {error}", font.name()),
+        Err(error) => glyph_fonts.record_failure(&font, error),
     }
 }
 
@@ -888,12 +926,13 @@ fn check_generated_cell_size(cell_size: UVec2, limits: AtlasLimits) -> Result<()
     }
 }
 
-fn build_builtin_sets() -> Vec<(GridFont, GlyphSet)> {
+fn build_builtin_sets(glyph_fonts: &mut GlyphFonts) -> Vec<(GridFont, GlyphSet)> {
     let mut sets = Vec::new();
     for embedded in &EMBEDDED_FONTS {
+        let font = GridFont::named_static(embedded.name);
         match build_embedded_set(embedded) {
-            Ok(set) => sets.push((GridFont::named_static(embedded.name), set)),
-            Err(error) => error!("failed to load font {}: {error}", embedded.name),
+            Ok(set) => sets.push((font, set)),
+            Err(error) => glyph_fonts.record_failure(&font, error),
         }
     }
     sets
@@ -1512,7 +1551,7 @@ mod tests {
 
     #[test]
     fn dot_glyphs_come_before_donor_glyphs_and_use_the_sets_cell_size() {
-        let builtins = build_builtin_sets();
+        let builtins = build_builtin_sets(&mut GlyphFonts::default());
         let set = build_generated_set(UVec2::new(8, 16), &builtins);
         let braille_slot = set.slots.iter().position(|slot| *slot == Some('\u{2801}'));
         let donor_slot = set.slots.iter().position(|slot| *slot == Some('A'));
@@ -1548,7 +1587,7 @@ mod tests {
 
     #[test]
     fn every_generated_character_is_in_all_four_saiksistt_fonts() {
-        let builtins = build_builtin_sets();
+        let builtins = build_builtin_sets(&mut GlyphFonts::default());
         assert_eq!(builtins.len(), 4);
         for (font, set) in &builtins {
             let known: HashSet<char> = set.slots.iter().flatten().copied().collect();
@@ -1596,7 +1635,7 @@ mod tests {
 
     #[test]
     fn the_saiksistt_quadrant_glyphs_stay_their_own() {
-        let builtins = build_builtin_sets();
+        let builtins = build_builtin_sets(&mut GlyphFonts::default());
         let (_, set) = &builtins[1];
         let own_slots = parse_character_list(EMBEDDED_FONTS[1].list).unwrap();
         let slot = own_slots
@@ -1883,6 +1922,41 @@ mod tests {
         assert!(fonts.get(&flat).is_none());
         assert_eq!(fonts.get(&normal).unwrap().cell_size(), UVec2::new(16, 16));
         assert!(world.resource::<GlyphSheetRegistrations>().fonts_loaded());
+    }
+
+    #[test]
+    fn a_broken_font_shows_its_reason_in_load_error() {
+        let huge = GridFont::named_static("generated-huge-error");
+        let normal = GridFont::named_static("generated-normal-error");
+        let mut app = App::new();
+        app.register_generated_font(
+            huge.clone(),
+            UVec2::new(100_000, 100_000),
+            DecliningGenerator,
+        )
+        .register_generated_font(normal.clone(), UVec2::new(16, 16), DecliningGenerator)
+        .register_generated_font(normal.clone(), UVec2::new(8, 8), DecliningGenerator);
+        let world = app.world_mut();
+        world.init_resource::<GlyphFonts>();
+        world.init_resource::<FontAtlases>();
+        world.init_resource::<GlyphAtlasSettings>();
+        world.init_resource::<GlyphSheetRegistrations>();
+        world.init_resource::<Assets<Image>>();
+
+        world.run_system_once(load_glyph_fonts).unwrap();
+
+        let fonts = world.resource::<GlyphFonts>();
+        assert!(matches!(
+            fonts.load_error(&huge),
+            Some(FontLoadError::CellSizeOutOfRange { .. })
+        ));
+        assert!(fonts.get(&normal).is_some());
+        assert!(matches!(
+            fonts.load_error(&normal),
+            Some(FontLoadError::DuplicateName)
+        ));
+        assert!(fonts.load_error(&GridFont::SAIKSISTT_8X8).is_none());
+        assert_eq!(fonts.load_errors().count(), 2);
     }
 
     #[test]

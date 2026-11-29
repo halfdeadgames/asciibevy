@@ -1,7 +1,11 @@
 //! Layer stacks: several grids drawn on top of each other from one shared top-left corner.
 
 use bevy::{
-    ecs::{entity::EntityHashSet, system::EntityCommands},
+    ecs::{
+        entity::EntityHashSet,
+        error::{ResultSeverityExt, Severity},
+        system::EntityCommands,
+    },
     prelude::*,
     transform::TransformSystems,
 };
@@ -33,29 +37,130 @@ const HIGHEST_DEPTH_LAYER: usize = 1023;
 #[require(Transform, Visibility)]
 pub struct GridStack;
 
+/// Where a layer goes in a [`GridStack`]. Only the stack's grid layers count; children without a
+/// [`TerminalGrid`] are skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerPosition {
+    /// Above every other layer.
+    Top,
+    /// Below every other layer.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    Bottom,
+    /// Directly above the given layer.
+    Above(Entity),
+    /// Directly below the given layer.
+    Below(Entity),
+    /// The layer ends up at this index, counted from 0 at the bottom. For an insert, an index
+    /// equal to the current layer count means the top. For a move, the index is where the layer
+    /// ends up, so the highest valid index is the layer count minus 1 (the top). A larger index
+    /// is a [`StackError::IndexPastTop`].
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    Index(usize),
+}
+
+/// Why a [`GridStackCommands`] call could not do what it was asked.
+///
+/// The commands report these through Bevy's default error handler at `Severity::Warning`, so by
+/// default they are logged. To make them stop the game while testing, call
+/// `app.set_error_handler(bevy::ecs::error::panic)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StackError {
+    /// `entity` was named as a layer but is not a grid layer child of `stack`.
+    NotALayer {
+        /// The stack that was edited.
+        stack: Entity,
+        /// The entity that is not one of its layers.
+        entity: Entity,
+    },
+    /// A [`LayerPosition::Index`] was above the top position the operation allows.
+    IndexPastTop {
+        /// The stack that was edited.
+        stack: Entity,
+        /// The index that was asked for.
+        index: usize,
+        /// The highest index that would have worked.
+        highest_index: usize,
+    },
+    /// The stack no longer existed when the command ran. An inserted layer was despawned; a
+    /// moved or removed layer was left alone.
+    StackDespawned {
+        /// The stack that is gone.
+        stack: Entity,
+        /// The layer the command named.
+        layer: Entity,
+    },
+}
+
+impl std::fmt::Display for StackError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotALayer { stack, entity } => {
+                write!(formatter, "{entity} is not a grid layer of stack {stack}")
+            }
+            Self::IndexPastTop {
+                stack,
+                index,
+                highest_index,
+            } => write!(
+                formatter,
+                "layer index {index} is past the top of stack {stack}: the highest index is \
+                 {highest_index}"
+            ),
+            Self::StackDespawned { stack, layer } => write!(
+                formatter,
+                "cannot add layer {layer} to stack {stack}: the stack no longer exists"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StackError {}
+
 /// Adds and rearranges the layers of a [`GridStack`] entity.
 ///
-/// Every layer index means the position among the stack's grid layers, 0 is the bottom. The
-/// bundle of a new layer must contain a [`TerminalGrid`] and a [`GridFont`](super::GridFont); a
-/// `Transform` and `Visibility` are added when it has none. Give the bundle the `Saved` marker
-/// when the stack is saved, so savestates keep the parent and child link.
+/// Layers are named by their entity, and [`LayerPosition`] says where one goes. The bundle of a
+/// new layer must contain a [`TerminalGrid`] and a [`GridFont`](super::GridFont); a `Transform`
+/// and `Visibility` are added when it has none. Give the bundle the `Saved` marker when the stack
+/// is saved, so savestates keep the parent and child link.
+///
+/// A command that cannot do its work (for example a layer entity that is not a layer of this
+/// stack) changes nothing and reports a [`StackError`] through Bevy's default error handler at
+/// `Severity::Warning`. To make such mistakes panic, for example in tests, call
+/// `app.set_error_handler(bevy::ecs::error::panic)`.
 ///
 /// There are no hide and show methods: set the layer's `Visibility` instead.
 pub trait GridStackCommands {
-    /// Spawns `layer` as the top layer of the stack and returns its entity.
+    /// Spawns `layer` as the top layer of the stack and returns its entity. Same as
+    /// `insert_layer(LayerPosition::Top, layer)`.
     fn push_layer(&mut self, layer: impl Bundle) -> Entity;
 
-    /// Spawns `layer` at `layer_index` and returns its entity. An index equal to the layer count
-    /// means the top. A larger index logs a warning and puts the layer on top.
-    fn insert_layer(&mut self, layer_index: usize, layer: impl Bundle) -> Entity;
+    /// Spawns `layer` at `at` and returns its entity.
+    ///
+    /// For an `Above` or `Below` target that is not a layer of the stack, or an `Index` past the
+    /// layer count, the layer is still spawned and put on top, because the returned entity must
+    /// exist, and a [`StackError`] is reported.
+    fn insert_layer(&mut self, at: LayerPosition, layer: impl Bundle) -> Entity;
 
-    /// Moves the layer at `from_layer_index` so it ends up at `to_layer_index`. An index out of
-    /// range logs a warning and changes nothing.
-    fn move_layer(&mut self, from_layer_index: usize, to_layer_index: usize) -> &mut Self;
+    /// Moves `layer` so it ends up at `to`.
+    ///
+    /// `Above` and `Below` are relative to the other layer after `layer` is taken out, so moving
+    /// a layer above or below itself does nothing. `Index` is the layer's index after the move.
+    /// A `layer` that is not a layer of this stack, a `to` target that is not, or an `Index`
+    /// past the top reports a [`StackError`] and changes nothing. So does a stack that was
+    /// despawned first ([`StackError::StackDespawned`]).
+    fn move_layer(&mut self, layer: Entity, to: LayerPosition) -> &mut Self;
 
-    /// Despawns the layer at `layer_index` with its drawing child. An index out of range logs a
-    /// warning and changes nothing.
-    fn remove_layer(&mut self, layer_index: usize) -> &mut Self;
+    /// Despawns `layer` with its drawing child. A `layer` that is not a layer of this stack
+    /// reports a [`StackError`] and changes nothing. So does a stack that was despawned first
+    /// ([`StackError::StackDespawned`]).
+    fn remove_layer(&mut self, layer: Entity) -> &mut Self;
 
     /// Resizes every layer so the stack covers `pixel_size` screen pixels.
     ///
@@ -75,56 +180,35 @@ pub trait GridStackCommands {
 
 impl GridStackCommands for EntityCommands<'_> {
     fn push_layer(&mut self, layer: impl Bundle) -> Entity {
-        spawn_layer(self.reborrow(), None, layer)
+        spawn_layer(self.reborrow(), LayerPosition::Top, layer)
     }
 
-    fn insert_layer(&mut self, layer_index: usize, layer: impl Bundle) -> Entity {
-        spawn_layer(self.reborrow(), Some(layer_index), layer)
+    fn insert_layer(&mut self, at: LayerPosition, layer: impl Bundle) -> Entity {
+        spawn_layer(self.reborrow(), at, layer)
     }
 
-    fn move_layer(&mut self, from_layer_index: usize, to_layer_index: usize) -> &mut Self {
-        self.queue_handled(
-            move |mut stack: EntityWorldMut| {
-                let layers = layer_entities(&stack);
-                let (Some(&moved), Some(&target)) =
-                    (layers.get(from_layer_index), layers.get(to_layer_index))
-                else {
-                    warn!(
-                        "Cannot move layer {from_layer_index} to {to_layer_index} of stack {}: the \
-                     stack has {} layers",
-                        stack.id(),
-                        layers.len()
-                    );
-                    return;
-                };
-                if let Some(position) = child_position(&stack, target) {
-                    // `place` removes the child before inserting, so the target's old position is the
-                    // right index for moves in both directions.
-                    stack.insert_related::<ChildOf>(position, &[moved]);
-                }
-            },
-            bevy::ecs::error::warn,
-        )
+    fn move_layer(&mut self, layer: Entity, to: LayerPosition) -> &mut Self {
+        let stack = self.id();
+        self.commands().queue(move |world: &mut World| -> Result {
+            let mut stack_mut = world
+                .get_entity_mut(stack)
+                .map_err(|_| StackError::StackDespawned { stack, layer })
+                .with_severity(Severity::Warning)?;
+            move_layer_in(&mut stack_mut, layer, to).with_severity(Severity::Warning)
+        });
+        self
     }
 
-    fn remove_layer(&mut self, layer_index: usize) -> &mut Self {
-        self.queue_handled(
-            move |mut stack: EntityWorldMut| {
-                let layers = layer_entities(&stack);
-                let Some(&layer) = layers.get(layer_index) else {
-                    warn!(
-                        "Cannot remove layer {layer_index} of stack {}: the stack has {} layers",
-                        stack.id(),
-                        layers.len()
-                    );
-                    return;
-                };
-                stack.world_scope(|world| {
-                    world.entity_mut(layer).despawn();
-                });
-            },
-            bevy::ecs::error::warn,
-        )
+    fn remove_layer(&mut self, layer: Entity) -> &mut Self {
+        let stack = self.id();
+        self.commands().queue(move |world: &mut World| -> Result {
+            let mut stack_mut = world
+                .get_entity_mut(stack)
+                .map_err(|_| StackError::StackDespawned { stack, layer })
+                .with_severity(Severity::Warning)?;
+            remove_layer_in(&mut stack_mut, layer).with_severity(Severity::Warning)
+        });
+        self
     }
 
     fn resize_layers(&mut self, pixel_size: UVec2, fills: &[Cell]) -> &mut Self {
@@ -208,11 +292,10 @@ fn resize_layer_grids(
     }
 }
 
-/// Spawns the layer now (so its entity can be returned) and queues its attachment. `None` means
-/// the top.
+/// Spawns the layer now (so its entity can be returned) and queues its attachment.
 fn spawn_layer(
     mut stack_commands: EntityCommands<'_>,
-    layer_index: Option<usize>,
+    at: LayerPosition,
     layer: impl Bundle,
 ) -> Entity {
     let stack = stack_commands.id();
@@ -221,38 +304,132 @@ fn spawn_layer(
         .spawn(layer)
         .insert_if_new((Transform::default(), Visibility::default()))
         .id();
-    commands.queue(move |world: &mut World| attach_layer(world, stack, layer_entity, layer_index));
+    commands.queue(move |world: &mut World| -> Result {
+        attach_layer(world, stack, layer_entity, at).with_severity(Severity::Warning)
+    });
     layer_entity
 }
 
-/// Makes `layer_entity` a child of `stack` at `layer_index`, or despawns it with a warning when
-/// the stack was despawned before the commands ran, so no stray layer is left drawn.
+/// Makes `layer_entity` a child of `stack` at `at`. A bad position still attaches the layer on
+/// top, so the entity that was returned to the caller stays in the stack, and then reports the
+/// error. When the stack was despawned before the commands ran, the layer is despawned so no
+/// stray layer is left drawn.
 fn attach_layer(
     world: &mut World,
     stack: Entity,
     layer_entity: Entity,
-    layer_index: Option<usize>,
-) {
-    let Ok(mut stack) = world.get_entity_mut(stack) else {
-        warn!("Cannot add layer {layer_entity} to stack {stack}: the stack no longer exists");
+    at: LayerPosition,
+) -> Result<(), StackError> {
+    let Ok(mut stack_mut) = world.get_entity_mut(stack) else {
         if let Ok(layer) = world.get_entity_mut(layer_entity) {
             layer.despawn();
         }
-        return;
+        return Err(StackError::StackDespawned {
+            stack,
+            layer: layer_entity,
+        });
     };
-    let layers = layer_entities(&stack);
-    if layer_index.is_some_and(|index| index > layers.len()) {
-        warn!(
-            "Layer index {layer_index:?} is past the {} layers of stack {}; adding on top",
-            layers.len(),
-            stack.id()
-        );
+    let top = stack_mut.get::<Children>().map_or(0, Children::len);
+    let (position, outcome) = match child_slot(&stack_mut, layer_entity, at) {
+        Ok(Some(position)) => (position, Ok(())),
+        Ok(None) => return Ok(()),
+        Err(error) => (top, Err(error)),
+    };
+    stack_mut.insert_related::<ChildOf>(position, &[layer_entity]);
+    outcome
+}
+
+/// Moves `layer` to `to` among the layers of `stack`. See [`GridStackCommands::move_layer`].
+fn move_layer_in(
+    stack: &mut EntityWorldMut,
+    layer: Entity,
+    to: LayerPosition,
+) -> Result<(), StackError> {
+    if !layer_entities(stack).contains(&layer) {
+        return Err(StackError::NotALayer {
+            stack: stack.id(),
+            entity: layer,
+        });
     }
-    let position = layer_index
-        .and_then(|index| layers.get(index))
-        .and_then(|&below| child_position(&stack, below))
-        .unwrap_or_else(|| stack.get::<Children>().map_or(0, Children::len));
-    stack.insert_related::<ChildOf>(position, &[layer_entity]);
+    let Some(position) = child_slot(stack, layer, to)? else {
+        return Ok(());
+    };
+    // `insert_related` takes the child out before inserting, and `child_slot` counted the
+    // children without it, so the position is right for moves in both directions.
+    stack.insert_related::<ChildOf>(position, &[layer]);
+    Ok(())
+}
+
+/// Despawns `layer` with its drawing child when it is a layer of `stack`.
+fn remove_layer_in(stack: &mut EntityWorldMut, layer: Entity) -> Result<(), StackError> {
+    if !layer_entities(stack).contains(&layer) {
+        return Err(StackError::NotALayer {
+            stack: stack.id(),
+            entity: layer,
+        });
+    }
+    stack.world_scope(|world| {
+        world.entity_mut(layer).despawn();
+    });
+    Ok(())
+}
+
+/// The index in the stack's `Children` where `layer` has to be inserted (with `layer` itself
+/// taken out first) to end up at `at`. `Ok(None)` means `layer` already is there, because `at`
+/// names `layer` itself. `layer` may be a new entity that is not a child yet.
+fn child_slot(
+    stack: &EntityWorldMut,
+    layer: Entity,
+    at: LayerPosition,
+) -> Result<Option<usize>, StackError> {
+    let layers = layer_entities(stack);
+    let is_member = layers.contains(&layer);
+    let others: Vec<Entity> = layers.into_iter().filter(|&other| other != layer).collect();
+    let not_a_layer = |entity: Entity| StackError::NotALayer {
+        stack: stack.id(),
+        entity,
+    };
+    let slot = match at {
+        LayerPosition::Top => others.len(),
+        LayerPosition::Bottom => 0,
+        LayerPosition::Above(target) | LayerPosition::Below(target) if target == layer => {
+            return if is_member {
+                Ok(None)
+            } else {
+                Err(not_a_layer(target))
+            };
+        }
+        LayerPosition::Above(target) => {
+            others
+                .iter()
+                .position(|&other| other == target)
+                .ok_or_else(|| not_a_layer(target))?
+                + 1
+        }
+        LayerPosition::Below(target) => others
+            .iter()
+            .position(|&other| other == target)
+            .ok_or_else(|| not_a_layer(target))?,
+        LayerPosition::Index(index) if index <= others.len() => index,
+        LayerPosition::Index(index) => {
+            return Err(StackError::IndexPastTop {
+                stack: stack.id(),
+                index,
+                highest_index: others.len(),
+            });
+        }
+    };
+    let children_without_layer: Vec<Entity> = stack
+        .get::<Children>()
+        .map(|children| children.iter().filter(|&child| child != layer).collect())
+        .unwrap_or_default();
+    Ok(Some(match others.get(slot) {
+        Some(&above) => children_without_layer
+            .iter()
+            .position(|&child| child == above)
+            .unwrap_or(children_without_layer.len()),
+        None => children_without_layer.len(),
+    }))
 }
 
 /// The stack's children that are grid layers, bottom first.
@@ -264,14 +441,6 @@ fn layer_entities(stack: &EntityWorldMut) -> Vec<Entity> {
         .iter()
         .filter(|&child| stack.world().get::<TerminalGrid>(child).is_some())
         .collect()
-}
-
-/// Where `child` sits in the stack's `Children`, counting non-grid children too.
-fn child_position(stack: &EntityWorldMut, child: Entity) -> Option<usize> {
-    stack
-        .get::<Children>()?
-        .iter()
-        .position(|candidate| candidate == child)
 }
 
 /// The translation that puts the layer at `layer_index` at the stack's top-left corner.
@@ -397,7 +566,10 @@ mod tests {
         app.world_mut()
             .entity_mut(layers[1])
             .insert((LayerPlacement::new(), Transform::from_xyz(7.0, -3.0, 5.0)));
-        app.world_mut().commands().entity(stack).move_layer(1, 0);
+        app.world_mut()
+            .commands()
+            .entity(stack)
+            .move_layer(layers[1], LayerPosition::Bottom);
         app.world_mut().flush();
         app.update();
         let translation = app
@@ -416,7 +588,7 @@ mod tests {
             .world_mut()
             .commands()
             .entity(stack)
-            .insert_layer(1, layer_bundle());
+            .insert_layer(LayerPosition::Index(1), layer_bundle());
         app.world_mut().flush();
         assert_eq!(order(&app, stack), [bottom, inserted, top]);
         assert_eq!(
@@ -429,7 +601,10 @@ mod tests {
     fn move_bottom_to_top() {
         let (mut app, stack) = test_app();
         let layers: Vec<Entity> = (0..3).map(|_| push(&mut app, stack)).collect();
-        app.world_mut().commands().entity(stack).move_layer(0, 2);
+        app.world_mut()
+            .commands()
+            .entity(stack)
+            .move_layer(layers[0], LayerPosition::Top);
         app.world_mut().flush();
         assert_eq!(order(&app, stack), [layers[1], layers[2], layers[0]]);
         assert_eq!(
@@ -442,7 +617,10 @@ mod tests {
     fn remove_middle_replaces_the_rest() {
         let (mut app, stack) = test_app();
         let layers: Vec<Entity> = (0..3).map(|_| push(&mut app, stack)).collect();
-        app.world_mut().commands().entity(stack).remove_layer(1);
+        app.world_mut()
+            .commands()
+            .entity(stack)
+            .remove_layer(layers[1]);
         app.world_mut().flush();
         assert!(app.world().get_entity(layers[1]).is_err());
         assert_eq!(
@@ -458,20 +636,161 @@ mod tests {
         app.world_mut().spawn(ChildOf(stack));
         let top = push(&mut app, stack);
         assert_eq!(depths(&mut app, &[bottom, top]), [0.0, depth_of(1)]);
-        app.world_mut().commands().entity(stack).move_layer(1, 0);
+        app.world_mut()
+            .commands()
+            .entity(stack)
+            .move_layer(top, LayerPosition::Bottom);
         app.world_mut().flush();
         assert_eq!(depths(&mut app, &[top, bottom]), [0.0, depth_of(1)]);
     }
 
-    #[test]
-    fn out_of_range_changes_nothing() {
+    fn move_in(app: &mut App, stack: Entity, layer: Entity, to: LayerPosition) -> Vec<Entity> {
+        let mut stack_mut = app.world_mut().entity_mut(stack);
+        assert_eq!(move_layer_in(&mut stack_mut, layer, to), Ok(()));
+        order(app, stack)
+    }
+
+    fn three_layers() -> (App, Entity, [Entity; 3]) {
         let (mut app, stack) = test_app();
-        let layers: Vec<Entity> = (0..2).map(|_| push(&mut app, stack)).collect();
-        app.world_mut().commands().entity(stack).move_layer(0, 5);
-        app.world_mut().commands().entity(stack).remove_layer(2);
-        app.world_mut().flush();
-        assert_eq!(order(&app, stack), layers);
-        assert_eq!(depths(&mut app, &layers), [0.0, depth_of(1)]);
+        let layers = [(); 3].map(|()| push(&mut app, stack));
+        (app, stack, layers)
+    }
+
+    #[test]
+    fn insert_puts_the_layer_at_each_position() {
+        let (mut app, stack, [bottom, middle, top]) = three_layers();
+        let insert = |app: &mut App, at| {
+            let layer = app
+                .world_mut()
+                .commands()
+                .entity(stack)
+                .insert_layer(at, layer_bundle());
+            app.world_mut().flush();
+            layer
+        };
+        let at_top = insert(&mut app, LayerPosition::Top);
+        let at_bottom = insert(&mut app, LayerPosition::Bottom);
+        let above_middle = insert(&mut app, LayerPosition::Above(middle));
+        let below_top = insert(&mut app, LayerPosition::Below(top));
+        let layer_count = order(&app, stack).len();
+        let at_count = insert(&mut app, LayerPosition::Index(layer_count));
+        assert_eq!(
+            order(&app, stack),
+            [
+                at_bottom,
+                bottom,
+                middle,
+                above_middle,
+                below_top,
+                top,
+                at_top,
+                at_count
+            ]
+        );
+    }
+
+    #[test]
+    fn move_to_each_position_moving_up_and_down() {
+        let (mut app, stack, [bottom, middle, top]) = three_layers();
+        assert_eq!(
+            move_in(&mut app, stack, bottom, LayerPosition::Above(middle)),
+            [middle, bottom, top]
+        );
+        assert_eq!(
+            move_in(&mut app, stack, top, LayerPosition::Below(middle)),
+            [top, middle, bottom]
+        );
+        assert_eq!(
+            move_in(&mut app, stack, top, LayerPosition::Above(bottom)),
+            [middle, bottom, top]
+        );
+        assert_eq!(
+            move_in(&mut app, stack, top, LayerPosition::Bottom),
+            [top, middle, bottom]
+        );
+        assert_eq!(
+            move_in(&mut app, stack, top, LayerPosition::Top),
+            [middle, bottom, top]
+        );
+        assert_eq!(
+            move_in(&mut app, stack, top, LayerPosition::Index(1)),
+            [middle, top, bottom]
+        );
+    }
+
+    #[test]
+    fn move_index_is_the_final_index_and_the_top_is_count_minus_one() {
+        let (mut app, stack, [bottom, middle, top]) = three_layers();
+        assert_eq!(
+            move_in(&mut app, stack, bottom, LayerPosition::Index(2)),
+            [middle, top, bottom]
+        );
+        assert_eq!(
+            move_in(&mut app, stack, bottom, LayerPosition::Index(0)),
+            [bottom, middle, top]
+        );
+        let mut stack_mut = app.world_mut().entity_mut(stack);
+        assert_eq!(
+            move_layer_in(&mut stack_mut, bottom, LayerPosition::Index(3)),
+            Err(StackError::IndexPastTop {
+                stack,
+                index: 3,
+                highest_index: 2
+            })
+        );
+    }
+
+    #[test]
+    fn moving_a_layer_relative_to_itself_does_nothing() {
+        let (mut app, stack, [bottom, middle, top]) = three_layers();
+        for to in [LayerPosition::Above(middle), LayerPosition::Below(middle)] {
+            assert_eq!(move_in(&mut app, stack, middle, to), [bottom, middle, top]);
+        }
+    }
+
+    #[test]
+    fn a_foreign_entity_or_non_layer_child_gives_an_error_and_changes_nothing() {
+        let (mut app, stack, layers) = three_layers();
+        let other_stack = app.world_mut().spawn(GridStack).id();
+        let foreign = push(&mut app, other_stack);
+        let plain_child = app.world_mut().spawn(ChildOf(stack)).id();
+        let before = order(&app, stack);
+        for bad in [foreign, plain_child] {
+            let not_a_layer = || Err(StackError::NotALayer { stack, entity: bad });
+            let mut stack_mut = app.world_mut().entity_mut(stack);
+            assert_eq!(
+                move_layer_in(&mut stack_mut, bad, LayerPosition::Top),
+                not_a_layer()
+            );
+            assert_eq!(
+                move_layer_in(&mut stack_mut, layers[0], LayerPosition::Above(bad)),
+                not_a_layer()
+            );
+            assert_eq!(
+                move_layer_in(&mut stack_mut, layers[0], LayerPosition::Below(bad)),
+                not_a_layer()
+            );
+            assert_eq!(remove_layer_in(&mut stack_mut, bad), not_a_layer());
+        }
+        assert_eq!(order(&app, stack), before);
+        assert!(app.world().get_entity(foreign).is_ok());
+        assert!(app.world().get_entity(plain_child).is_ok());
+    }
+
+    #[test]
+    fn insert_with_a_bad_target_still_spawns_the_layer_on_top_and_reports() {
+        let (mut app, stack, layers) = three_layers();
+        let foreign = app.world_mut().spawn_empty().id();
+        let layer = app.world_mut().spawn(layer_bundle()).id();
+        let outcome = attach_layer(app.world_mut(), stack, layer, LayerPosition::Above(foreign));
+        assert_eq!(
+            outcome,
+            Err(StackError::NotALayer {
+                stack,
+                entity: foreign
+            })
+        );
+        assert_eq!(order(&app, stack), [layers[0], layers[1], layers[2], layer]);
     }
 
     fn fill_with(glyph: char) -> Cell {
@@ -613,7 +932,10 @@ mod tests {
         {
             let mut commands = app.world_mut().commands();
             commands.entity(stack).despawn();
-            commands.entity(stack).move_layer(0, 1).remove_layer(0);
+            commands
+                .entity(stack)
+                .move_layer(layers[0], LayerPosition::Top)
+                .remove_layer(layers[0]);
         }
         app.world_mut().flush();
         assert!(app.world().get_entity(stack).is_err());

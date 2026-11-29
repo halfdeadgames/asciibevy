@@ -15,7 +15,7 @@ use crate::{
     },
     terminal::{
         Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridStackCommands,
-        GridWriter, LineStyle, TerminalGrid,
+        GridWriter, LayerPosition, LineStyle, TerminalGrid,
     },
 };
 
@@ -264,10 +264,12 @@ fn move_layer_up(
     grids: Query<(), With<TerminalGrid>>,
 ) -> Result {
     let (stack, children, mut state) = stacks.single_mut()?;
-    let layer_count = layer_entities(children, &grids).len();
-    let selected = clamped_selection(&state, layer_count);
-    if selected + 1 < layer_count {
-        commands.entity(stack).move_layer(selected, selected + 1);
+    let layers = layer_entities(children, &grids);
+    let selected = clamped_selection(&state, layers.len());
+    if let (Some(&layer), Some(&neighbor)) = (layers.get(selected), layers.get(selected + 1)) {
+        commands
+            .entity(stack)
+            .move_layer(layer, LayerPosition::Above(neighbor));
         select_layer(state.reborrow(), selected + 1);
     }
     Ok(())
@@ -279,10 +281,15 @@ fn move_layer_down(
     grids: Query<(), With<TerminalGrid>>,
 ) -> Result {
     let (stack, children, mut state) = stacks.single_mut()?;
-    let layer_count = layer_entities(children, &grids).len();
-    let selected = clamped_selection(&state, layer_count);
-    if selected > 0 {
-        commands.entity(stack).move_layer(selected, selected - 1);
+    let layers = layer_entities(children, &grids);
+    let selected = clamped_selection(&state, layers.len());
+    if let (Some(&layer), Some(&neighbor)) = (
+        layers.get(selected),
+        selected.checked_sub(1).and_then(|below| layers.get(below)),
+    ) {
+        commands
+            .entity(stack)
+            .move_layer(layer, LayerPosition::Below(neighbor));
         select_layer(state.reborrow(), selected - 1);
     }
     Ok(())
@@ -314,19 +321,22 @@ fn add_layer_above(
     grids: Query<(), With<TerminalGrid>>,
 ) -> Result {
     let (stack, children, mut state) = stacks.single_mut()?;
-    let layer_count = layer_entities(children, &grids).len();
-    let insert_index = clamped_selection(&state, layer_count) + 1;
+    let layers = layer_entities(children, &grids);
+    let selected = clamped_selection(&state, layers.len());
+    let below = layers
+        .get(selected)
+        .ok_or(DemoError::EntryMissing { index: selected })?;
     state.added_layer_count += 1;
     let number = state.added_layer_count;
     commands.entity(stack).insert_layer(
-        insert_index,
+        LayerPosition::Above(*below),
         stack_layer(
             format!("{LAYER_NAME_PREFIX}added {number}"),
             build_added_layer(number),
             DRAWING_FONT,
         ),
     );
-    select_layer(state.reborrow(), insert_index);
+    select_layer(state.reborrow(), selected + 1);
     Ok(())
 }
 
@@ -336,13 +346,17 @@ fn remove_selected_layer(
     grids: Query<(), With<TerminalGrid>>,
 ) -> Result {
     let (stack, children, mut state) = stacks.single_mut()?;
-    let layer_count = layer_entities(children, &grids).len();
+    let layers = layer_entities(children, &grids);
+    let layer_count = layers.len();
     // A stack always keeps one layer.
     if layer_count <= 1 {
         return Ok(());
     }
     let selected = clamped_selection(&state, layer_count);
-    commands.entity(stack).remove_layer(selected);
+    let layer = layers
+        .get(selected)
+        .ok_or(DemoError::EntryMissing { index: selected })?;
+    commands.entity(stack).remove_layer(*layer);
     select_layer(state.reborrow(), selected.min(layer_count - 2));
     Ok(())
 }
