@@ -11,7 +11,7 @@
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 3, "column": 18, "length": 43}, "equals": "Glyph limit: none, layers up to 2048 pixels"}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 0, "length": 11}, "equals": "Look: noise"}
 {"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 1, "length": 27}, "equals": "Characters U+4E00 to U+59B9"}
-{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 2, "length": 51}, "equals": "Atlas: 3004 of 4096 glyphs, 1 layers, 4194304 bytes"}
+{"command": "expect", "check": "grid_text", "arguments": {"grid": "Atlas stress text", "row": 2, "length": 51}, "equals": "Atlas: 3004 of 4096 glyphs, 1 layers, 8388608 bytes"}
 {"command": "key_tap", "key": "Space"}
 {"command": "key_tap", "key": "Space"}
 {"command": "key_tap", "key": "Space"}

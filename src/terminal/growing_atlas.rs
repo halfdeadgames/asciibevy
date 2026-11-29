@@ -72,7 +72,7 @@ pub(crate) struct GrowingAtlas {
     limits: AtlasLimits,
     budget: AtlasBudget,
     maximum_rows: u32,
-    // The size of one row of cells across a layer, which is also the starting texture size.
+    // The size of one row of cells across one layer.
     row_bytes: u64,
 }
 
@@ -116,21 +116,23 @@ impl GrowingAtlas {
             .saturating_mul(u64::from(cell_size.x))
             .saturating_mul(BYTES_PER_PIXEL as u64)
             .saturating_mul(u64::from(cell_size.y));
-        if row_bytes > budget.maximum_bytes || budget.maximum_glyphs == Some(0) {
+        let start_layout = AtlasLayout::with_dimensions(cell_size, columns, 1, 1);
+        let start_bytes = start_layout.byte_size();
+        if start_bytes > budget.maximum_bytes || budget.maximum_glyphs == Some(0) {
             return Err(AtlasError::BudgetTooSmall {
                 maximum_bytes: budget.maximum_bytes,
-                bytes_needed: row_bytes,
+                bytes_needed: start_bytes,
             });
         }
 
         let start_length =
-            usize::try_from(row_bytes).map_err(|_| AtlasError::PackedSizeOverflow)?;
+            usize::try_from(start_bytes).map_err(|_| AtlasError::PackedSizeOverflow)?;
         Vec::<u8>::new()
             .try_reserve_exact(start_length)
             .map_err(|_| AtlasError::PackedSizeOverflow)?;
 
         Ok(Self {
-            layout: AtlasLayout::with_dimensions(cell_size, columns, 1, 1),
+            layout: start_layout,
             glyph_count: 0,
             limits,
             budget,
@@ -196,7 +198,11 @@ impl GrowingAtlas {
         let layout = self.layout;
         let new_layout = if layout.layer_count() == 1 && layout.rows_per_layer() < self.maximum_rows
         {
-            let rows_budget_allows = self.budget.maximum_bytes / self.row_bytes;
+            // Every row is paid for in each texture layer, padding layer included.
+            let rows_budget_allows = self.budget.maximum_bytes
+                / self
+                    .row_bytes
+                    .saturating_mul(u64::from(layout.texture_layer_count()));
             let new_rows = u64::from(layout.rows_per_layer())
                 .saturating_mul(2)
                 .min(u64::from(self.maximum_rows))
@@ -215,24 +221,19 @@ impl GrowingAtlas {
             if new_layer_count > self.limits.maximum_layers {
                 return None;
             }
-            let layer_bytes = self
-                .row_bytes
-                .saturating_mul(u64::from(layout.rows_per_layer()));
-            if layer_bytes.saturating_mul(u64::from(new_layer_count)) > self.budget.maximum_bytes {
-                return None;
-            }
-            AtlasLayout::with_dimensions(
+            let new_layout = AtlasLayout::with_dimensions(
                 layout.cell_size(),
                 layout.columns(),
                 layout.rows_per_layer(),
                 new_layer_count,
-            )
+            );
+            if new_layout.byte_size() > self.budget.maximum_bytes {
+                return None;
+            }
+            new_layout
         };
 
-        let new_bytes = self
-            .row_bytes
-            .saturating_mul(u64::from(new_layout.rows_per_layer()))
-            .saturating_mul(u64::from(new_layout.layer_count()));
+        let new_bytes = new_layout.byte_size();
         let new_length = usize::try_from(new_bytes).ok()?;
         // The texture lives on the GPU and the main world never allocates it, so this probe is
         // only a rough guard. It keeps running out of memory an ordinary AtlasFull; the probe is
@@ -253,6 +254,9 @@ mod tests {
     // Four columns and four rows of 8 by 8 cells fill one 32 by 32 layer.
     const ROW_BYTES: u64 = 32 * 8 * 4;
     const LAYER_BYTES: u64 = ROW_BYTES * 4;
+    // A one-layer atlas still has a two-layer texture, so every row costs this much until the
+    // atlas has more than two glyph layers.
+    const PADDED_ROW_BYTES: u64 = ROW_BYTES * 2;
 
     fn limits(maximum_layers: u32) -> AtlasLimits {
         AtlasLimits {
@@ -279,7 +283,7 @@ mod tests {
         assert_eq!(atlas.layout().rows_per_layer(), 1);
         assert_eq!(atlas.layout().columns(), 4);
         assert_eq!(atlas.layout().layer_size(), UVec2::new(32, 8));
-        assert_eq!(atlas.byte_size(), ROW_BYTES);
+        assert_eq!(atlas.byte_size(), PADDED_ROW_BYTES);
         assert_eq!(atlas.glyph_count(), 0);
         Ok(())
     }
@@ -308,7 +312,7 @@ mod tests {
         assert_eq!(added.glyph_index, 4);
         assert_eq!(added.position.pixel_origin, UVec2::new(0, 8));
         assert_eq!(atlas.layout().rows_per_layer(), 2);
-        assert_eq!(atlas.byte_size(), ROW_BYTES * 2);
+        assert_eq!(atlas.byte_size(), PADDED_ROW_BYTES * 2);
         Ok(())
     }
 
@@ -340,7 +344,8 @@ mod tests {
             let size_before = atlas.byte_size();
             let added = atlas.add_glyph()?;
             if added.grew {
-                assert!(atlas.byte_size() > size_before);
+                // Adding the second glyph layer only fills the padding layer, so the size stays.
+                assert!(atlas.byte_size() >= size_before);
             }
             positions.push(added.position);
             for (earlier, position) in positions.iter().enumerate() {
@@ -366,33 +371,47 @@ mod tests {
 
     #[test]
     fn byte_budget_stops_growth() -> TestResult {
-        let mut atlas = atlas(8, LAYER_BYTES)?;
-        for _ in 0..16 {
+        let mut atlas = atlas(8, LAYER_BYTES * 2)?;
+        for _ in 0..32 {
             atlas.add_glyph()?;
         }
         assert_eq!(atlas.add_glyph(), Err(AddGlyphError::AtlasFull));
-        assert_eq!(atlas.byte_size(), LAYER_BYTES);
+        assert_eq!(atlas.byte_size(), LAYER_BYTES * 2);
+        Ok(())
+    }
+
+    #[test]
+    fn second_glyph_layer_costs_no_extra_bytes() -> TestResult {
+        let mut atlas = atlas(8, LAYER_BYTES * 2)?;
+        for _ in 0..16 {
+            atlas.add_glyph()?;
+        }
+        let bytes_before = atlas.byte_size();
+        let added = atlas.add_glyph()?;
+        assert!(added.grew);
+        assert_eq!(atlas.layout().layer_count(), 2);
+        assert_eq!(atlas.byte_size(), bytes_before);
         Ok(())
     }
 
     #[test]
     fn budget_can_limit_a_doubling() -> TestResult {
-        let mut atlas = atlas(8, ROW_BYTES * 3)?;
+        let mut atlas = atlas(8, PADDED_ROW_BYTES * 3)?;
         for _ in 0..12 {
             atlas.add_glyph()?;
         }
         assert_eq!(atlas.layout().rows_per_layer(), 3);
         assert_eq!(atlas.add_glyph(), Err(AddGlyphError::AtlasFull));
         assert_eq!(atlas.layout().rows_per_layer(), 3);
-        assert_eq!(atlas.byte_size(), ROW_BYTES * 3);
+        assert_eq!(atlas.byte_size(), PADDED_ROW_BYTES * 3);
         assert_eq!(atlas.glyph_count(), 12);
         Ok(())
     }
 
     #[test]
     fn budget_can_stop_a_new_layer() -> TestResult {
-        let mut atlas = atlas(8, LAYER_BYTES * 2 - 1)?;
-        for _ in 0..16 {
+        let mut atlas = atlas(8, LAYER_BYTES * 3 - 1)?;
+        for _ in 0..32 {
             atlas.add_glyph()?;
         }
         assert_eq!(atlas.add_glyph(), Err(AddGlyphError::AtlasFull));
@@ -416,10 +435,10 @@ mod tests {
     #[test]
     fn tiny_budgets_are_rejected() {
         assert_eq!(
-            atlas(3, ROW_BYTES - 1).err(),
+            atlas(3, PADDED_ROW_BYTES - 1).err(),
             Some(AtlasError::BudgetTooSmall {
-                maximum_bytes: ROW_BYTES - 1,
-                bytes_needed: ROW_BYTES,
+                maximum_bytes: PADDED_ROW_BYTES - 1,
+                bytes_needed: PADDED_ROW_BYTES,
             })
         );
         let no_glyphs = AtlasBudget {

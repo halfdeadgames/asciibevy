@@ -818,7 +818,7 @@ fn register_font_atlas(
             let layout = font_atlas.layout();
             let layer_size = layout.layer_size();
             info!(
-                "font {}: {} slots, starting atlas {}x{} pixels in {} layers, {} bytes, {} \
+                "font {}: {} slots, starting atlas {}x{} pixels in {} glyph layers, {} bytes, {} \
                  glyphs",
                 font.name(),
                 loaded.slots().len(),
@@ -1680,19 +1680,20 @@ mod tests {
     #[test]
     fn budget_below_one_row_fails_with_budget_too_small() {
         let mut images = Assets::<Image>::default();
-        // One row is 8 pixels wide, 2 high, 4 bytes each: 64 bytes.
+        // One row is 8 pixels wide, 2 high, 4 bytes each: 64 bytes in each of the 2 texture
+        // layers.
         let result = finish_font(
             "test",
             six_glyphs(),
             small_limits(),
-            budget(63),
+            budget(127),
             &mut images,
         );
         assert!(matches!(
             result,
             Err(FontLoadError::AtlasBudgetTooSmall {
-                budget_bytes: 63,
-                bytes_needed: 64
+                budget_bytes: 127,
+                bytes_needed: 128
             })
         ));
     }
@@ -1704,7 +1705,7 @@ mod tests {
             "test",
             six_glyphs(),
             small_limits(),
-            budget(64),
+            budget(128),
             &mut images,
         );
         assert!(result.is_ok());

@@ -45,7 +45,7 @@ impl TextureSize {
         Self {
             width: layer_size.x,
             height: layer_size.y,
-            layers: layout.layer_count(),
+            layers: layout.texture_layer_count(),
         }
     }
 
@@ -552,5 +552,11 @@ mod tests {
     fn texture_size_follows_the_layout() {
         let layout = AtlasLayout::with_dimensions(UVec2::new(8, 16), 4, 2, 3);
         assert_eq!(TextureSize::of_layout(&layout), size(32, 32, 3));
+    }
+
+    #[test]
+    fn a_one_layer_layout_makes_a_two_layer_texture() {
+        let layout = AtlasLayout::with_dimensions(UVec2::new(8, 16), 4, 2, 1);
+        assert_eq!(TextureSize::of_layout(&layout), size(32, 32, 2));
     }
 }

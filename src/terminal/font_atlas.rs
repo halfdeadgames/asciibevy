@@ -706,7 +706,7 @@ mod tests {
             TextureSize {
                 width: 8,
                 height: 2,
-                layers: 1
+                layers: 2
             }
         );
         assert_eq!(second.image, atlas.image().id());
@@ -733,7 +733,7 @@ mod tests {
             TextureSize {
                 width: 8,
                 height: 4,
-                layers: 1
+                layers: 2
             }
         );
     }
@@ -778,7 +778,7 @@ mod tests {
         assert!(resize.image.copy_on_resize);
         let size = resize.image.texture_descriptor.size;
         assert_eq!((size.width, size.height), (8, 4));
-        assert_eq!(size.depth_or_array_layers, 1);
+        assert_eq!(size.depth_or_array_layers, 2);
     }
 
     #[test]

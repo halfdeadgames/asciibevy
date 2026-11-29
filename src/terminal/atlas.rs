@@ -22,6 +22,9 @@ use bevy::{
 
 const BYTES_PER_PIXEL: u64 = 4;
 
+/// The fewest array layers a glyph atlas texture gets, however few glyph layers it uses.
+pub(crate) const MINIMUM_TEXTURE_LAYERS: u32 = 2;
+
 /// The texture limits an atlas must stay within.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AtlasLimits {
@@ -159,6 +162,20 @@ impl AtlasLayout {
         self.layer_count
     }
 
+    /// The array layers of the GPU texture: the glyph layers, but never fewer than
+    /// [`MINIMUM_TEXTURE_LAYERS`].
+    ///
+    /// The OpenGL backend picks a texture's kind when it is created, and a one-layer texture
+    /// becomes a plain 2D texture, which the array-reading shader cannot sample correctly. The
+    /// extra layer holds no glyphs, so [`Self::layer_count`] and the glyph capacity ignore it.
+    pub(crate) const fn texture_layer_count(&self) -> u32 {
+        if self.layer_count > MINIMUM_TEXTURE_LAYERS {
+            self.layer_count
+        } else {
+            MINIMUM_TEXTURE_LAYERS
+        }
+    }
+
     /// The size of one layer in pixels.
     pub(crate) const fn layer_size(&self) -> UVec2 {
         UVec2::new(
@@ -167,12 +184,13 @@ impl AtlasLayout {
         )
     }
 
-    /// The size of the whole atlas texture in bytes (RGBA8).
+    /// The size of the whole atlas texture on the GPU in bytes (RGBA8), counting the padding
+    /// layer of a one-layer atlas (see [`Self::texture_layer_count`]).
     pub(crate) fn byte_size(&self) -> u64 {
         let layer_size = self.layer_size();
         u64::from(layer_size.x)
             .saturating_mul(u64::from(layer_size.y))
-            .saturating_mul(u64::from(self.layer_count))
+            .saturating_mul(u64::from(self.texture_layer_count()))
             .saturating_mul(BYTES_PER_PIXEL)
     }
 
@@ -200,7 +218,8 @@ impl AtlasLayout {
     }
 }
 
-/// An array texture image for `layout`, one texture layer per atlas layer, with no pixel data.
+/// An array texture image for `layout`, one texture layer per atlas layer (at least two), with no
+/// pixel data.
 ///
 /// The GPU zero-initializes the texture, so every spot starts transparent and glyphs arrive as
 /// small writes. `copy_on_resize` is off because the first image has no earlier texture to copy
@@ -218,7 +237,7 @@ pub(crate) fn atlas_image(layout: &AtlasLayout) -> Image {
             size: Extent3d {
                 width: layer_size.x,
                 height: layer_size.y,
-                depth_or_array_layers: layout.layer_count(),
+                depth_or_array_layers: layout.texture_layer_count(),
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -256,7 +275,7 @@ mod tests {
                 .contains(TextureUsages::COPY_SRC)
         );
         let size = image.texture_descriptor.size;
-        assert_eq!(size.depth_or_array_layers, 1);
+        assert_eq!(size.depth_or_array_layers, 2);
         assert_eq!(UVec2::new(size.width, size.height), layout.layer_size());
         assert_eq!(
             image.texture_descriptor.format,
@@ -273,6 +292,35 @@ mod tests {
     fn byte_size_counts_every_layer() {
         let layout = AtlasLayout::with_dimensions(UVec2::new(8, 8), 4, 3, 2);
         assert_eq!(layout.byte_size(), 32 * 24 * 2 * 4);
+    }
+
+    #[test]
+    fn byte_size_counts_the_padding_layer_of_a_one_layer_layout() {
+        let layout = AtlasLayout::with_dimensions(UVec2::new(8, 8), 4, 3, 1);
+        assert_eq!(layout.layer_count(), 1);
+        assert_eq!(layout.byte_size(), 32 * 24 * 2 * 4);
+    }
+
+    #[test]
+    fn texture_has_at_least_two_layers() {
+        let one = AtlasLayout::with_dimensions(UVec2::new(8, 8), 4, 3, 1);
+        assert_eq!(one.texture_layer_count(), 2);
+        assert_eq!(
+            atlas_image(&one)
+                .texture_descriptor
+                .size
+                .depth_or_array_layers,
+            2
+        );
+        let three = AtlasLayout::with_dimensions(UVec2::new(8, 8), 4, 3, 3);
+        assert_eq!(three.texture_layer_count(), 3);
+        assert_eq!(
+            atlas_image(&three)
+                .texture_descriptor
+                .size
+                .depth_or_array_layers,
+            3
+        );
     }
 
     #[test]
