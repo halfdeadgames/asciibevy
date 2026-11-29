@@ -21,7 +21,7 @@ const BYTES_PER_PIXEL: usize = 4;
 pub(crate) struct AtlasBudget {
     /// The total size of the atlas texture, in bytes.
     pub(crate) maximum_bytes: u64,
-    /// A testing cap on the number of glyphs. `None` means no cap.
+    /// A testing limit on the number of glyphs. `None` means no limit.
     pub(crate) maximum_glyphs: Option<u32>,
 }
 
@@ -400,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn glyph_cap_stops_adding() -> TestResult {
+    fn glyph_limit_stops_adding() -> TestResult {
         let capped = AtlasBudget {
             maximum_bytes: u64::MAX,
             maximum_glyphs: Some(2),

@@ -154,7 +154,7 @@ pub mod stack;
 mod subcell;
 mod text_layout;
 mod text_paint;
-mod ttf_font;
+mod true_type_font;
 // Public so `FloatTrack` and `SequenceBuilder` stay reachable by path without unused re-exports.
 pub mod tween;
 
@@ -208,9 +208,9 @@ pub use text_layout::{
 pub use text_paint::{GradientSpan, TextHighlight, TextPaint, TypewriterReveal};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
 pub use text_paint::{TextForeground, TextPaintError};
-pub use ttf_font::{TrueTypeEdges, TrueTypeSettings};
+pub use true_type_font::{TrueTypeEdges, TrueTypeSettings};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
-pub use ttf_font::{TrueTypeError, TrueTypeGlyphGenerator};
+pub use true_type_font::{TrueTypeError, TrueTypeGlyphGenerator};
 pub use tween::{
     ColorTrack, StaggeredTrack, Timeline, Tween, TweenClock, TweenError, TweenSequence,
 };

@@ -40,7 +40,7 @@ use serde::{Deserialize, Deserializer};
 use super::{
     font::GridFont,
     glyph_generator::{GeneratedFontRegistrations, GlyphGenerator},
-    ttf_font::TrueTypeSettings,
+    true_type_font::TrueTypeSettings,
 };
 
 /// Slots in the standard code page 437 table.
@@ -322,7 +322,7 @@ pub enum GlyphSheetSource {
 pub struct GlyphSheetRegistrations {
     entries: Vec<(GridFont, GlyphSheetSource)>,
     /// Set once `load_glyph_fonts` has read the entries.
-    pub(crate) fonts_loaded: bool,
+    fonts_loaded: bool,
 }
 
 /// Warns and returns true when a registration comes after fonts were loaded, so it is ignored.
@@ -341,6 +341,16 @@ impl GlyphSheetRegistrations {
     /// Every registration, in the order it was made.
     pub fn entries(&self) -> &[(GridFont, GlyphSheetSource)] {
         &self.entries
+    }
+
+    /// Records that `load_glyph_fonts` has read the entries, so later registrations are ignored.
+    pub(crate) const fn mark_fonts_loaded(&mut self) {
+        self.fonts_loaded = true;
+    }
+
+    /// True once `load_glyph_fonts` has read the entries.
+    pub(crate) const fn fonts_loaded(&self) -> bool {
+        self.fonts_loaded
     }
 }
 
@@ -379,7 +389,7 @@ impl GlyphSheetAppExt for App {
         let mut registrations = self
             .world_mut()
             .get_resource_or_insert_with(GlyphSheetRegistrations::default);
-        warn_if_registered_late(registrations.fonts_loaded, &font);
+        warn_if_registered_late(registrations.fonts_loaded(), &font);
         registrations.entries.push((font, source));
         self
     }
@@ -393,7 +403,7 @@ impl GlyphSheetAppExt for App {
         let mut registrations = self
             .world_mut()
             .get_resource_or_insert_with(GeneratedFontRegistrations::default);
-        warn_if_registered_late(registrations.fonts_loaded, &font);
+        warn_if_registered_late(registrations.fonts_loaded(), &font);
         registrations
             .entries
             .push((font, cell_size, Arc::new(generator)));
@@ -409,7 +419,7 @@ impl GlyphSheetAppExt for App {
         let mut registrations = self
             .world_mut()
             .get_resource_or_insert_with(GeneratedFontRegistrations::default);
-        warn_if_registered_late(registrations.fonts_loaded, &font);
+        warn_if_registered_late(registrations.fonts_loaded(), &font);
         registrations
             .true_type_entries
             .push((font, PathBuf::from(path.into()), settings));
@@ -431,16 +441,15 @@ mod tests {
         assert!(warn_if_registered_late(true, &font));
 
         let mut app = App::new();
-        app.world_mut().insert_resource(GlyphSheetRegistrations {
-            fonts_loaded: true,
-            ..default()
-        });
+        let mut loaded_registrations = GlyphSheetRegistrations::default();
+        loaded_registrations.mark_fonts_loaded();
+        app.world_mut().insert_resource(loaded_registrations);
         app.register_glyph_sheet(
             font,
             GlyphSheetSource::LayoutFile(PathBuf::from("late.ron")),
         );
         let registrations = app.world().resource::<GlyphSheetRegistrations>();
-        assert!(registrations.fonts_loaded);
+        assert!(registrations.fonts_loaded());
         assert_eq!(registrations.entries().len(), 1);
     }
 

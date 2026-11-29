@@ -99,7 +99,7 @@ fn tint_cell(cell: Cell, target: Color, amount: f32) -> Cell {
 
 /// How far along a wave moving in `direction_degrees` the cell is, in cycles: 0 is the start of a
 /// cycle. `None` when `length` is not finite and above zero, which makes the effect do nothing.
-fn travelling_phase(
+fn traveling_phase(
     context: &EffectContext,
     speed: f32,
     length: f32,
@@ -110,9 +110,9 @@ fn travelling_phase(
     }
     let direction = Vec2::from_angle(finite_or(direction_degrees, 0.0).to_radians());
     let distance = context.position.as_vec2().dot(direction);
-    let travelled = finite_or(speed, 0.0) * finite_or(context.seconds, 0.0);
+    let traveled = finite_or(speed, 0.0) * finite_or(context.seconds, 0.0);
     // A tiny length or a huge travel overflows to infinity, which has no hue.
-    let phase = (distance - travelled) / length;
+    let phase = (distance - traveled) / length;
     phase.is_finite().then_some(phase)
 }
 
@@ -213,7 +213,7 @@ impl CellEffect {
                 direction_degrees,
                 color,
                 strength,
-            } => travelling_phase(&context, *speed, *length, *direction_degrees)
+            } => traveling_phase(&context, *speed, *length, *direction_degrees)
                 .map_or(cell, |phase| {
                     tint_cell(cell, *color, smooth_pulse(phase) * strength.clamp(0.0, 1.0))
                 }),
@@ -241,7 +241,7 @@ impl CellEffect {
                 lightness,
                 chroma,
                 paint_background,
-            } => travelling_phase(&context, *speed, *length, *direction_degrees).map_or(
+            } => traveling_phase(&context, *speed, *length, *direction_degrees).map_or(
                 cell,
                 |phase| {
                     let hue_degrees = phase.rem_euclid(1.0) * 360.0;
@@ -276,8 +276,8 @@ impl CellEffect {
                     return cell;
                 }
                 let distance = context.position.as_vec2().distance(*center);
-                let travelled = finite_or(*speed, 0.0) * finite_or(context.seconds, 0.0);
-                let along = (distance - travelled).rem_euclid(*spacing);
+                let traveled = finite_or(*speed, 0.0) * finite_or(context.seconds, 0.0);
+                let along = (distance - traveled).rem_euclid(*spacing);
                 let from_ring = along.min(spacing - along);
                 let amount = (1.0 - from_ring / width).clamp(0.0, 1.0) * strength.clamp(0.0, 1.0);
                 tint_cell(cell, *color, amount)

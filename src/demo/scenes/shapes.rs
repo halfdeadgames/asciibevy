@@ -61,8 +61,8 @@ fn spawn_shapes_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
     let pair_offset_x = ((COLUMNS + PAIR_GAP_COLUMNS) * drawing_loaded.cell_size().x) as f32;
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let pair_aspect = fonts
-        .get(&overlay_font.font)
-        .ok_or_else(|| DemoError::FontNotLoaded(overlay_font.font.clone()))?
+        .get(overlay_font.font())
+        .ok_or_else(|| DemoError::FontNotLoaded(overlay_font.font().clone()))?
         .cell_aspect();
     let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
     let drawing = build_shapes_demo(&mut text, drawing_aspect);
@@ -77,7 +77,7 @@ fn spawn_shapes_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
         &mut commands,
         "Shapes aspect pair",
         build_aspect_pair(pair_aspect),
-        overlay_font.font,
+        overlay_font.font().clone(),
         SCENE_TOP_LEFT + Vec3::new(pair_offset_x, 0.0, 0.0),
     );
     Ok(())

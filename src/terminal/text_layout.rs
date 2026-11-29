@@ -917,8 +917,8 @@ fn loop_offset(strip: f64, speed: f64, pause: f64, seconds: f64) -> usize {
     if elapsed < pause {
         return 0;
     }
-    let travelled = ((elapsed - pause) * speed).floor();
-    cells_from(travelled.min(strip - 1.0))
+    let traveled = ((elapsed - pause) * speed).floor();
+    cells_from(traveled.min(strip - 1.0))
 }
 
 /// Where one line of text goes: the column and row of its first cell, and how many cells wide its

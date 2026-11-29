@@ -102,13 +102,21 @@ fn despawn_screen_content(mut commands: Commands, content: Query<Entity, With<De
 /// The font a scene writes its words in, and how many of its columns span one drawing column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayFont {
-    /// The font of the text grid.
-    pub font: GridFont,
-    /// Text columns per drawing column: 2 for a half-width font, 1 for the fallback.
-    pub column_scale: u32,
+    font: GridFont,
+    column_scale: u32,
 }
 
 impl OverlayFont {
+    /// The font of the text grid.
+    pub const fn font(&self) -> &GridFont {
+        &self.font
+    }
+
+    /// Text columns per drawing column: 2 for a half-width font, 1 for the fallback.
+    pub const fn column_scale(&self) -> u32 {
+        self.column_scale
+    }
+
     /// Finds the text font for `drawing_font`: a loaded font of the same cell height and half the
     /// cell width, or `drawing_font` itself when there is none.
     ///
@@ -175,9 +183,9 @@ impl TextLayer {
     pub fn new(overlay_font: &OverlayFont, drawing_columns: u32, rows: u32) -> Self {
         let empty = Cell::new(' ', Color::WHITE, Color::NONE);
         Self {
-            canvas: GridCanvas::new(drawing_columns * overlay_font.column_scale, rows, empty),
-            font: overlay_font.font.clone(),
-            column_scale: overlay_font.column_scale,
+            canvas: GridCanvas::new(drawing_columns * overlay_font.column_scale(), rows, empty),
+            font: overlay_font.font().clone(),
+            column_scale: overlay_font.column_scale(),
         }
     }
 

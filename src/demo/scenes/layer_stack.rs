@@ -151,7 +151,7 @@ fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Res
         &mut commands,
         "Layer stack status",
         status_canvas,
-        overlay_font.font,
+        overlay_font.font().clone(),
         SCENE_TOP_LEFT + Vec3::new(status_offset_x, 0.0, 0.0),
     )
     .insert(LayerStackStatus);

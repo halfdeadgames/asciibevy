@@ -118,8 +118,11 @@ fn spawn_subcell_drawing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
         drawing,
         text,
     );
-    spawn_square_dots(&mut commands, sub_cell_grid(&fonts, &SQUARE_DOT_FONT)?);
-    spawn_curves(&mut commands, sub_cell_grid(&fonts, &CURVE_FONT)?);
+    spawn_square_dots(
+        commands.reborrow(),
+        sub_cell_grid(&fonts, &SQUARE_DOT_FONT)?,
+    );
+    spawn_curves(commands.reborrow(), sub_cell_grid(&fonts, &CURVE_FONT)?);
     Ok(())
 }
 
@@ -160,10 +163,10 @@ fn build_pair_drawing(grid: SubCellGrid) -> GridCanvas {
 }
 
 /// The same shapes again in the font that draws square dots, with a label above.
-fn spawn_square_dots(commands: &mut Commands, grid: SubCellGrid) {
+fn spawn_square_dots(mut commands: Commands, grid: SubCellGrid) {
     let left = Vec3::new(SQUARE_DOT_LEFT_PIXELS, 0.0, 0.0);
     spawn_grid(
-        commands,
+        &mut commands,
         "Square dots label",
         label_canvas("Square dots"),
         TEXT_FONT,
@@ -182,7 +185,7 @@ fn spawn_square_dots(commands: &mut Commands, grid: SubCellGrid) {
         Color::BLACK,
     );
     spawn_grid(
-        commands,
+        &mut commands,
         "Square dots drawing",
         drawing,
         SQUARE_DOT_FONT,
@@ -191,7 +194,7 @@ fn spawn_square_dots(commands: &mut Commands, grid: SubCellGrid) {
 }
 
 /// The two curve canvases under the 16x16 drawings: Braille dots, then octant blocks.
-fn spawn_curves(commands: &mut Commands, grid: SubCellGrid) {
+fn spawn_curves(mut commands: Commands, grid: SubCellGrid) {
     let canvas = curve_canvas(grid);
     let columns = [
         (
@@ -212,7 +215,7 @@ fn spawn_curves(commands: &mut Commands, grid: SubCellGrid) {
     for (name, title, left_pixels, mode, foreground) in columns {
         let left = Vec3::new(left_pixels, 0.0, 0.0);
         spawn_grid(
-            commands,
+            &mut commands,
             format!("{name} label"),
             label_canvas(title),
             TEXT_FONT,
@@ -222,14 +225,14 @@ fn spawn_curves(commands: &mut Commands, grid: SubCellGrid) {
             GridCanvas::new(CURVE_CANVAS_CELLS.x, CURVE_CANVAS_CELLS.y, Cell::default());
         canvas.stamp_onto(&mut drawing, IVec2::ZERO, mode, foreground, Color::BLACK);
         spawn_grid(
-            commands,
+            &mut commands,
             format!("{name} drawing"),
             drawing,
             CURVE_FONT,
             below(CURVE_CANVAS_TOP_PIXELS) + left,
         );
         spawn_grid(
-            commands,
+            &mut commands,
             format!("{name} note"),
             label_canvas("Lone dot at the right edge"),
             TEXT_FONT,

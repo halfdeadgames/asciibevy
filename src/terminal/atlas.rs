@@ -95,7 +95,7 @@ impl fmt::Display for AtlasError {
                 bytes_needed,
             } => write!(
                 formatter,
-                "the atlas budget of {maximum_bytes} bytes is too small: the starting texture needs {bytes_needed} bytes and the glyph cap must be above zero"
+                "the atlas budget of {maximum_bytes} bytes is too small: the starting texture needs {bytes_needed} bytes and the glyph limit must be above zero"
             ),
         }
     }

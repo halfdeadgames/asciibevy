@@ -394,8 +394,8 @@ impl FontAtlas {
         self.atlas.byte_size()
     }
 
-    /// The testing cap on how many glyphs the atlas may hold, or `None` when it has no cap.
-    pub(crate) const fn glyph_cap(&self) -> Option<u32> {
+    /// The testing limit on how many glyphs the atlas may hold, or `None` when it has no limit.
+    pub(crate) const fn glyph_limit(&self) -> Option<u32> {
         self.atlas.budget().maximum_glyphs
     }
 

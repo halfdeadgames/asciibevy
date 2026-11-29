@@ -46,7 +46,7 @@ use super::glyph_sheet::{
     restack_sheet,
 };
 use super::growing_atlas::{AtlasBudget, GrowingAtlas};
-use super::ttf_font::{TrueTypeError, TrueTypeGlyphGenerator, TrueTypeSettings};
+use super::true_type_font::{TrueTypeError, TrueTypeGlyphGenerator, TrueTypeSettings};
 
 /// Largest slot count the cell data texture's `u32` glyph channel can address.
 const MAXIMUM_SLOT_COUNT: usize = u32::MAX as usize;
@@ -648,7 +648,59 @@ pub fn load_glyph_fonts(
     render_device: Option<Res<RenderDevice>>,
     settings: Res<GlyphAtlasSettings>,
 ) {
-    let limits = atlas_limits(render_device.as_deref());
+    let limits = plan_atlas_limits(render_device.as_deref());
+    let budget = plan_atlas_budget(&settings);
+    let assets_folder = FileAssetReader::get_base_path().join(ASSETS_FOLDER);
+    let builtins = build_builtin_sets();
+    let mut customs = Vec::new();
+    let mut taken_names: HashSet<GridFont> = EMBEDDED_FONTS
+        .iter()
+        .map(|embedded| GridFont::named_static(embedded.name))
+        .collect();
+    load_sheet_fonts(
+        &registrations,
+        &assets_folder,
+        &builtins,
+        &mut taken_names,
+        &mut customs,
+    );
+    load_generated_fonts(
+        &generated_registrations,
+        limits,
+        &builtins,
+        &mut taken_names,
+        &mut customs,
+    );
+    load_true_type_fonts(
+        &generated_registrations,
+        &assets_folder,
+        limits,
+        &builtins,
+        &mut taken_names,
+        &mut customs,
+    );
+    let builtins = builtins.into_iter().map(|(font, set)| (font, set, None));
+    for (font, set, generator) in builtins.chain(customs) {
+        register_font_atlas(
+            font,
+            set,
+            generator,
+            limits,
+            budget,
+            &mut images,
+            &mut font_atlases,
+            &mut glyph_fonts,
+        );
+    }
+    mark_all_fonts_loaded(&mut registrations, &mut generated_registrations);
+}
+
+/// A font that is built but not yet uploaded: its name, glyph set, and optional generator.
+type PendingFont = (GridFont, GlyphSet, Option<SharedGenerator>);
+
+/// Reads the GPU limits (or the WebGL2 minimums without a device) and applies the dev override.
+fn plan_atlas_limits(render_device: Option<&RenderDevice>) -> AtlasLimits {
+    let limits = atlas_limits(render_device);
     if render_device.is_some() {
         info!(
             "GPU max_texture_dimension_2d: {}, max_texture_array_layers: {}",
@@ -657,99 +709,147 @@ pub fn load_glyph_fonts(
     }
     #[cfg(feature = "dev_tools")]
     let limits = with_dimension_override(limits);
+    limits
+}
+
+/// Builds the per-font memory budget, with the dev glyph count override when enabled.
+fn plan_atlas_budget(settings: &GlyphAtlasSettings) -> AtlasBudget {
     #[cfg(feature = "dev_tools")]
-    let maximum_glyphs = glyph_cap_override();
+    let maximum_glyphs = glyph_limit_override();
     #[cfg(not(feature = "dev_tools"))]
     let maximum_glyphs: Option<u32> = None;
-    let budget = AtlasBudget {
+    AtlasBudget {
         maximum_bytes: settings.memory_budget_bytes_per_font,
         maximum_glyphs,
-    };
-    let assets_folder = FileAssetReader::get_base_path().join(ASSETS_FOLDER);
-    let builtins = build_builtin_sets();
-    let mut customs = Vec::new();
-    let mut taken_names: HashSet<GridFont> = EMBEDDED_FONTS
-        .iter()
-        .map(|embedded| GridFont::named_static(embedded.name))
-        .collect();
+    }
+}
+
+/// Claims `font`'s name; logs and returns false when a font already holds it.
+fn claim_font_name(taken_names: &mut HashSet<GridFont>, font: &GridFont) -> bool {
+    let claimed = taken_names.insert(font.clone());
+    if !claimed {
+        error!(
+            "failed to load font {}: {}",
+            font.name(),
+            FontLoadError::DuplicateName
+        );
+    }
+    claimed
+}
+
+/// Builds every registered sheet font, skipping failures with a logged error.
+fn load_sheet_fonts(
+    registrations: &GlyphSheetRegistrations,
+    assets_folder: &Path,
+    builtins: &[(GridFont, GlyphSet)],
+    taken_names: &mut HashSet<GridFont>,
+    customs: &mut Vec<PendingFont>,
+) {
     for (font, source) in registrations.entries() {
-        if !taken_names.insert(font.clone()) {
-            error!(
-                "failed to load font {}: {}",
-                font.name(),
-                FontLoadError::DuplicateName
-            );
+        if !claim_font_name(taken_names, font) {
             continue;
         }
-        match build_registered_set(source, &assets_folder, &builtins) {
+        match build_registered_set(source, assets_folder, builtins) {
             Ok(set) => customs.push((font.clone(), set, None)),
             Err(error) => error!("failed to load font {}: {error}", font.name()),
         }
     }
+}
+
+/// Builds every registered generated font, skipping failures with a logged error.
+fn load_generated_fonts(
+    generated_registrations: &GeneratedFontRegistrations,
+    limits: AtlasLimits,
+    builtins: &[(GridFont, GlyphSet)],
+    taken_names: &mut HashSet<GridFont>,
+    customs: &mut Vec<PendingFont>,
+) {
     for (font, cell_size, generator) in &generated_registrations.entries {
-        if !taken_names.insert(font.clone()) {
-            error!(
-                "failed to load font {}: {}",
-                font.name(),
-                FontLoadError::DuplicateName
-            );
+        if !claim_font_name(taken_names, font) {
             continue;
         }
         if let Err(error) = check_generated_cell_size(*cell_size, limits) {
             error!("failed to load font {}: {error}", font.name());
             continue;
         }
-        let set = build_generated_set(*cell_size, &builtins);
+        let set = build_generated_set(*cell_size, builtins);
         let generator = SharedGenerator::new(generator.clone());
         customs.push((font.clone(), set, Some(generator)));
     }
+}
+
+/// Builds every registered TrueType font, skipping failures with a logged error.
+fn load_true_type_fonts(
+    generated_registrations: &GeneratedFontRegistrations,
+    assets_folder: &Path,
+    limits: AtlasLimits,
+    builtins: &[(GridFont, GlyphSet)],
+    taken_names: &mut HashSet<GridFont>,
+    customs: &mut Vec<PendingFont>,
+) {
     for (font, relative, settings) in &generated_registrations.true_type_entries {
-        if !taken_names.insert(font.clone()) {
-            error!(
-                "failed to load font {}: {}",
-                font.name(),
-                FontLoadError::DuplicateName
-            );
+        if !claim_font_name(taken_names, font) {
             continue;
         }
-        match build_true_type_font(relative, *settings, &assets_folder, limits, &builtins) {
+        match build_true_type_font(relative, *settings, assets_folder, limits, builtins) {
             Ok((set, generator)) => customs.push((font.clone(), set, Some(generator))),
             Err(error) => error!("failed to load font {}: {error}", font.name()),
         }
     }
-    let builtins = builtins.into_iter().map(|(font, set)| (font, set, None));
-    for (font, set, generator) in builtins.chain(customs) {
-        match finish_font_with(font.name(), set, generator, limits, budget, &mut images) {
-            Ok((loaded, font_atlas)) => {
-                let layout = font_atlas.layout();
-                let layer_size = layout.layer_size();
-                info!(
-                    "font {}: {} slots, starting atlas {}x{} pixels in {} layers, {} bytes, {} \
-                     glyphs",
+}
+
+/// Builds one font's atlas and stores it; a failure is logged and the font stays absent.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct resource of the loading system"
+)]
+fn register_font_atlas(
+    font: GridFont,
+    set: GlyphSet,
+    generator: Option<SharedGenerator>,
+    limits: AtlasLimits,
+    budget: AtlasBudget,
+    images: &mut Assets<Image>,
+    font_atlases: &mut FontAtlases,
+    glyph_fonts: &mut GlyphFonts,
+) {
+    match finish_font_with(font.name(), set, generator, limits, budget, images) {
+        Ok((loaded, font_atlas)) => {
+            let layout = font_atlas.layout();
+            let layer_size = layout.layer_size();
+            info!(
+                "font {}: {} slots, starting atlas {}x{} pixels in {} layers, {} bytes, {} \
+                 glyphs",
+                font.name(),
+                loaded.slots().len(),
+                layer_size.x,
+                layer_size.y,
+                layout.layer_count(),
+                layout.byte_size(),
+                font_atlas.glyph_count()
+            );
+            if !loaded.has_fallback_glyph() {
+                warn!(
+                    "font {} has no slot for its fallback glyph {:?}; missing characters \
+                     draw slot 0",
                     font.name(),
-                    loaded.slots().len(),
-                    layer_size.x,
-                    layer_size.y,
-                    layout.layer_count(),
-                    layout.byte_size(),
-                    font_atlas.glyph_count()
+                    loaded.fallback_glyph()
                 );
-                if !loaded.has_fallback_glyph() {
-                    warn!(
-                        "font {} has no slot for its fallback glyph {:?}; missing characters \
-                         draw slot 0",
-                        font.name(),
-                        loaded.fallback_glyph()
-                    );
-                }
-                font_atlases.insert(font.clone(), font_atlas);
-                glyph_fonts.fonts.insert(font, loaded);
             }
-            Err(error) => error!("failed to load font {}: {error}", font.name()),
+            font_atlases.insert(font.clone(), font_atlas);
+            glyph_fonts.fonts.insert(font, loaded);
         }
+        Err(error) => error!("failed to load font {}: {error}", font.name()),
     }
-    registrations.fonts_loaded = true;
-    generated_registrations.fonts_loaded = true;
+}
+
+/// Marks both registration lists as read, so a late registration is reported in either one.
+fn mark_all_fonts_loaded(
+    registrations: &mut GlyphSheetRegistrations,
+    generated_registrations: &mut GeneratedFontRegistrations,
+) {
+    registrations.mark_fonts_loaded();
+    generated_registrations.mark_fonts_loaded();
 }
 
 /// Reads a TrueType file and builds its glyph set and generator, which flow through the same
@@ -1198,17 +1298,21 @@ fn with_dimension_override(limits: AtlasLimits) -> AtlasLimits {
 /// Dev builds only. Setting this to a number caps how many glyphs each font's atlas may hold,
 /// fallback glyph included, so tests can fill an atlas and reach the full-atlas fallback.
 #[cfg(feature = "dev_tools")]
-const ATLAS_GLYPH_CAP_OVERRIDE_VARIABLE: &str = "ASCIIBEVY_ATLAS_BUDGET_GLYPHS";
+const ATLAS_GLYPH_LIMIT_OVERRIDE_VARIABLE: &str = "ASCIIBEVY_ATLAS_BUDGET_GLYPHS";
 
 #[cfg(feature = "dev_tools")]
-fn glyph_cap_override() -> Option<u32> {
-    let text = std::env::var(ATLAS_GLYPH_CAP_OVERRIDE_VARIABLE).ok()?;
-    let Some(glyph_cap) = parse_positive_whole_number(&text) else {
-        warn!("{ATLAS_GLYPH_CAP_OVERRIDE_VARIABLE}={text} is not a positive whole number; ignored");
+fn glyph_limit_override() -> Option<u32> {
+    let text = std::env::var(ATLAS_GLYPH_LIMIT_OVERRIDE_VARIABLE).ok()?;
+    let Some(glyph_limit) = parse_positive_whole_number(&text) else {
+        warn!(
+            "{ATLAS_GLYPH_LIMIT_OVERRIDE_VARIABLE}={text} is not a positive whole number; ignored"
+        );
         return None;
     };
-    info!("{ATLAS_GLYPH_CAP_OVERRIDE_VARIABLE}: each font atlas holds at most {glyph_cap} glyphs");
-    Some(glyph_cap)
+    info!(
+        "{ATLAS_GLYPH_LIMIT_OVERRIDE_VARIABLE}: each font atlas holds at most {glyph_limit} glyphs"
+    );
+    Some(glyph_limit)
 }
 
 #[cfg(any(feature = "dev_tools", test))]
@@ -1777,7 +1881,7 @@ mod tests {
         assert!(fonts.get(&huge).is_none());
         assert!(fonts.get(&flat).is_none());
         assert_eq!(fonts.get(&normal).unwrap().cell_size(), UVec2::new(16, 16));
-        assert!(world.resource::<GlyphSheetRegistrations>().fonts_loaded);
+        assert!(world.resource::<GlyphSheetRegistrations>().fonts_loaded());
     }
 
     #[test]
@@ -1802,7 +1906,7 @@ mod tests {
     }
 
     #[test]
-    fn glyph_cap_override_accepts_only_positive_whole_numbers() {
+    fn glyph_limit_override_accepts_only_positive_whole_numbers() {
         // ASCIIBEVY_ATLAS_BUDGET_GLYPHS is read through the same parser.
         assert_eq!(parse_positive_whole_number("1"), Some(1));
         assert_eq!(parse_positive_whole_number("  40 "), Some(40));

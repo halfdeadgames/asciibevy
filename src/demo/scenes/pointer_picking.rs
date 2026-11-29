@@ -238,7 +238,7 @@ fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
     for (drawing_column, row, words) in WORDS {
         text.write(drawing_column, row, words, WORDS_FOREGROUND, Color::NONE);
     }
-    let width = STACK_COLUMNS * overlay_font.column_scale;
+    let width = STACK_COLUMNS * overlay_font.column_scale();
     for (row, readout) in INITIAL_READOUT {
         text.write(
             0,

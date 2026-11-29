@@ -10,7 +10,7 @@ use std::{fmt, path::PathBuf, sync::Arc};
 
 use bevy::prelude::*;
 
-use super::{font::GridFont, ttf_font::TrueTypeSettings};
+use super::{font::GridFont, true_type_font::TrueTypeSettings};
 
 const BYTES_PER_PIXEL: usize = 4;
 
@@ -124,7 +124,19 @@ pub(crate) struct GeneratedFontRegistrations {
     /// TrueType fonts, whose files are read at load because their cell size comes from the file.
     pub(crate) true_type_entries: Vec<(GridFont, PathBuf, TrueTypeSettings)>,
     /// Set once `load_glyph_fonts` has read the entries.
-    pub(crate) fonts_loaded: bool,
+    fonts_loaded: bool,
+}
+
+impl GeneratedFontRegistrations {
+    /// Records that `load_glyph_fonts` has read the entries, so later registrations are ignored.
+    pub(crate) const fn mark_fonts_loaded(&mut self) {
+        self.fonts_loaded = true;
+    }
+
+    /// True once `load_glyph_fonts` has read the entries.
+    pub(crate) const fn fonts_loaded(&self) -> bool {
+        self.fonts_loaded
+    }
 }
 
 #[cfg(test)]

@@ -142,7 +142,7 @@ fn build_drawing() -> GridCanvas {
 fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
     let mut text = TextLayer::new(overlay_font, GRID_COLUMNS, GRID_ROWS);
     text.write(0, 0, TITLE, TITLE_FOREGROUND, Color::NONE);
-    let width = GRID_COLUMNS * overlay_font.column_scale;
+    let width = GRID_COLUMNS * overlay_font.column_scale();
     for (row, readout) in INITIAL_READOUT {
         text.write(
             0,

@@ -270,7 +270,7 @@ fn update_overlay(
             layer_count: atlas.layer_count(),
             byte_size: atlas.byte_size(),
             is_full: atlas.is_full(),
-            glyph_cap: atlas.glyph_cap(),
+            glyph_limit: atlas.glyph_limit(),
             maximum_layer_dimension: atlas.maximum_layer_dimension(),
         },
     );
@@ -298,7 +298,7 @@ struct AtlasStats {
     layer_count: u32,
     byte_size: u64,
     is_full: bool,
-    glyph_cap: Option<u32>,
+    glyph_limit: Option<u32>,
     maximum_layer_dimension: u32,
 }
 
@@ -330,11 +330,11 @@ fn overlay_lines(state: &AtlasStressState, stats: &AtlasStats) -> [String; 5] {
 /// The limits set by the test environment variables, so a drive script run without them fails
 /// on this text instead of on growth results that only look like an atlas bug.
 fn limits_text(stats: &AtlasStats) -> String {
-    let glyph_cap = stats
-        .glyph_cap
-        .map_or_else(|| "none".to_string(), |cap| cap.to_string());
+    let glyph_limit = stats
+        .glyph_limit
+        .map_or_else(|| "none".to_string(), |limit| limit.to_string());
     format!(
-        "Glyph cap: {glyph_cap}, layers up to {} pixels",
+        "Glyph limit: {glyph_limit}, layers up to {} pixels",
         stats.maximum_layer_dimension
     )
 }
@@ -343,14 +343,14 @@ fn limits_text(stats: &AtlasStats) -> String {
 mod tests {
     use super::*;
 
-    fn stats_with_limits(glyph_cap: Option<u32>, maximum_layer_dimension: u32) -> AtlasStats {
+    fn stats_with_limits(glyph_limit: Option<u32>, maximum_layer_dimension: u32) -> AtlasStats {
         AtlasStats {
             glyph_count: 1,
             glyph_capacity: 4096,
             layer_count: 1,
             byte_size: 0,
             is_full: false,
-            glyph_cap,
+            glyph_limit,
             maximum_layer_dimension,
         }
     }
@@ -366,16 +366,16 @@ mod tests {
             let full_row = &overlay_lines(&state, &stats)[3];
             assert_eq!(
                 &full_row[LIMITS_COLUMN..],
-                "Glyph cap: 5000, layers up to 2048 pixels"
+                "Glyph limit: 5000, layers up to 2048 pixels"
             );
         }
     }
 
     #[test]
-    fn limits_say_none_without_a_glyph_cap() {
+    fn limits_say_none_without_a_glyph_limit() {
         assert_eq!(
             limits_text(&stats_with_limits(None, 32768)),
-            "Glyph cap: none, layers up to 32768 pixels"
+            "Glyph limit: none, layers up to 32768 pixels"
         );
     }
 
