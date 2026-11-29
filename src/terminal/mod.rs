@@ -55,6 +55,12 @@
 //! `EntityCommands`; layer indexes count grid layers only, 0 is the bottom. To hide or show a
 //! layer, set its `Visibility`.
 //!
+//! # Layer placement
+//!
+//! A [`LayerPlacement`] on a layer sets its pixel offset, zoom, rotation (around a pivot), and
+//! parallax against a named camera by writing the layer's own `Transform`. Picking and the drive
+//! tools follow it. [`LayerOffset`] stays the sub-cell scroll of the drawn cells only.
+//!
 //! # Perceptual colors
 //!
 //! `Color::mix` blends in the space of the color it is called on, so two `Srgba` colors blend
@@ -106,6 +112,7 @@ mod grid;
 mod grid_material;
 mod growing_atlas;
 mod hyphenation;
+mod layer_placement;
 mod layers;
 mod line;
 // Public so `split_camera_position` and `CameraSplit` stay reachable by path without unused
@@ -154,6 +161,7 @@ pub use glyph_sheet::{GlyphSheetAppExt, GlyphSheetSource};
 pub use grid::{Cell, DirtyCells, GlyphTint, GridCanvas, GridWriter, TerminalGrid};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
 pub use hyphenation::{HyphenationError, Hyphenator};
+pub use layer_placement::LayerPlacement;
 pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use map_view::{MapView, MapViewWriter, PendingFill};
@@ -233,6 +241,7 @@ impl Plugin for TerminalPlugin {
                     .before(AssetEventSystems),
             );
         stack::add_stack_systems(app);
+        layer_placement::add_layer_placement_systems(app);
         picking::add_picking_systems(app);
         effects::add_effect_systems(app);
         cell_effects::add_cell_effect_systems(app);

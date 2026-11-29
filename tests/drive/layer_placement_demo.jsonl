@@ -1,0 +1,50 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":4,"column":1,"length":30},"equals":"> Layer placement and parallax"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":43},"equals":"Demos > Maps > Layer placement and parallax"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":36,"column":2,"length":14},"equals":"Camera 0, 0 px"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":37,"column":2,"length":14},"equals":"Rotation 0 deg"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":38,"column":2,"length":44},"equals":"Zoom 1.00, drawn 1.00, whole-number zoom off"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":39,"column":2,"length":16},"equals":"Pivot 160, 80 px"}
+{"command":"screenshot","path":"screenshots/layer-placement-demo/01-start.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"ArrowUp"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":36,"column":2,"length":16},"equals":"Camera 32, 32 px"}
+{"command":"screenshot","path":"screenshots/layer-placement-demo/02-camera-moved.png"}
+{"command":"key_tap","key":"KeyQ"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":37,"column":2,"length":15},"equals":"Rotation 15 deg"}
+{"command":"key_tap","key":"KeyQ"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":37,"column":2,"length":15},"equals":"Rotation 30 deg"}
+{"command":"screenshot","path":"screenshots/layer-placement-demo/03-rotated.png"}
+{"command":"key_tap","key":"KeyX"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"KeyX"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":38,"column":2,"length":44},"equals":"Zoom 1.50, drawn 1.50, whole-number zoom off"}
+{"command":"key_tap","key":"KeyN"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":38,"column":2,"length":43},"equals":"Zoom 1.50, drawn 2.00, whole-number zoom on"}
+{"command":"screenshot","path":"screenshots/layer-placement-demo/04-zoomed.png"}
+{"command":"key_tap","key":"KeyD"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Layer placement text","row":39,"column":2,"length":16},"equals":"Pivot 176, 80 px"}
+{"command":"screenshot","path":"screenshots/layer-placement-demo/05-pivot-moved.png"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"quit"}

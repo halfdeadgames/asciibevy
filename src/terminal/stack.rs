@@ -6,7 +6,9 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use super::{Cell, DirtyCells, GlyphFonts, GridFont, TerminalGrid, font::LoadedFont};
+use super::{
+    Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, TerminalGrid, font::LoadedFont,
+};
 
 /// The z distance between two neighboring layers of a stack. A power of two, so layer depths are
 /// exact in `f32` and a whole stack of up to 1024 layers stays inside one z unit. A stack with
@@ -282,9 +284,13 @@ fn layer_translation(layer_index: usize) -> Vec3 {
 type ChangedStackFilter = (With<GridStack>, Changed<Children>);
 
 /// Places the layers of every stack whose children changed.
-fn place_stack_layers(
+///
+/// A layer with a [`LayerPlacement`] only gets its z here: its x, y, rotation, and scale belong to
+/// the placement system, so re-placing never wipes them, even for one frame.
+pub(super) fn place_stack_layers(
     stacks: Query<(Entity, &Children), ChangedStackFilter>,
     grids: Query<(), With<TerminalGrid>>,
+    placed: Query<(), With<LayerPlacement>>,
     mut transforms: Query<&mut Transform>,
     mut stacks_warned_too_deep: Local<EntityHashSet>,
 ) {
@@ -299,7 +305,11 @@ fn place_stack_layers(
             let Ok(mut transform) = transforms.get_mut(child) else {
                 continue;
             };
-            if transform.translation != translation {
+            if placed.contains(child) {
+                if transform.translation.z != translation.z {
+                    transform.translation.z = translation.z;
+                }
+            } else if transform.translation != translation {
                 transform.translation = translation;
             }
         }
@@ -378,6 +388,23 @@ mod tests {
         let (mut app, stack) = test_app();
         let layers: Vec<Entity> = (0..3).map(|_| push(&mut app, stack)).collect();
         assert_eq!(depths(&mut app, &layers), [0.0, depth_of(1), depth_of(2)]);
+    }
+
+    #[test]
+    fn replacing_a_placed_layer_only_writes_its_depth() {
+        let (mut app, stack) = test_app();
+        let layers: Vec<Entity> = (0..2).map(|_| push(&mut app, stack)).collect();
+        app.world_mut()
+            .entity_mut(layers[1])
+            .insert((LayerPlacement::new(), Transform::from_xyz(7.0, -3.0, 5.0)));
+        app.world_mut().commands().entity(stack).move_layer(1, 0);
+        app.world_mut().flush();
+        app.update();
+        let translation = app
+            .world()
+            .get::<Transform>(layers[1])
+            .map(|transform| transform.translation);
+        assert_eq!(translation, Some(Vec3::new(7.0, -3.0, 0.0)));
     }
 
     #[test]

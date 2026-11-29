@@ -136,10 +136,12 @@ pub enum DemoScene {
     TextPaint,
     /// Animated wave, pulse, flash, rainbow, glyph cycle, and ripple effects over shapes of cells.
     CellEffects,
+    /// Layers with an offset, parallax, zoom, and rotation that the keys change.
+    LayerPlacement,
 }
 
 impl DemoScene {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 28] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -167,6 +169,7 @@ impl DemoScene {
         Self::TweenTimeline,
         Self::TextPaint,
         Self::CellEffects,
+        Self::LayerPlacement,
     ];
 }
 
@@ -398,7 +401,10 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
         MenuNode {
             id: DemoMenu::Maps,
             title: "Maps",
-            entries: &[scene("Map window", DemoScene::MapWindow)],
+            entries: &[
+                scene("Map window", DemoScene::MapWindow),
+                scene("Layer placement and parallax", DemoScene::LayerPlacement),
+            ],
         },
         MenuNode {
             id: DemoMenu::Animation,

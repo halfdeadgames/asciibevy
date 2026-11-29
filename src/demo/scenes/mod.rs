@@ -13,6 +13,7 @@ mod font_cycle;
 mod hyphenated_wrap;
 mod junction_gallery;
 mod layer_color_effects;
+mod layer_placement;
 mod layer_stack;
 mod line_styles;
 mod lines_and_distances;
@@ -89,5 +90,6 @@ impl Plugin for ScenesPlugin {
         tween_timeline::register(app);
         text_paint::register(app);
         cell_effects::register(app);
+        layer_placement::register(app);
     }
 }
