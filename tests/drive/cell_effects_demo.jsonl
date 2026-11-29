@@ -26,6 +26,10 @@
 {"command":"key_tap","key":"KeyR"}
 {"command":"wait_frames","frames":64}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":31,"column":1,"length":8},"equals":"Time 1.0"}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Cell effects","row":4,"column":1,"length":6,"part":"foreground"},"equals":["#f9c83aff","#ddb64fff","#b59b60ff","#8a7d69ff","#6a666bff","#5a5a6bff"]}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":14,"column":27,"length":12},"equals":"............"}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Cell effects","row":14,"column":27,"length":12},"equals":"...+*+#.*.#*"}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Cell effects","row":16,"column":1,"length":4,"part":"background"},"equals":["#287539ff","#287539ff","#287539ff","#287539ff"]}
 {"command":"screenshot","path":"screenshots/cell-effects-demo/01-playing.png"}
 {"command":"key_tap","key":"Space"}
 {"command":"wait_frames","frames":3}

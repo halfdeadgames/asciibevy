@@ -828,6 +828,90 @@ fn sort_active_entries(entries: &mut [ActiveEntry]) {
     entries.sort_unstable_by_key(|entry| (entry.grid, entry.order, entry.zone));
 }
 
+/// What [`apply_cell_effects`] reads of a zone: its entity, the zone, its clock, and its layer.
+pub(crate) type CellEffectZoneData = (
+    Entity,
+    &'static CellEffectZone,
+    &'static TweenClock,
+    &'static ChildOf,
+);
+
+/// Replaces `active` with every zone whose clock reached its start time, in application order.
+fn collect_active_entries(zones: &Query<CellEffectZoneData>, active: &mut Vec<ActiveEntry>) {
+    active.clear();
+    for (zone_entity, zone, clock, parent) in zones {
+        let seconds = clock.elapsed_seconds() - zone.start_seconds();
+        if seconds >= 0.0 {
+            active.push(ActiveEntry {
+                grid: parent.parent(),
+                order: zone.order(),
+                zone: zone_entity,
+                seconds,
+            });
+        }
+    }
+    sort_active_entries(active);
+}
+
+/// The running zones of one layer, from entries sorted by [`sort_active_entries`].
+fn layer_active_zones<'a>(
+    zones: &'a Query<CellEffectZoneData>,
+    active: &'a [ActiveEntry],
+    grid_entity: Entity,
+) -> impl Iterator<Item = ActiveZone<'a>> {
+    let first = active.partition_point(|entry| entry.grid < grid_entity);
+    let last = active.partition_point(|entry| entry.grid <= grid_entity);
+    active[first..last].iter().filter_map(|entry| {
+        let (_, zone, _, _) = zones.get(entry.zone).ok()?;
+        Some(ActiveZone {
+            zone,
+            seconds: entry.seconds,
+        })
+    })
+}
+
+/// The cells `length` wide from `column` in `row` of a layer as they are drawn after cell effects:
+/// the same zones, order, and seconds as [`apply_cell_effects`] uses, recomputed on the spot. A
+/// cell without an effect is the grid's plain cell. Whole-layer shader effects are not included.
+///
+/// Returns `None` when the range is not inside the grid or the grid's cell count is wrong.
+#[cfg(any(test, feature = "input_driver"))]
+pub(crate) fn drawn_cells(
+    zones: &Query<CellEffectZoneData>,
+    grid_entity: Entity,
+    grid: &TerminalGrid,
+    map_origin: Option<IVec2>,
+    row: u32,
+    column: u32,
+    length: u32,
+) -> Option<Vec<Cell>> {
+    let end = column
+        .checked_add(length)
+        .filter(|end| *end <= grid.width())?;
+    if !grid.is_consistent() || row >= grid.height() {
+        return None;
+    }
+    let mut active = Vec::new();
+    collect_active_entries(zones, &mut active);
+    let mut effected = EffectedLayer::default();
+    effected.compute(
+        grid,
+        map_origin,
+        layer_active_zones(zones, &active, grid_entity),
+    );
+    (column..end)
+        .map(|x| {
+            let index = row as usize * grid.width() as usize + x as usize;
+            effected
+                .slots
+                .get(index)
+                .copied()
+                .flatten()
+                .or_else(|| grid.get(x, row).copied())
+        })
+        .collect()
+}
+
 /// Buffers that [`apply_cell_effects`] clears and refills every frame, so a running zone costs no
 /// allocations.
 #[derive(Default)]
@@ -864,7 +948,7 @@ type EffectedGridData = (
 /// Draws the effected cells of every layer with a zone, and restores the cells of layers that lost
 /// theirs. Runs after the plain redraw, so a cell edited this frame is effected again at once.
 fn apply_cell_effects(
-    zones: Query<(Entity, &CellEffectZone, &TweenClock, &ChildOf)>,
+    zones: Query<CellEffectZoneData>,
     grids: Query<EffectedGridData>,
     leftovers: Query<Entity, With<AffectedCells>>,
     mut patcher: CellPatcher,
@@ -877,19 +961,7 @@ fn apply_cell_effects(
         effected,
         patches,
     } = &mut *scratch;
-    active.clear();
-    for (zone_entity, zone, clock, parent) in &zones {
-        let seconds = clock.elapsed_seconds() - zone.start_seconds();
-        if seconds >= 0.0 {
-            active.push(ActiveEntry {
-                grid: parent.parent(),
-                order: zone.order(),
-                zone: zone_entity,
-                seconds,
-            });
-        }
-    }
-    sort_active_entries(active);
+    collect_active_entries(&zones, active);
     grid_entities.clear();
     grid_entities.extend(active.iter().map(|entry| entry.grid));
     grid_entities.extend(&leftovers);
@@ -901,15 +973,7 @@ fn apply_cell_effects(
         let Ok((grid, font, map_view, children, affected)) = grids.get(grid_entity) else {
             continue;
         };
-        let first = active.partition_point(|entry| entry.grid < grid_entity);
-        let last = active.partition_point(|entry| entry.grid <= grid_entity);
-        let layer_zones = active[first..last].iter().filter_map(|entry| {
-            let (_, zone, _, _) = zones.get(entry.zone).ok()?;
-            Some(ActiveZone {
-                zone,
-                seconds: entry.seconds,
-            })
-        });
+        let layer_zones = layer_active_zones(&zones, active, grid_entity);
         effected.compute(grid, map_view.map(MapView::origin), layer_zones);
         let previous = affected.map_or(&[][..], |affected| &affected.indices[..]);
         patches_for(grid, effected, previous, patches);
@@ -2171,6 +2235,47 @@ mod tests {
         );
         let (_, cell) = layer.iter().next().unwrap();
         assert_color_close(cell.foreground, BLUE);
+    }
+
+    fn drawn_row_with_zone(start_seconds: f32, clock_seconds: f32) -> Vec<Cell> {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        let layer = world.spawn_empty().id();
+        let mut clock = TweenClock::default();
+        clock.seek(clock_seconds).unwrap();
+        let zone = CellEffectZone::new(
+            ZoneShape::Rectangle {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            vec![pulse(RED)],
+        )
+        .with_start_seconds(start_seconds);
+        world.spawn((zone, clock, ChildOf(layer)));
+        let grid = TerminalGrid::new(3, 1, plain_cell());
+        world
+            .run_system_once(move |zones: Query<CellEffectZoneData>| {
+                drawn_cells(&zones, layer, &grid, None, 0, 0, 3)
+            })
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn drawn_cells_show_the_effect_inside_a_zone_and_plain_cells_outside() {
+        let cells = drawn_row_with_zone(0.0, 1.0);
+        assert_color_close(cells[0].foreground, RED);
+        assert_eq!(cells[1], plain_cell());
+        assert_eq!(cells[2], plain_cell());
+    }
+
+    #[test]
+    fn drawn_cells_are_plain_before_the_zone_starts() {
+        let cells = drawn_row_with_zone(5.0, 1.0);
+        assert!(cells.iter().all(|cell| *cell == plain_cell()));
     }
 
     #[test]

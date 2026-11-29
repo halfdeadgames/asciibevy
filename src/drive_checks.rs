@@ -9,6 +9,13 @@
 //! `{"command":"expect","check":"grid_text","arguments":{"grid":"Test card","row":0,"column":0,"length":9},"equals":"Saiksistt"}`.
 //! `column` defaults to 0 and `length` to the rest of the row. Grids are found by their `Name`.
 //!
+//! `{"command":"expect","check":"drawn_cells","arguments":{"grid":"Test card","row":0,"column":0,"length":9,"part":"foreground"},"equals":["#ff0000ff"]}`
+//! reads cells as drawn after cell effects (also as the `game/drawn_cells` BRP method). `part` is
+//! `glyphs` (default, a string), `foreground`, or `background` (lists of `#rrggbbaa`: lowercase
+//! sRGB, 8 bits per channel, rounded). `column` and `length` default as in `grid_text`. The cells
+//! are recomputed from the running zones at the time of the call. Whole-layer `LayerEffect` shader
+//! tints are not included.
+//!
 //! `{"command":"expect","check":"stack_layers","arguments":{"stack":"Layer stack"},"equals":["Layer stack sky z=0.000000 visible","Layer stack box z=0.000977 hidden"]}`
 //! lists a grid stack's layers bottom first, each as `name z=<world z> visible|hidden`. The z and
 //! visibility come from the drawing child that the renderer really sorts and draws.
@@ -25,6 +32,7 @@
 //! the screen center of that cell.
 
 use bevy::{
+    color::ColorToPacked as _,
     prelude::*,
     remote::{BrpError, BrpResult, error_codes},
 };
@@ -33,8 +41,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::terminal::{
-    FontAtlas, FontAtlases, GlyphFonts, GridFont, GridStack, LayerOffset, RenderedAtlasStates,
-    TerminalGrid, TextureSize,
+    CellEffectZoneData, FontAtlas, FontAtlases, GlyphFonts, GridFont, GridStack, LayerOffset,
+    MapView, RenderedAtlasStates, TerminalGrid, TextureSize, drawn_cells,
 };
 
 /// Registers the grid text check and BRP method with the input driver.
@@ -44,6 +52,8 @@ impl Plugin for DriveChecksPlugin {
     fn build(&self, app: &mut App) {
         app.add_driver_check("grid_text", grid_text_check)
             .add_driver_remote_method("game/grid_text", grid_text_method)
+            .add_driver_check("drawn_cells", drawn_cells_check)
+            .add_driver_remote_method("game/drawn_cells", drawn_cells_method)
             .add_driver_target("grid_cell", grid_cell_target)
             .add_driver_check("loaded_fonts", loaded_fonts_check)
             .add_driver_remote_method("game/loaded_fonts", loaded_fonts_method)
@@ -391,6 +401,146 @@ fn grid_text_check(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DrawnCellsArguments {
+    grid: String,
+    row: u32,
+    #[serde(default)]
+    column: u32,
+    length: Option<u32>,
+    part: Option<String>,
+}
+
+/// The values of `part` that `drawn_cells` accepts.
+const DRAWN_CELLS_PARTS: [&str; 3] = ["glyphs", "foreground", "background"];
+
+type DrawnCellsGrids<'world, 'state> = Query<
+    'world,
+    'state,
+    (
+        Entity,
+        &'static Name,
+        &'static TerminalGrid,
+        Option<&'static MapView>,
+    ),
+>;
+
+/// A color as `#rrggbbaa`: lowercase hexadecimal sRGB, 8 bits per channel, rounded.
+fn color_hex(color: Color) -> String {
+    let [red, green, blue, alpha] = Srgba::from(color).to_u8_array();
+    format!("#{red:02x}{green:02x}{blue:02x}{alpha:02x}")
+}
+
+/// The drawn cells of one row range as the `part` asks: a string of glyphs, or a list of colors.
+fn drawn_cells_value(
+    arguments: Value,
+    grids: &DrawnCellsGrids,
+    zones: &Query<CellEffectZoneData>,
+) -> Result<Value, String> {
+    let arguments: DrawnCellsArguments = serde_json::from_value(arguments).map_err(|problem| {
+        format!(
+            "bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"?, \"length\"?, \
+             \"part\"?}}"
+        )
+    })?;
+    let part = arguments.part.as_deref().unwrap_or("glyphs");
+    if !DRAWN_CELLS_PARTS.contains(&part) {
+        return Err(format!(
+            "unknown part \"{part}\"; valid parts are: {}",
+            DRAWN_CELLS_PARTS.join(", ")
+        ));
+    }
+    let mut matches = grids
+        .iter()
+        .filter(|(_, name, _, _)| name.as_str() == arguments.grid);
+    let (entity, grid, map_view) = match (matches.next(), matches.next()) {
+        (Some((entity, _, grid, map_view)), None) => (entity, grid, map_view),
+        (found, _) => {
+            let mut names: Vec<&str> = grids.iter().map(|(_, name, _, _)| name.as_str()).collect();
+            names.sort_unstable();
+            let count = if found.is_some() { "several" } else { "no" };
+            return Err(format!(
+                "{count} grids named \"{}\"; grids are: {}",
+                arguments.grid,
+                names.join(", ")
+            ));
+        }
+    };
+    if !grid.is_consistent() || arguments.row >= grid.height() {
+        return Err(format!(
+            "row {} is outside grid \"{}\" (height {}) or the grid is inconsistent",
+            arguments.row,
+            arguments.grid,
+            grid.height()
+        ));
+    }
+    let row_width = grid.width();
+    let length = arguments
+        .length
+        .unwrap_or_else(|| row_width.saturating_sub(arguments.column));
+    if arguments
+        .column
+        .checked_add(length)
+        .is_none_or(|end| end > row_width)
+    {
+        return Err(format!(
+            "column {} with length {length} goes past the row (width {row_width})",
+            arguments.column
+        ));
+    }
+    let cells = drawn_cells(
+        zones,
+        entity,
+        grid,
+        map_view.map(MapView::origin),
+        arguments.row,
+        arguments.column,
+        length,
+    )
+    .ok_or_else(|| format!("cells of grid \"{}\" cannot be read", arguments.grid))?;
+    Ok(match part {
+        "foreground" => json!(
+            cells
+                .iter()
+                .map(|cell| color_hex(cell.foreground))
+                .collect::<Vec<String>>()
+        ),
+        "background" => json!(
+            cells
+                .iter()
+                .map(|cell| color_hex(cell.background))
+                .collect::<Vec<String>>()
+        ),
+        _ => Value::String(cells.iter().map(|cell| cell.glyph).collect()),
+    })
+}
+
+/// Driver check `drawn_cells`: the cells of a row range as drawn after cell effects, recomputed
+/// from the running zones. Whole-layer shader effects (`LayerEffect`) are not included.
+fn drawn_cells_check(
+    In(arguments): In<Value>,
+    grids: DrawnCellsGrids,
+    zones: Query<CellEffectZoneData>,
+) -> Result<Value, String> {
+    drawn_cells_value(arguments, &grids, &zones)
+}
+
+/// BRP method `game/drawn_cells`: the same as the check, with the arguments as the parameters.
+fn drawn_cells_method(
+    In(parameters): In<Option<Value>>,
+    grids: DrawnCellsGrids,
+    zones: Query<CellEffectZoneData>,
+) -> BrpResult {
+    drawn_cells_value(parameters.unwrap_or(Value::Null), &grids, &zones).map_err(|message| {
+        BrpError {
+            code: error_codes::INVALID_PARAMS,
+            message,
+            data: None,
+        }
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GridCellArguments {
     grid: String,
     row: u32,
@@ -560,6 +710,13 @@ fn grid_as_json(grid: &TerminalGrid, name: Option<&str>) -> Result<Value, BrpErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_are_written_as_lowercase_rrggbbaa() {
+        assert_eq!(color_hex(Color::srgb(1.0, 0.0, 0.0)), "#ff0000ff");
+        assert_eq!(color_hex(Color::srgba(0.0, 1.0, 0.2, 0.5)), "#00ff3380");
+        assert_eq!(color_hex(Color::srgb_u8(171, 205, 239)), "#abcdefff");
+    }
 
     const fn size(width: u32, height: u32, layers: u32) -> TextureSize {
         TextureSize {

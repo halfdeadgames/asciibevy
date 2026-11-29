@@ -132,6 +132,8 @@ pub(crate) use atlas_upload::{RenderedAtlasStates, TextureSize};
 pub use cell_effects::{
     CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, ZoneShape,
 };
+#[cfg(feature = "input_driver")]
+pub(crate) use cell_effects::{CellEffectZoneData, drawn_cells};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
 pub use cell_effects::{
     EffectContext, EffectParameters, EffectSpecification, ParameterKind, ParameterSpecification,
