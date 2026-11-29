@@ -161,12 +161,11 @@ fn resize_with_keys(
 ) -> Result {
     let (stack, children) = stacks.single()?;
     let [bottom, _] = layer_pair(children)?;
-    let cell_size = fonts
-        .get(&DRAWING_FONT)
-        .ok_or(DemoError::FontNotLoaded(DRAWING_FONT))?
-        .cell_size();
     let bottom_layer = grids.get(bottom)?;
-    let current = UVec2::new(bottom_layer.width(), bottom_layer.height()) * cell_size;
+    let current = fonts.pixel_size(
+        &DRAWING_FONT,
+        UVec2::new(bottom_layer.width(), bottom_layer.height()),
+    )?;
     let resized = if keys.just_pressed(KeyCode::KeyB) {
         current.saturating_add(RESIZE_STEP).min(LARGEST_PIXEL_SIZE)
     } else if keys.just_pressed(KeyCode::KeyS) {
@@ -218,10 +217,7 @@ fn refresh_status(
     stacks: Query<&Children, With<GridStack>>,
     mut grids: Query<GridWriter>,
 ) -> Result {
-    let cell_size = fonts
-        .get(&DRAWING_FONT)
-        .ok_or(DemoError::FontNotLoaded(DRAWING_FONT))?
-        .cell_size();
+    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let [bottom, text] = layer_pair(stacks.single()?)?;
     let [bottom_layer, mut text_layer] = grids.get_many_mut([bottom, text])?;
     let lines = status_lines(bottom_layer.width(), bottom_layer.height(), cell_size);

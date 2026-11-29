@@ -241,6 +241,79 @@ impl GlyphFonts {
         self.fonts.get(font)
     }
 
+    /// Size of one cell of `font` in pixels (x is the width, y the height).
+    ///
+    /// # Errors
+    /// Returns [`FontLookupError::NotLoaded`] when `font` was never registered, and
+    /// [`FontLookupError::FailedToLoad`] when it was registered but could not load.
+    pub fn cell_size(&self, font: &GridFont) -> Result<UVec2, FontLookupError> {
+        self.loaded(font).map(LoadedFont::cell_size)
+    }
+
+    /// Cell width divided by cell height of `font`: 1.0 for square cells, 0.5 for cells twice as
+    /// tall as wide. Pass it to [`CenteredShape::with_cell_aspect`](super::CenteredShape).
+    ///
+    /// # Errors
+    /// Returns [`FontLookupError::NotLoaded`] when `font` was never registered, and
+    /// [`FontLookupError::FailedToLoad`] when it was registered but could not load.
+    pub fn cell_aspect(&self, font: &GridFont) -> Result<f32, FontLookupError> {
+        self.loaded(font).map(LoadedFont::cell_aspect)
+    }
+
+    /// The size in pixels of a block of `cells` (columns in x, rows in y) drawn in `font`.
+    ///
+    /// A size too big for `u32` saturates at `u32::MAX` instead of wrapping around.
+    ///
+    /// # Errors
+    /// Returns [`FontLookupError::NotLoaded`] when `font` was never registered, and
+    /// [`FontLookupError::FailedToLoad`] when it was registered but could not load.
+    pub fn pixel_size(&self, font: &GridFont, cells: UVec2) -> Result<UVec2, FontLookupError> {
+        let cell_size = self.cell_size(font)?;
+        Ok(UVec2::new(
+            cells.x.saturating_mul(cell_size.x),
+            cells.y.saturating_mul(cell_size.y),
+        ))
+    }
+
+    /// The loaded font whose cell size is closest to `wanted` (x is the width, y the height in
+    /// pixels).
+    ///
+    /// A font with exactly that cell size wins. Otherwise the closest cell shape (width divided
+    /// by height) wins, then the closest height, and at the same distance the taller cell. If
+    /// fonts are still equally close, the one whose name comes first alphabetically wins, so the
+    /// answer never depends on load order. `None` only when no font is loaded.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn closest_to_cell_size(&self, wanted: UVec2) -> Option<&GridFont> {
+        let mut candidates: Vec<(&GridFont, UVec2)> = self
+            .fonts
+            .iter()
+            .map(|(font, loaded)| (font, loaded.cell_size()))
+            .collect();
+        candidates.sort_by(|(left, _), (right, _)| left.name().cmp(right.name()));
+        let sizes: Vec<UVec2> = candidates.iter().map(|(_, size)| *size).collect();
+        closest_cell_size(wanted, &sizes).map(|index| candidates[index].0)
+    }
+
+    /// The loaded font, or the reason there is none.
+    ///
+    /// Use this when you need more than the cell size, such as the slot list.
+    ///
+    /// # Errors
+    /// Returns [`FontLookupError::NotLoaded`] when `font` was never registered, and
+    /// [`FontLookupError::FailedToLoad`] when it was registered but could not load.
+    pub fn loaded(&self, font: &GridFont) -> Result<&LoadedFont, FontLookupError> {
+        self.get(font).ok_or_else(|| {
+            if self.load_errors.contains_key(font) {
+                FontLookupError::FailedToLoad(font.clone())
+            } else {
+                FontLookupError::NotLoaded(font.clone())
+            }
+        })
+    }
+
     /// Why `font` failed to load, or `None` if it loaded or was never registered.
     ///
     /// When two registrations share a name, the second is rejected with
@@ -275,6 +348,28 @@ impl GlyphFonts {
         self.fonts.iter()
     }
 }
+
+/// Why [`GlyphFonts`] has no loaded font for a name. Use [`GlyphFonts::load_error`] for the reason
+/// a [`FailedToLoad`](Self::FailedToLoad) font failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FontLookupError {
+    /// No font with this name was ever registered.
+    NotLoaded(GridFont),
+    /// A font with this name was registered but failed to load.
+    FailedToLoad(GridFont),
+}
+
+impl fmt::Display for FontLookupError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotLoaded(font) => write!(formatter, "font {} is not loaded", font.name()),
+            Self::FailedToLoad(font) => write!(formatter, "font {} failed to load", font.name()),
+        }
+    }
+}
+
+impl std::error::Error for FontLookupError {}
 
 /// Why a font could not be loaded.
 #[derive(Debug)]
@@ -1492,6 +1587,114 @@ mod tests {
         let font = LoadedFont::new(UVec2::new(8, 16), vec![None], '?');
         assert_eq!(font.cell_size(), UVec2::new(8, 16));
         assert!((font.cell_aspect() - 0.5).abs() < f32::EPSILON);
+    }
+
+    fn fonts_with_sizes(sizes: &[(&'static str, UVec2)]) -> GlyphFonts {
+        let mut fonts = GlyphFonts::default();
+        for &(name, size) in sizes {
+            fonts.fonts.insert(
+                GridFont::named_static(name),
+                LoadedFont::new(size, vec![None], '?'),
+            );
+        }
+        fonts
+    }
+
+    #[test]
+    fn lookups_of_a_loaded_font_give_size_aspect_and_pixels() {
+        let fonts = fonts_with_sizes(&[("tall", UVec2::new(8, 16))]);
+        let font = GridFont::named_static("tall");
+        assert_eq!(fonts.cell_size(&font), Ok(UVec2::new(8, 16)));
+        assert!((fonts.cell_aspect(&font).unwrap() - 0.5).abs() < f32::EPSILON);
+        assert_eq!(
+            fonts.pixel_size(&font, UVec2::new(60, 40)),
+            Ok(UVec2::new(480, 640))
+        );
+    }
+
+    #[test]
+    fn lookups_of_a_missing_font_say_not_loaded() {
+        let fonts = GlyphFonts::default();
+        let font = GridFont::named_static("missing");
+        let expected = FontLookupError::NotLoaded(font.clone());
+        assert_eq!(fonts.cell_size(&font), Err(expected.clone()));
+        assert_eq!(fonts.cell_aspect(&font), Err(expected.clone()));
+        assert_eq!(fonts.pixel_size(&font, UVec2::ONE), Err(expected.clone()));
+        assert!(expected.to_string().contains("missing"));
+    }
+
+    #[test]
+    fn lookups_of_a_failed_font_say_failed_to_load() {
+        let mut fonts = GlyphFonts::default();
+        let font = GridFont::named_static("broken");
+        fonts
+            .load_errors
+            .insert(font.clone(), FontLoadError::DuplicateName);
+        let expected = FontLookupError::FailedToLoad(font.clone());
+        assert_eq!(fonts.cell_size(&font), Err(expected.clone()));
+        assert_eq!(fonts.cell_aspect(&font), Err(expected.clone()));
+        assert_eq!(fonts.pixel_size(&font, UVec2::ONE), Err(expected));
+    }
+
+    #[test]
+    fn loaded_gives_the_font_or_the_reason() {
+        let mut fonts = fonts_with_sizes(&[("tall", UVec2::new(8, 16))]);
+        let broken = GridFont::named_static("broken");
+        fonts
+            .load_errors
+            .insert(broken.clone(), FontLoadError::DuplicateName);
+        let tall = GridFont::named_static("tall");
+        assert_eq!(
+            fonts.loaded(&tall).map(LoadedFont::cell_size).unwrap(),
+            UVec2::new(8, 16)
+        );
+        assert!(matches!(
+            fonts.loaded(&broken),
+            Err(FontLookupError::FailedToLoad(_))
+        ));
+        assert!(matches!(
+            fonts.loaded(&GridFont::named_static("none")),
+            Err(FontLookupError::NotLoaded(_))
+        ));
+    }
+
+    #[test]
+    fn pixel_size_saturates_instead_of_overflowing() {
+        let fonts = fonts_with_sizes(&[("wide", UVec2::new(16, 16))]);
+        let font = GridFont::named_static("wide");
+        assert_eq!(
+            fonts.pixel_size(&font, UVec2::new(u32::MAX, 2)),
+            Ok(UVec2::new(u32::MAX, 32))
+        );
+    }
+
+    #[test]
+    fn closest_font_prefers_exact_then_nearest() {
+        let fonts = fonts_with_sizes(&[
+            ("small", UVec2::new(8, 8)),
+            ("tall", UVec2::new(8, 16)),
+            ("big", UVec2::new(16, 32)),
+        ]);
+        let name = |wanted| fonts.closest_to_cell_size(wanted).map(GridFont::name);
+        assert_eq!(name(UVec2::new(8, 16)), Some("tall"));
+        assert_eq!(name(UVec2::new(10, 20)), Some("tall"));
+        assert_eq!(name(UVec2::new(9, 9)), Some("small"));
+    }
+
+    #[test]
+    fn closest_font_breaks_ties_by_name_and_is_none_when_empty() {
+        let fonts = fonts_with_sizes(&[
+            ("zeta", UVec2::new(8, 8)),
+            ("alpha", UVec2::new(8, 8)),
+            ("mid", UVec2::new(8, 8)),
+        ]);
+        let closest = fonts.closest_to_cell_size(UVec2::new(8, 8));
+        assert_eq!(closest.map(GridFont::name), Some("alpha"));
+        assert!(
+            GlyphFonts::default()
+                .closest_to_cell_size(UVec2::new(8, 8))
+                .is_none()
+        );
     }
 
     #[test]

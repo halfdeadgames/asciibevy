@@ -114,11 +114,12 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let drawing_loaded = fonts
-        .get(&DRAWING_FONT)
-        .ok_or(DemoError::FontNotLoaded(DRAWING_FONT))?;
-    let status_offset_x =
-        ((STACK_COLUMNS + STATUS_GAP_COLUMNS) * drawing_loaded.cell_size().x) as f32;
+    let status_offset_x = fonts
+        .pixel_size(
+            &DRAWING_FONT,
+            UVec2::new(STACK_COLUMNS + STATUS_GAP_COLUMNS, 1),
+        )?
+        .x as f32;
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let mut words = TextLayer::new(&overlay_font, STACK_COLUMNS, STACK_ROWS);
     words.write(

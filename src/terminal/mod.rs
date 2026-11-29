@@ -195,7 +195,7 @@ pub use color::{
 };
 pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
 pub use effects::{ColorEffect, LayerEffect, ScreenEffect};
-pub use font::{GlyphFonts, GridFont};
+pub use font::{FontLookupError, GlyphFonts, GridFont};
 #[cfg(feature = "input_driver")]
 pub(crate) use font_atlas::FontAtlas;
 pub(crate) use font_atlas::FontAtlases;

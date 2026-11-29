@@ -8,12 +8,12 @@ use bevy::prelude::*;
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, SCENE_TOP_LEFT, TextLayer,
-        label, spawn_grid, spawn_grid_pair,
+        DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, SCENE_TOP_LEFT, TextLayer, label,
+        spawn_grid, spawn_grid_pair,
     },
     terminal::{
-        Cell, CellPaint, GlyphFonts, GlyphSheetAppExt, GlyphSheetSource, GridCanvas, GridFont,
-        SubCellCanvas, SubCellGrid, SubCellMode,
+        Cell, CellPaint, FontLookupError, GlyphFonts, GlyphSheetAppExt, GlyphSheetSource,
+        GridCanvas, GridFont, SubCellCanvas, SubCellGrid, SubCellMode,
         glyph_sheet::{CharacterOrder, DotShape, GlyphColors, GlyphSheetLayout},
     },
 };
@@ -87,11 +87,8 @@ fn square_dot_layout() -> GlyphSheetLayout {
     }
 }
 
-fn sub_cell_grid(fonts: &GlyphFonts, font: &GridFont) -> Result<SubCellGrid, DemoError> {
-    let loaded = fonts
-        .get(font)
-        .ok_or_else(|| DemoError::FontNotLoaded(font.clone()))?;
-    Ok(SubCellGrid::for_cell_size(loaded.cell_size()))
+fn sub_cell_grid(fonts: &GlyphFonts, font: &GridFont) -> Result<SubCellGrid, FontLookupError> {
+    Ok(SubCellGrid::for_cell_size(fonts.cell_size(font)?))
 }
 
 fn below(pixels: f32) -> Vec3 {

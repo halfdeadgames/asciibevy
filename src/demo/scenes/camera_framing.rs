@@ -20,8 +20,8 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, OverlayFont,
-        SCENE_TOP_LEFT, TextLayer, stack_layer,
+        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
+        TextLayer, stack_layer,
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
@@ -321,13 +321,6 @@ fn present<T>(result: Result<T, QuerySingleError>) -> Result<Option<T>> {
     }
 }
 
-fn cell_size(fonts: &GlyphFonts) -> Result<UVec2, DemoError> {
-    Ok(fonts
-        .get(&DRAWING_FONT)
-        .ok_or(DemoError::FontNotLoaded(DRAWING_FONT))?
-        .cell_size())
-}
-
 fn step_keys(keys: Res<ButtonInput<KeyCode>>, mut demo: ResMut<CameraFramingDemo>) {
     let zoom_in = keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd);
     let zoom_out = keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract);
@@ -366,7 +359,7 @@ fn move_marker(
     fonts: Res<GlyphFonts>,
     mut demo: ResMut<CameraFramingDemo>,
 ) -> Result {
-    let cell_size = cell_size(&fonts)?;
+    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let moved = demo.marker_position + arrow_direction(&keys) * MARKER_SPEED * time.delta_secs();
     let half_cell = cell_size.as_vec2() / 2.0;
     let map_pixels = (demo.mode.map_cells() * cell_size).as_vec2();
@@ -378,7 +371,7 @@ fn move_marker(
 }
 
 fn frame_camera(fonts: Res<GlyphFonts>, mut demo: ResMut<CameraFramingDemo>) -> Result {
-    let cell_size = cell_size(&fonts)?;
+    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let zoom = demo.zoom as f32;
     let target = demo
         .framing(cell_size)
@@ -409,7 +402,7 @@ fn follow_camera(
     fonts: Res<GlyphFonts>,
     mut views: Query<MapViewWriter, With<CameraFramingGrid>>,
 ) -> Result {
-    let cell_size = cell_size(&fonts)?;
+    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let Some(mut view) = present(views.single_mut())? else {
         return Ok(());
     };
@@ -422,7 +415,7 @@ fn fill_pending_cells(
     fonts: Res<GlyphFonts>,
     mut views: Query<MapViewWriter, With<CameraFramingGrid>>,
 ) -> Result {
-    let marker_cell = demo.marker_cell(cell_size(&fonts)?);
+    let marker_cell = demo.marker_cell(fonts.cell_size(&DRAWING_FONT)?);
     let Some(mut view) = present(views.single_mut())? else {
         return Ok(());
     };
@@ -450,7 +443,7 @@ fn refresh_cells(
         Query<MapViewWriter, With<CameraFramingGrid>>,
     )>,
 ) -> Result {
-    let marker_cell = demo.marker_cell(cell_size(&fonts)?);
+    let marker_cell = demo.marker_cell(fonts.cell_size(&DRAWING_FONT)?);
     if demo.drawn_mode == demo.mode && demo.drawn_marker_cell == marker_cell {
         return Ok(());
     }
@@ -506,7 +499,7 @@ fn write_readout(
     fonts: Res<GlyphFonts>,
     mut text_layers: Query<GridWriter, With<CameraFramingText>>,
 ) -> Result {
-    let cell_size = cell_size(&fonts)?;
+    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let Some(mut text_layer) = present(text_layers.single_mut())? else {
         return Ok(());
     };

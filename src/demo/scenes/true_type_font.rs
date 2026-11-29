@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    demo::{DemoError, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
+    demo::{DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
     terminal::{
         Cell, GlyphFonts, GlyphSheetAppExt, GridCanvas, GridFont, TrueTypeEdges, TrueTypeSettings,
     },
@@ -59,10 +59,7 @@ fn spawn_true_type_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
         ),
     ];
     for (name, caption, font) in sections {
-        let cell_size = fonts
-            .get(&font)
-            .ok_or_else(|| DemoError::FontNotLoaded(font.clone()))?
-            .cell_size();
+        let sample_height = fonts.pixel_size(&font, UVec2::new(1, SAMPLE_ROWS))?.y as f32;
         let mut caption_canvas = GridCanvas::new(CAPTION_COLUMNS, 1, Cell::default());
         label(&mut caption_canvas, IVec2::ZERO, caption);
         spawn_grid(
@@ -80,7 +77,7 @@ fn spawn_true_type_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
             font,
             Vec3::new(SCENE_TOP_LEFT.x, top, SCENE_TOP_LEFT.z),
         );
-        top -= (cell_size.y * SAMPLE_ROWS) as f32 + CAPTION_HEIGHT;
+        top -= sample_height + CAPTION_HEIGHT;
     }
     Ok(())
 }

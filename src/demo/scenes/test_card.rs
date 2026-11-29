@@ -42,10 +42,7 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_test_card(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Result {
-    let font = glyph_fonts
-        .get(&CARD_FONT)
-        .ok_or(DemoError::FontNotLoaded(CARD_FONT))?;
-    let canvas = build_test_card(font.slots())?;
+    let canvas = build_test_card(glyph_fonts.loaded(&CARD_FONT)?.slots())?;
     spawn_grid(
         &mut commands,
         "Test card",

@@ -16,8 +16,8 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, OverlayFont,
-        SCENE_TOP_LEFT, TextLayer, stack_layer,
+        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
+        TextLayer, stack_layer,
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
@@ -213,10 +213,7 @@ fn follow_camera(
     fonts: Res<GlyphFonts>,
     mut views: Query<MapViewWriter, With<MapWindowGrid>>,
 ) -> Result {
-    let cell_size = fonts
-        .get(&DRAWING_FONT)
-        .ok_or(DemoError::FontNotLoaded(DRAWING_FONT))?
-        .cell_size();
+    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let mut view = match views.single_mut() {
         Ok(view) => view,
         // The scene is gone for a frame during a savestate load or a state change.

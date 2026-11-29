@@ -14,7 +14,10 @@ use crate::{
         DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, TextLayer, put_cell,
         spawn_grid_pair,
     },
-    terminal::{Cell, FontAtlases, GlyphFonts, GlyphSheetAppExt, GridCanvas, GridFont, GridWriter},
+    terminal::{
+        Cell, FontAtlases, FontLookupError, GlyphFonts, GlyphSheetAppExt, GridCanvas, GridFont,
+        GridWriter,
+    },
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::AtlasStress);
@@ -262,13 +265,15 @@ fn fill_next_batch(
 
 fn update_overlay(
     state: Res<AtlasStressState>,
+    fonts: Res<GlyphFonts>,
     atlases: Res<FontAtlases>,
     mut grids: Query<(&Name, GridWriter)>,
 ) -> Result {
     let font = state.look.font();
+    fonts.loaded(&font)?;
     let atlas = atlases
         .get(&font)
-        .ok_or_else(|| DemoError::FontNotLoaded(font.clone()))?;
+        .ok_or_else(|| FontLookupError::NotLoaded(font.clone()))?;
     let lines = overlay_lines(
         &state,
         &AtlasStats {

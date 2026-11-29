@@ -7,8 +7,8 @@ use bevy::prelude::*;
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, SCENE_TOP_LEFT, TextLayer,
-        label, spawn_grid, spawn_grid_pair,
+        DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, SCENE_TOP_LEFT, TextLayer, label,
+        spawn_grid, spawn_grid_pair,
     },
     terminal::{
         Cell, CellPaint, CenteredShape, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas,
@@ -27,7 +27,6 @@ const PAIR_GAP_COLUMNS: u32 = 1;
 const SHAPE_GLYPH: char = '█';
 const RADIUS_SMALL: f32 = 2.0;
 const RADIUS_LARGE: f32 = 4.0;
-const ROUND_CELL_ASPECT: f32 = 1.0;
 const PAIR_CENTER_ROW: i32 = 4;
 const PAIR_LABEL_ROW: i32 = 1;
 const CENTER_ROW: i32 = 6;
@@ -55,16 +54,12 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_shapes_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let drawing_loaded = fonts
-        .get(&DRAWING_FONT)
-        .ok_or(DemoError::FontNotLoaded(DRAWING_FONT))?;
-    let drawing_aspect = drawing_loaded.cell_aspect();
-    let pair_offset_x = ((COLUMNS + PAIR_GAP_COLUMNS) * drawing_loaded.cell_size().x) as f32;
+    let drawing_aspect = fonts.cell_aspect(&DRAWING_FONT)?;
+    let pair_offset_x = fonts
+        .pixel_size(&DRAWING_FONT, UVec2::new(COLUMNS + PAIR_GAP_COLUMNS, 1))?
+        .x as f32;
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let pair_aspect = fonts
-        .get(overlay_font.font())
-        .ok_or_else(|| DemoError::FontNotLoaded(overlay_font.font().clone()))?
-        .cell_aspect();
+    let pair_aspect = fonts.cell_aspect(overlay_font.font())?;
     let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
     let drawing = build_shapes_demo(&mut text, drawing_aspect);
     spawn_grid_pair(
@@ -115,11 +110,7 @@ fn aspect_examples(corrected_aspect: f32) -> [ShapeExample; 2] {
             label: "Aspect 1",
             label_column: 0,
             label_row: PAIR_LABEL_ROW,
-            shape: CenteredShape::circle(
-                IVec2::new(2, PAIR_CENTER_ROW),
-                RADIUS_SMALL,
-                ROUND_CELL_ASPECT,
-            ),
+            shape: CenteredShape::circle(IVec2::new(2, PAIR_CENTER_ROW), RADIUS_SMALL),
             fill: ShapeFill::Filled,
             color: CIRCLE_COLOR,
         },
@@ -127,11 +118,8 @@ fn aspect_examples(corrected_aspect: f32) -> [ShapeExample; 2] {
             label: "Corrected",
             label_column: 12,
             label_row: PAIR_LABEL_ROW,
-            shape: CenteredShape::circle(
-                IVec2::new(16, PAIR_CENTER_ROW),
-                RADIUS_SMALL,
-                corrected_aspect,
-            ),
+            shape: CenteredShape::circle(IVec2::new(16, PAIR_CENTER_ROW), RADIUS_SMALL)
+                .with_cell_aspect(corrected_aspect),
             fill: ShapeFill::Filled,
             color: CORRECTED_COLOR,
         },
@@ -141,12 +129,8 @@ fn aspect_examples(corrected_aspect: f32) -> [ShapeExample; 2] {
 /// The three distance measures at the font's aspect.
 fn measure_examples(aspect: f32) -> [ShapeExample; 3] {
     let large = |center_column, measure| {
-        CenteredShape::new(
-            IVec2::new(center_column, CENTER_ROW),
-            RADIUS_LARGE,
-            aspect,
-            measure,
-        )
+        CenteredShape::new(IVec2::new(center_column, CENTER_ROW), RADIUS_LARGE, measure)
+            .with_cell_aspect(aspect)
     };
     [
         ShapeExample {

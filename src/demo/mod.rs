@@ -15,8 +15,8 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 use menu::{DemoScene, DemoScreen, MenuPlugin};
 
 use crate::terminal::{
-    Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridFont,
-    GridStack, GridStackCommands, TerminalGrid,
+    Cell, CellPaint, CellRectangle, DrawTarget, FontLookupError, GlyphFonts, GridCanvas, GridError,
+    GridFont, GridStack, GridStackCommands, TerminalGrid,
 };
 
 /// Top-left corner of a scene's own grids: just below the scene header.
@@ -53,8 +53,6 @@ impl Plugin for DemoPlugin {
 /// What can go wrong while building or running a demo screen.
 #[derive(Debug)]
 pub enum DemoError {
-    /// The font a screen needs is not in `GlyphFonts`.
-    FontNotLoaded(GridFont),
     /// A checked write landed outside its grid.
     Grid(GridError),
     /// A menu system ran while a scene was showing.
@@ -75,7 +73,6 @@ pub enum DemoError {
 impl fmt::Display for DemoError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FontNotLoaded(font) => write!(formatter, "font {} is not loaded", font.name()),
             Self::Grid(error) => write!(formatter, "a grid write failed: {error}"),
             Self::NotOnMenuScreen => write!(formatter, "a menu system ran outside a menu"),
             Self::NotOnSceneScreen => write!(formatter, "a scene system ran outside a scene"),
@@ -122,12 +119,9 @@ impl OverlayFont {
     /// cell width, or `drawing_font` itself when there is none.
     ///
     /// # Errors
-    /// Returns [`DemoError::FontNotLoaded`] when `drawing_font` is not loaded.
-    pub fn resolve(fonts: &GlyphFonts, drawing_font: &GridFont) -> Result<Self, DemoError> {
-        let drawing_size = fonts
-            .get(drawing_font)
-            .ok_or_else(|| DemoError::FontNotLoaded(drawing_font.clone()))?
-            .cell_size();
+    /// Returns [`FontLookupError`] when `drawing_font` is not loaded.
+    pub fn resolve(fonts: &GlyphFonts, drawing_font: &GridFont) -> Result<Self, FontLookupError> {
+        let drawing_size = fonts.cell_size(drawing_font)?;
         let candidates = fonts
             .iter()
             .map(|(font, loaded)| (font, loaded.cell_size()));

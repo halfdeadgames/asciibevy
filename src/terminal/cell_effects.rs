@@ -368,7 +368,9 @@ impl ZoneShape {
                 center,
                 radius,
                 cell_aspect,
-            } => ResolvedShape::Centered(CenteredShape::circle(center, radius, cell_aspect)),
+            } => ResolvedShape::Centered(
+                CenteredShape::circle(center, radius).with_cell_aspect(cell_aspect),
+            ),
         }
     }
 

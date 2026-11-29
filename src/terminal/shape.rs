@@ -58,7 +58,8 @@ pub struct CenteredShape {
     /// The reach of the shape, measured in columns.
     pub radius: f32,
     /// Cell width divided by cell height, see
-    /// [`LoadedFont::cell_aspect`](super::font::LoadedFont::cell_aspect). Use 1.0 for square cells.
+    /// [`GlyphFonts::cell_aspect`](super::font::GlyphFonts::cell_aspect). 1.0 for square cells,
+    /// which is what [`CenteredShape::new`] starts with.
     pub cell_aspect: f32,
     /// Picks the shape: a circle, a diamond, or a square.
     pub measure: DistanceMeasure,
@@ -66,23 +67,33 @@ pub struct CenteredShape {
 
 impl CenteredShape {
     /// A shape with an explicit [`DistanceMeasure`].
-    pub const fn new(
-        center: IVec2,
-        radius: f32,
-        cell_aspect: f32,
-        measure: DistanceMeasure,
-    ) -> Self {
+    ///
+    /// The cell aspect starts at 1.0 (square cells). Call [`with_cell_aspect`](Self::with_cell_aspect)
+    /// for cells that are taller than wide.
+    pub const fn new(center: IVec2, radius: f32, measure: DistanceMeasure) -> Self {
         Self {
             center,
             radius,
-            cell_aspect,
+            cell_aspect: 1.0,
             measure,
         }
     }
 
-    /// A circle: a shape using [`DistanceMeasure::Euclidean`].
-    pub const fn circle(center: IVec2, radius: f32, cell_aspect: f32) -> Self {
-        Self::new(center, radius, cell_aspect, DistanceMeasure::Euclidean)
+    /// A circle: a shape using [`DistanceMeasure::Euclidean`], with a cell aspect of 1.0 (square
+    /// cells). Call [`with_cell_aspect`](Self::with_cell_aspect) so it looks round on screen when
+    /// cells are taller than wide.
+    pub const fn circle(center: IVec2, radius: f32) -> Self {
+        Self::new(center, radius, DistanceMeasure::Euclidean)
+    }
+
+    /// The same shape with another cell width divided by cell height, for example from
+    /// [`GlyphFonts::cell_aspect`](super::font::GlyphFonts::cell_aspect).
+    #[must_use]
+    pub const fn with_cell_aspect(self, cell_aspect: f32) -> Self {
+        Self {
+            cell_aspect,
+            ..self
+        }
     }
 
     fn is_valid(self) -> bool {
@@ -400,7 +411,8 @@ mod tests {
         for measure in MEASURES {
             for radius in RADII {
                 for aspect in ASPECTS {
-                    shapes.push(CenteredShape::new(center, radius, aspect, measure));
+                    shapes
+                        .push(CenteredShape::new(center, radius, measure).with_cell_aspect(aspect));
                 }
             }
         }
@@ -408,8 +420,19 @@ mod tests {
     }
 
     #[test]
+    fn circle_defaults_to_square_cells_and_with_cell_aspect_changes_it() {
+        let circle = CenteredShape::circle(IVec2::ZERO, 2.0);
+        assert!((circle.cell_aspect - 1.0).abs() < f32::EPSILON);
+        let tall = circle.with_cell_aspect(0.5);
+        assert!((tall.cell_aspect - 0.5).abs() < f32::EPSILON);
+        assert_eq!(tall.radius.to_bits(), 2.0_f32.to_bits());
+        let diamond = CenteredShape::new(IVec2::ZERO, 2.0, DistanceMeasure::Manhattan);
+        assert!((diamond.cell_aspect - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn circle_of_radius_three_with_square_cells() {
-        let shape = CenteredShape::circle(IVec2::new(3, 3), 3.0, 1.0);
+        let shape = CenteredShape::circle(IVec2::new(3, 3), 3.0);
         assert_eq!(
             picture(shape, ShapeFill::Filled, 7, 7),
             [
@@ -420,7 +443,7 @@ mod tests {
 
     #[test]
     fn circle_of_radius_three_with_half_width_cells() {
-        let shape = CenteredShape::circle(IVec2::new(3, 1), 3.0, 0.5);
+        let shape = CenteredShape::circle(IVec2::new(3, 1), 3.0).with_cell_aspect(0.5);
         assert_eq!(
             picture(shape, ShapeFill::Filled, 7, 3),
             [" #####", "#######", " #####"]
@@ -431,7 +454,8 @@ mod tests {
     fn radius_zero_is_exactly_the_center_cell() {
         for measure in MEASURES {
             for aspect in [1.0, 0.5, 2.0] {
-                let shape = CenteredShape::new(IVec2::new(5, 6), 0.0, aspect, measure);
+                let shape =
+                    CenteredShape::new(IVec2::new(5, 6), 0.0, measure).with_cell_aspect(aspect);
                 for fill in [ShapeFill::Filled, ShapeFill::Outlined] {
                     let cells: Vec<IVec2> = shape_cells(shape, fill).collect();
                     assert_eq!(cells, [IVec2::new(5, 6)]);
@@ -443,12 +467,12 @@ mod tests {
     #[test]
     fn manhattan_makes_a_diamond_and_chebyshev_a_square() {
         let center = IVec2::new(2, 2);
-        let diamond = CenteredShape::new(center, 2.0, 1.0, DistanceMeasure::Manhattan);
+        let diamond = CenteredShape::new(center, 2.0, DistanceMeasure::Manhattan);
         assert_eq!(
             picture(diamond, ShapeFill::Filled, 5, 5),
             ["  #", " ###", "#####", " ###", "  #"]
         );
-        let square = CenteredShape::new(center, 2.0, 1.0, DistanceMeasure::Chebyshev);
+        let square = CenteredShape::new(center, 2.0, DistanceMeasure::Chebyshev);
         assert_eq!(
             picture(square, ShapeFill::Filled, 5, 5),
             ["#####", "#####", "#####", "#####", "#####"]
@@ -502,7 +526,7 @@ mod tests {
 
     #[test]
     fn outlined_circle_has_a_hollow_middle() {
-        let shape = CenteredShape::circle(IVec2::new(3, 3), 3.0, 1.0);
+        let shape = CenteredShape::circle(IVec2::new(3, 3), 3.0);
         assert_eq!(
             picture(shape, ShapeFill::Outlined, 7, 7),
             [
@@ -515,14 +539,14 @@ mod tests {
     fn bad_input_gives_no_cells() {
         let center = IVec2::new(4, 4);
         let bad_shapes = [
-            CenteredShape::circle(center, f32::NAN, 1.0),
-            CenteredShape::circle(center, -1.0, 1.0),
-            CenteredShape::circle(center, f32::NEG_INFINITY, 1.0),
-            CenteredShape::circle(center, 3.0, 0.0),
-            CenteredShape::circle(center, 3.0, -0.5),
-            CenteredShape::circle(center, 3.0, f32::NAN),
-            CenteredShape::circle(center, 3.0, f32::INFINITY),
-            CenteredShape::circle(center, f32::INFINITY, f32::INFINITY),
+            CenteredShape::circle(center, f32::NAN),
+            CenteredShape::circle(center, -1.0),
+            CenteredShape::circle(center, f32::NEG_INFINITY),
+            CenteredShape::circle(center, 3.0).with_cell_aspect(0.0),
+            CenteredShape::circle(center, 3.0).with_cell_aspect(-0.5),
+            CenteredShape::circle(center, 3.0).with_cell_aspect(f32::NAN),
+            CenteredShape::circle(center, 3.0).with_cell_aspect(f32::INFINITY),
+            CenteredShape::circle(center, f32::INFINITY).with_cell_aspect(f32::INFINITY),
         ];
         for shape in bad_shapes {
             assert!(!shape.contains(center), "{shape:?}");
@@ -536,7 +560,7 @@ mod tests {
 
     #[test]
     fn a_center_at_the_origin_reaches_negative_cells() {
-        let shape = CenteredShape::circle(IVec2::ZERO, 3.0, 1.0);
+        let shape = CenteredShape::circle(IVec2::ZERO, 3.0);
         let filled = cell_set(shape, ShapeFill::Filled);
         assert!(filled.contains(&IVec2::new(-3, 0)));
         assert!(filled.contains(&IVec2::new(0, -3)));
@@ -559,7 +583,7 @@ mod tests {
     #[test]
     fn shapes_at_the_largest_coordinates_do_not_overflow() {
         let corner = IVec2::MAX;
-        let shape = CenteredShape::circle(corner, 2.0, 1.0);
+        let shape = CenteredShape::circle(corner, 2.0);
         let cells = cell_set(shape, ShapeFill::Filled);
         assert!(cells.contains(&corner));
         assert!(cells.iter().all(|cell| cell.x >= i32::MAX - 2));
@@ -573,7 +597,7 @@ mod tests {
     #[test]
     fn shapes_at_the_smallest_coordinates_do_not_overflow() {
         let corner = IVec2::MIN;
-        let shape = CenteredShape::circle(corner, 2.0, 1.0);
+        let shape = CenteredShape::circle(corner, 2.0);
         let cells = cell_set(shape, ShapeFill::Filled);
         assert!(cells.contains(&corner));
         assert!(cells.iter().all(|cell| cell.x <= i32::MIN + 2));
@@ -583,10 +607,10 @@ mod tests {
     #[test]
     fn a_neighbor_beyond_the_i32_range_counts_as_outside() {
         for corner in [IVec2::MAX, IVec2::MIN] {
-            let square = CenteredShape::new(corner, 1.0, 1.0, DistanceMeasure::Chebyshev);
+            let square = CenteredShape::new(corner, 1.0, DistanceMeasure::Chebyshev);
             assert_eq!(cell_set(square, ShapeFill::Filled).len(), 4);
             assert_eq!(cell_set(square, ShapeFill::Outlined).len(), 4);
-            let single = CenteredShape::new(corner, 0.0, 1.0, DistanceMeasure::Chebyshev);
+            let single = CenteredShape::new(corner, 0.0, DistanceMeasure::Chebyshev);
             assert_eq!(
                 shape_cells(single, ShapeFill::Outlined).collect::<Vec<_>>(),
                 [corner]
@@ -617,9 +641,9 @@ mod tests {
 
     #[test]
     fn centered_bounds_have_the_expected_size() {
-        let shape = CenteredShape::circle(IVec2::new(3, 3), 3.0, 1.0);
+        let shape = CenteredShape::circle(IVec2::new(3, 3), 3.0);
         assert_eq!(shape.bounds(), CellRectangle::new(0, -1, 7, 9));
-        let empty = CenteredShape::circle(IVec2::new(3, 3), -1.0, 1.0);
+        let empty = CenteredShape::circle(IVec2::new(3, 3), -1.0);
         assert_eq!(empty.bounds(), CellRectangle::new(3, 3, 0, 0));
     }
 
@@ -627,7 +651,9 @@ mod tests {
     fn huge_radii_saturate_the_bounds_at_the_i32_limits() {
         for radius in [1.0e30, f32::MAX, f32::INFINITY] {
             for center in [IVec2::new(3, 2), IVec2::MAX, IVec2::MIN] {
-                let bounds = CenteredShape::circle(center, radius, 0.5).bounds();
+                let bounds = CenteredShape::circle(center, radius)
+                    .with_cell_aspect(0.5)
+                    .bounds();
                 assert_eq!(bounds.x, i32::MIN, "{radius} at {center}");
                 assert_eq!(bounds.y, i32::MIN, "{radius} at {center}");
                 assert_eq!(bounds.width, u32::MAX, "{radius} at {center}");
@@ -638,7 +664,7 @@ mod tests {
 
     #[test]
     fn huge_shapes_keep_every_cell_below_i32_maximum_inside_their_bounds() {
-        let shape = CenteredShape::circle(IVec2::ZERO, f32::INFINITY, 1.0);
+        let shape = CenteredShape::circle(IVec2::ZERO, f32::INFINITY);
         let bounds = shape.bounds();
         for cell in [
             IVec2::MIN,
@@ -886,7 +912,7 @@ mod tests {
         ];
         for center in centers {
             for fill in [ShapeFill::Filled, ShapeFill::Outlined] {
-                let shape = CenteredShape::circle(center, 2.0, 1.0);
+                let shape = CenteredShape::circle(center, 2.0);
                 let mut canvas = blank_canvas(6, 4);
                 canvas.draw_shape(shape, fill, '*', STAR_PAINT);
                 let expected: HashSet<IVec2> = shape_cells(shape, fill)
@@ -897,7 +923,7 @@ mod tests {
         }
         let mut corner = blank_canvas(6, 4);
         corner.draw_shape(
-            CenteredShape::circle(IVec2::ZERO, 1.0, 1.0),
+            CenteredShape::circle(IVec2::ZERO, 1.0),
             ShapeFill::Filled,
             '*',
             STAR_PAINT,
@@ -907,7 +933,7 @@ mod tests {
 
     #[test]
     fn a_circle_centered_off_the_grid_shows_only_its_visible_part() {
-        let shape = CenteredShape::circle(IVec2::new(-1, -1), 2.0, 1.0);
+        let shape = CenteredShape::circle(IVec2::new(-1, -1), 2.0);
         let mut filled = blank_canvas(6, 4);
         filled.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
         let expected = HashSet::from([IVec2::new(0, 0), IVec2::new(1, 0), IVec2::new(0, 1)]);
@@ -922,7 +948,7 @@ mod tests {
     #[test]
     fn an_outline_at_the_grid_edge_is_not_closed_by_the_grid() {
         let mut canvas = blank_canvas(6, 4);
-        let shape = CenteredShape::circle(IVec2::ZERO, 3.0, 1.0);
+        let shape = CenteredShape::circle(IVec2::ZERO, 3.0);
         canvas.draw_shape(shape, ShapeFill::Outlined, '*', STAR_PAINT);
         let drawn = star_positions(&canvas);
         for row in 0..3 {
@@ -934,7 +960,7 @@ mod tests {
     #[test]
     fn draw_shape_overwrites_what_is_already_in_the_cells() {
         let mut canvas = GridCanvas::new(3, 1, Cell::new('─', Color::WHITE, Color::BLACK));
-        let shape = CenteredShape::new(IVec2::new(1, 0), 1.0, 1.0, DistanceMeasure::Chebyshev);
+        let shape = CenteredShape::new(IVec2::new(1, 0), 1.0, DistanceMeasure::Chebyshev);
         canvas.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
         assert_eq!(star_positions(&canvas).len(), 3);
     }
@@ -943,7 +969,7 @@ mod tests {
     fn draw_shape_with_a_huge_or_infinite_radius_finishes_and_fills_the_grid() {
         for radius in [1.0e30, f32::MAX, f32::INFINITY] {
             for center in [IVec2::new(3, 2), IVec2::ZERO, IVec2::MAX, IVec2::MIN] {
-                let shape = CenteredShape::circle(center, radius, 0.5);
+                let shape = CenteredShape::circle(center, radius).with_cell_aspect(0.5);
                 let mut filled = blank_canvas(6, 4);
                 filled.draw_shape(shape, ShapeFill::Filled, '*', STAR_PAINT);
                 assert_eq!(star_positions(&filled).len(), 24, "{radius} at {center}");
@@ -958,7 +984,7 @@ mod tests {
     fn draw_shape_on_an_empty_grid_does_nothing() {
         let mut canvas = blank_canvas(0, 0);
         canvas.draw_shape(
-            CenteredShape::circle(IVec2::ZERO, f32::INFINITY, 1.0),
+            CenteredShape::circle(IVec2::ZERO, f32::INFINITY),
             ShapeFill::Filled,
             '*',
             STAR_PAINT,
@@ -997,9 +1023,8 @@ mod tests {
             .mark_clean();
         world
             .run_system_once(|mut writers: Query<GridWriter>| {
-                let diamond =
-                    CenteredShape::new(IVec2::new(2, 1), 1.0, 1.0, DistanceMeasure::Manhattan);
-                let faraway = CenteredShape::circle(IVec2::new(40, 40), 3.0, 1.0);
+                let diamond = CenteredShape::new(IVec2::new(2, 1), 1.0, DistanceMeasure::Manhattan);
+                let faraway = CenteredShape::circle(IVec2::new(40, 40), 3.0);
                 let negative = FittedShape::oval(CellRectangle::new(-50, -50, 4, 4));
                 for mut writer in &mut writers {
                     writer.draw_shape(diamond, ShapeFill::Filled, '*', STAR_PAINT);

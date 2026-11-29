@@ -6,9 +6,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
     terminal::{
         Cell, CellPaint, CellRectangle, CellShape, CenteredShape, DistanceMeasure, DrawTarget,
         FittedShape, GlyphFonts, GridCanvas, LineStyle, ShapeFill,
@@ -37,10 +35,7 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_off_edge_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let aspect = fonts
-        .get(&DRAWING_FONT)
-        .ok_or(DemoError::FontNotLoaded(DRAWING_FONT))?
-        .cell_aspect();
+    let aspect = fonts.cell_aspect(&DRAWING_FONT)?;
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
     for (column, row, words) in [OFF_EDGE_LABEL, OVALS_LABEL, SMALL_SHAPES_LABEL] {
@@ -78,7 +73,7 @@ fn draw_off_edge_parts(grid: &mut GridCanvas, aspect: f32) {
     );
     draw_solid(
         grid,
-        CenteredShape::circle(CIRCLE_CENTER, CIRCLE_RADIUS, aspect),
+        CenteredShape::circle(CIRCLE_CENTER, CIRCLE_RADIUS).with_cell_aspect(aspect),
         ShapeFill::Filled,
         CIRCLE_COLOR,
     );
