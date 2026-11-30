@@ -5,6 +5,7 @@
 //! both see the pointer, and name it. `GridPointer` keeps its one-camera rule, so with two cameras
 //! drawing to the window it has no answer, and the scene shows that too.
 
+use asciibevy::{FontLookupError, prelude::*};
 use bevy::{
     camera::Viewport,
     ecs::system::SystemParam,
@@ -15,15 +16,8 @@ use bevy::{
     prelude::*,
     window::PrimaryWindow,
 };
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, FontLookupError, GlyphFonts, GridCanvas,
-        GridPointer, GridStack, GridWriter, TerminalGrid, TextLine, TextOverlay,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ViewportPicking);
 const GRID_NAME: &str = "Viewport picking";

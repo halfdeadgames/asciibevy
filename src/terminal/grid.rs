@@ -57,7 +57,7 @@ impl Cell {
 
     /// The same cell with another way of coloring its glyph.
     ///
-    /// ```rust
+    /// ```ignore
     /// let faded = Cell::new('A', Color::srgba(1.0, 1.0, 1.0, 0.5), Color::BLACK)
     ///     .with_tint(GlyphTint::OwnColors);
     /// ```
@@ -68,30 +68,18 @@ impl Cell {
 
     /// The same cell with another glyph. The colors and the tint stay.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_glyph(self, glyph: char) -> Self {
         Self { glyph, ..self }
     }
 
     /// The same cell with another foreground (glyph) color.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_foreground(self, foreground: Color) -> Self {
         Self { foreground, ..self }
     }
 
     /// The same cell with another background color.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_background(self, background: Color) -> Self {
         Self { background, ..self }
     }
@@ -108,10 +96,6 @@ impl Cell {
 
     /// The same cell after `paint` changed its colors. The glyph and tint stay.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn painted(self, paint: CellPaint) -> Self {
         paint.apply(self, None)
     }
@@ -121,7 +105,7 @@ impl Cell {
 ///
 /// Only [`set_checked`](GridCanvas::set_checked) reports this. Every other drawing call skips
 /// positions off the grid without a word, because clipping is a drawing feature. See the "Errors"
-/// section of the terminal module docs.
+/// section of the crate docs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GridError {
@@ -514,10 +498,6 @@ impl GridCanvas {
         self.grid.write_text(position, text, paint)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// Changes the size to `width` by `height`, keeping the top-left corner. Cells outside the new
     /// size are dropped and new cells get `fill`. Any size is accepted, including 0. Every cell is
     /// redrawn.
@@ -525,10 +505,6 @@ impl GridCanvas {
         self.grid.resize_shifted(width, height, IVec2::ZERO, fill);
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// Like [`resize`](Self::resize), but the old cell at `x`, `y` moves to `x + shift.x`,
     /// `y + shift.y` in the new size: a positive `x` moves contents right, a positive `y` down.
     /// Moved cells outside the new size are dropped, and new cells get `fill`. Growing by 2
@@ -556,19 +532,19 @@ pub(super) enum PendingCells {
 
 /// The cells of a [`TerminalGrid`] that changed since the drawing code last looked.
 ///
-/// Every grid gets one automatically. Only the terminal module changes it, through
-/// [`GridWriter`], so outside code can read it but never forge or clear it. It is not saved: a
-/// loaded grid starts with all cells pending and redraws fully.
+/// Every grid gets one automatically. Only the library changes it, through [`GridWriter`]. It is
+/// crate-private because callers never need it: they write cells and the library tracks the
+/// changes. It is not saved: a loaded grid starts with all cells pending and redraws fully.
 ///
 /// The second field is the serial of the grid the drawing last showed; 0 means none yet. When it
 /// differs from the grid's serial, the grid was replaced and everything is redrawn.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default)]
-pub struct DirtyCells(PendingCells, u64);
+pub(crate) struct DirtyCells(PendingCells, u64);
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "public read API that no game code uses yet")
+    expect(dead_code, reason = "the read methods are only used by tests")
 )]
 impl DirtyCells {
     /// Whether the next drawing pass rewrites every cell.
@@ -636,8 +612,8 @@ impl DirtyCells {
 
 /// Query data for editing a spawned grid: use `Query<GridWriter, With<MyGrid>>`.
 ///
-/// Edits change the [`TerminalGrid`] and record the changed cells in [`DirtyCells`]. A write of
-/// an identical cell touches neither, so nothing is flagged as changed.
+/// Edits change the [`TerminalGrid`] and record the changed cells in the grid's list of cells to
+/// redraw. A write of an identical cell touches neither, so nothing is flagged as changed.
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub struct GridWriter {
@@ -698,10 +674,6 @@ impl GridWriterItem<'_, '_> {
     /// background), or a [`TextPaint`] for gradients and highlights.
     ///
     /// Returns how many cells were written.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn write_text(
         &mut self,
         position: IVec2,
@@ -721,10 +693,6 @@ impl GridWriterItem<'_, '_> {
         )
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// Changes the size to `width` by `height`, keeping the top-left corner. Cells outside the new
     /// size are dropped and new cells get `fill`. Any size is accepted, including 0. Every cell is
     /// redrawn.
@@ -732,10 +700,6 @@ impl GridWriterItem<'_, '_> {
         self.resize_shifted(width, height, IVec2::ZERO, fill);
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// Like [`resize`](Self::resize), but the old cell at `x`, `y` moves to `x + shift.x`,
     /// `y + shift.y` in the new size: a positive `x` moves contents right, a positive `y` down.
     /// Moved cells outside the new size are dropped, and new cells get `fill`. Growing by 2

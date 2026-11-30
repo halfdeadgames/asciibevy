@@ -8,7 +8,7 @@
 //! values on the next frame.
 //!
 //! Each effect is a pure function of the cell's position, the seconds since the zone started, and a
-//! per-cell [`cell_hash`]. It works on a copy of the cell's foreground (the glyph color),
+//! per-cell hash (`cell_hash`). It works on a copy of the cell's foreground (the glyph color),
 //! background (the color behind it), and glyph, and never moves a glyph out of its cell. Several
 //! effects in one zone apply in order, and zones on one layer apply in entity order.
 //!
@@ -45,7 +45,8 @@ pub struct EffectContext {
     pub position: IVec2,
     /// Seconds since the zone started. Not negative in normal use.
     pub seconds: f32,
-    /// The cell's [`cell_hash`], for effects that need variety between cells.
+    /// A stable hash of the cell's position and the zone's hash seed, the same on every platform,
+    /// for effects that need variety between cells.
     pub hash: u32,
 }
 
@@ -53,7 +54,7 @@ pub struct EffectContext {
 ///
 /// The same position and seed always give the same value on every platform, and neighboring
 /// positions give unrelated values.
-pub fn cell_hash(position: IVec2, seed: u32) -> u32 {
+pub(crate) fn cell_hash(position: IVec2, seed: u32) -> u32 {
     let mut value = seed
         .wrapping_add(position.x.cast_unsigned().wrapping_mul(0x9E37_79B1))
         .wrapping_add(position.y.cast_unsigned().wrapping_mul(0x85EB_CA77));
@@ -65,7 +66,7 @@ pub fn cell_hash(position: IVec2, seed: u32) -> u32 {
 }
 
 /// Maps a [`cell_hash`] to a number from 0 (included) up to 1 (not included).
-pub fn hash_to_unit(hash: u32) -> f32 {
+pub(crate) fn hash_to_unit(hash: u32) -> f32 {
     // The top 24 bits are exact in an f32.
     (hash >> 8) as f32 / 16_777_216.0
 }
@@ -465,10 +466,6 @@ impl CellEffectZone {
 
     /// The zone that starts when its clock reaches `start_seconds`.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_start_seconds(mut self, start_seconds: f32) -> Self {
         self.start_seconds = start_seconds;
         self
@@ -514,7 +511,7 @@ impl CellEffectZone {
         self.paused
     }
 
-    /// The seed that [`cell_hash`] mixes with each cell's position.
+    /// The seed that is mixed with each cell's position to make [`EffectContext::hash`].
     pub const fn hash_seed(&self) -> u32 {
         self.hash_seed
     }
@@ -526,46 +523,26 @@ impl CellEffectZone {
     }
 
     /// Replaces the order among the zones of the layer.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn set_order(&mut self, order: i32) {
         self.order = order;
     }
 
     /// Replaces the covered cells.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn set_shape(&mut self, shape: ZoneShape) {
         self.shape = shape;
     }
 
     /// Replaces the effects.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn set_effects(&mut self, effects: Vec<CellEffect>) {
         self.effects = effects;
     }
 
     /// Replaces the clock time at which the effects start.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn set_start_seconds(&mut self, start_seconds: f32) {
         self.start_seconds = start_seconds;
     }
 
     /// Chooses between map cells and grid cells for the shape.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn set_map_anchored(&mut self, map_anchored: bool) {
         self.map_anchored = map_anchored;
     }
@@ -576,10 +553,6 @@ impl CellEffectZone {
     }
 
     /// Replaces the hash seed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn set_hash_seed(&mut self, hash_seed: u32) {
         self.hash_seed = hash_seed;
     }
@@ -752,7 +725,7 @@ fn sort_active_entries(entries: &mut [ActiveEntry]) {
 }
 
 /// What [`apply_cell_effects`] reads of a zone: its entity, the zone, its clock, and its layer.
-pub(crate) type CellEffectZoneData = (
+pub type CellEffectZoneData = (
     Entity,
     &'static CellEffectZone,
     &'static TweenClock,
@@ -799,7 +772,7 @@ fn layer_active_zones<'a>(
 ///
 /// Returns `None` when the range is not inside the grid or the grid's cell count is wrong.
 #[cfg(any(test, feature = "input_driver"))]
-pub(crate) fn drawn_cells(
+pub fn drawn_cells(
     zones: &Query<CellEffectZoneData>,
     grid_entity: Entity,
     grid: &TerminalGrid,
@@ -1293,10 +1266,6 @@ impl Default for CellEffectRegistry {
 
 impl CellEffectRegistry {
     /// Adds an effect by name, replacing any effect that has the same name.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn register(&mut self, specification: EffectSpecification) {
         match self
             .specifications

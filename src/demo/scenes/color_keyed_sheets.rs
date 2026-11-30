@@ -5,15 +5,10 @@
 
 use std::path::PathBuf;
 
+use asciibevy::{GlyphSheetSource, GlyphTint, prelude::*};
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label},
-    terminal::{
-        Cell, GlyphSheetAppExt, GlyphSheetSource, GlyphTint, GridCanvas, GridFont, TerminalGrid,
-    },
-};
+use crate::demo::{DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ColorKeyedSheets);
 const KEYED_FONT: GridFont = GridFont::named_static("test-12x12-keyed");

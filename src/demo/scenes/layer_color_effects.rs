@@ -7,18 +7,12 @@
 
 use std::fmt;
 
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::reflect::ReflectResource, input::common_conditions::input_just_pressed, prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellPaint, CellRectangle, ColorEffect, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridWriter, LayerEffect, ScreenEffect, TerminalGrid, TextLine, TextOverlay,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LayerColorEffects);
 const COLUMNS: u32 = 79;

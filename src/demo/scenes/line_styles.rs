@@ -1,14 +1,10 @@
 //! One box per line style, and a box with a divider.
 
+use asciibevy::prelude::*;
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{BOX_PAINT, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, LineStyle,
-        TerminalGrid, TextOverlay,
-    },
+use crate::demo::{
+    BOX_PAINT, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LineStyles);

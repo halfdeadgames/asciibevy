@@ -52,7 +52,7 @@ pub(crate) struct AtlasResize {
 /// One font's atlas: the glyphs added so far, the sheet's glyph pixels they come from, and the
 /// writes the GPU still needs.
 #[derive(Debug)]
-pub(crate) struct FontAtlas {
+pub struct FontAtlas {
     font_name: String,
     atlas: GrowingAtlas,
     sent_layout: AtlasLayout,
@@ -202,45 +202,47 @@ impl FontAtlas {
     }
 
     /// The atlas texture. The handle stays the same when the atlas grows.
-    pub(crate) fn image(&self) -> &Handle<Image> {
+    pub fn image(&self) -> &Handle<Image> {
         &self.image
     }
 
     /// How the glyphs are arranged in the last texture sent to the renderer. After growth this
     /// stays the old layout until the resize is taken, because a material must describe the
     /// texture the GPU really has.
-    pub(crate) fn layout(&self) -> &AtlasLayout {
+    pub fn layout(&self) -> &AtlasLayout {
         &self.sent_layout
     }
 
     /// The glyphs the last sent texture has room for. Spots past the glyphs added so far are
     /// transparent.
-    pub(crate) fn glyph_capacity(&self) -> u32 {
+    pub fn glyph_capacity(&self) -> u32 {
         capacity_of(&self.sent_layout)
     }
 
     /// How many times the atlas texture was replaced by a bigger one.
     #[cfg(feature = "input_driver")]
-    pub(crate) const fn resize_count(&self) -> u32 {
+    pub const fn resize_count(&self) -> u32 {
         self.resize_count
     }
 
     /// The glyph writes recorded in the main world that the extract step has not taken yet.
     #[cfg(feature = "input_driver")]
-    pub(crate) fn pending_upload_count(&self) -> u32 {
+    pub fn pending_upload_count(&self) -> u32 {
         u32::try_from(self.pending_uploads.len()).unwrap_or(u32::MAX)
     }
 
     /// The glyphs added so far.
-    pub(crate) fn glyph_count(&self) -> u32 {
+    pub fn glyph_count(&self) -> u32 {
         self.atlas.glyph_count()
     }
 
     /// The atlas spot that draws `character`, adding its glyph on first use.
     ///
-    /// A character the font lacks draws the fallback glyph. When the atlas is full, or the
-    /// glyph's data is broken, the fallback spot is returned too, and each cause is logged once
-    /// per font.
+    /// A character the font lacks draws the glyph of the font's fallback character, or the glyph
+    /// in slot 0 when the font has no slot for its fallback character (see
+    /// [`LoadedFont::slot_for`]). When the atlas is full, or the glyph's data is broken, the
+    /// atlas's own fallback spot (spot 0, the fallback glyph the atlas starts with) is returned
+    /// instead, and each cause is logged once per font.
     ///
     /// A generated font asks its generator first. A character the generator draws gets its glyph
     /// from it; any other character is looked up in the font's sheet copy.
@@ -385,34 +387,34 @@ impl FontAtlas {
     }
 
     /// The texture layers the atlas needs, counting growth that is not yet sent.
-    pub(crate) fn layer_count(&self) -> u32 {
+    pub fn layer_count(&self) -> u32 {
         self.atlas.layout().layer_count()
     }
 
     /// The bytes of texture memory the atlas uses, counting growth that is not yet sent.
-    pub(crate) fn byte_size(&self) -> u64 {
+    pub fn byte_size(&self) -> u64 {
         self.atlas.byte_size()
     }
 
     /// The testing limit on how many glyphs the atlas may hold, or `None` when it has no limit.
-    pub(crate) const fn glyph_limit(&self) -> Option<u32> {
+    pub const fn glyph_limit(&self) -> Option<u32> {
         self.atlas.budget().maximum_glyphs
     }
 
     /// The largest width or height of one atlas layer, in pixels.
-    pub(crate) const fn maximum_layer_dimension(&self) -> u32 {
+    pub const fn maximum_layer_dimension(&self) -> u32 {
         self.atlas.limits().maximum_dimension
     }
 
     /// Whether the atlas has run out of room: an add failed with the atlas full.
-    pub(crate) fn is_full(&self) -> bool {
+    pub fn is_full(&self) -> bool {
         self.full_warning_logged
     }
 }
 
 /// The atlas of every loaded font.
 #[derive(Resource, Default, Debug)]
-pub(crate) struct FontAtlases {
+pub struct FontAtlases {
     atlases: HashMap<GridFont, FontAtlas>,
     records_uploads: bool,
 }
@@ -433,7 +435,7 @@ impl FontAtlases {
     }
 
     /// The atlas of `font` for reading, or `None` if the font failed to load.
-    pub(crate) fn get(&self, font: &GridFont) -> Option<&FontAtlas> {
+    pub fn get(&self, font: &GridFont) -> Option<&FontAtlas> {
         self.atlases.get(font)
     }
 
@@ -444,7 +446,7 @@ impl FontAtlases {
 
     /// Every font that has an atlas, with that atlas, in no particular order.
     #[cfg(feature = "input_driver")]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&GridFont, &FontAtlas)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&GridFont, &FontAtlas)> {
         self.atlases.iter()
     }
 

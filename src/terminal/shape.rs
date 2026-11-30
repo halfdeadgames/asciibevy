@@ -58,7 +58,7 @@ pub struct CenteredShape {
     /// The reach of the shape, measured in columns.
     pub radius: f32,
     /// Cell width divided by cell height, see
-    /// [`GlyphFonts::cell_aspect`](super::font::GlyphFonts::cell_aspect). 1.0 for square cells,
+    /// [`GlyphFonts::cell_aspect`](super::GlyphFonts::cell_aspect). 1.0 for square cells,
     /// which is what [`CenteredShape::new`] starts with.
     pub cell_aspect: f32,
     /// Picks the shape: a circle, a diamond, or a square.
@@ -87,7 +87,7 @@ impl CenteredShape {
     }
 
     /// The same shape with another cell width divided by cell height, for example from
-    /// [`GlyphFonts::cell_aspect`](super::font::GlyphFonts::cell_aspect).
+    /// [`GlyphFonts::cell_aspect`](super::GlyphFonts::cell_aspect).
     #[must_use]
     pub const fn with_cell_aspect(self, cell_aspect: f32) -> Self {
         Self {
@@ -238,10 +238,6 @@ pub struct ShapeCells<S> {
 /// an infinite radius is effectively endless (it covers the whole `i32` plane). Use
 /// [`DrawTarget::draw_shape`](super::DrawTarget::draw_shape) to draw such shapes: it only visits
 /// the cells of the grid.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 pub fn shape_cells<S: CellShape>(shape: S, fill: ShapeFill) -> ShapeCells<S> {
     let bounds = shape.bounds();
     ShapeCells::walking(

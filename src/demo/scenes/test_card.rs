@@ -2,18 +2,15 @@
 
 use std::ops::Range;
 
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{reflect::ReflectComponent, schedule::SystemCondition as _},
     input::common_conditions::input_just_pressed,
     prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label, put_cell},
-    terminal::{
-        Cell, CellPaint, GlyphFonts, GridCanvas, GridError, GridFont, GridWriter, TerminalGrid,
-    },
+use crate::demo::{
+    DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label, put_cell,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TestCard);

@@ -1,15 +1,9 @@
 //! A filled rectangle and a dimmed area.
 
+use asciibevy::prelude::*;
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        TerminalGrid, TextOverlay,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FillAndDim);
 const COLUMNS: u32 = 18;

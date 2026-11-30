@@ -111,10 +111,6 @@ pub trait FloatTrack: Send + Sync {
     fn value_at(&self, seconds: f32) -> f32;
 
     /// The time at which the track starts changing.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     fn start_seconds(&self) -> f32;
 
     /// The time from which the track holds its last value, not before the start.
@@ -193,28 +189,16 @@ impl Tween {
     }
 
     /// The value held before and at the start.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn start_value(&self) -> f32 {
         self.from
     }
 
     /// The value held from the end on.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn end_value(&self) -> f32 {
         self.to
     }
 
     /// The length of the change in seconds.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn duration_seconds(&self) -> f32 {
         self.duration_seconds
     }
@@ -239,28 +223,16 @@ impl FloatTrack for Tween {
 const CRITICAL_DAMPING_EPSILON: f32 = 1.0e-3;
 
 /// The settle tolerance [`SpringTrack::new`] callers can use when they have no better value.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 pub const DEFAULT_SPRING_SETTLE_TOLERANCE: f32 = 1.0e-3;
 
 /// A spring released at an offset of 1 with no speed, pulling toward 0 with friction. It
 /// describes motion that overshoots and settles, as a function of time.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 pub struct DampedSpring {
     frequency_hertz: f32,
     damping_ratio: f32,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 impl DampedSpring {
     /// A spring that swings `frequency_hertz` times a second when undamped. A damping ratio below
     /// 1 overshoots and rings, exactly 1 settles fastest without overshoot, and above 1 creeps
@@ -376,10 +348,6 @@ impl DampedSpring {
 /// A value that moves from one number to another like a damped spring, overshooting when the
 /// spring is under-damped.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 pub struct SpringTrack {
     start_seconds: f32,
     end_seconds: f32,
@@ -388,10 +356,6 @@ pub struct SpringTrack {
     spring: DampedSpring,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 impl SpringTrack {
     /// A track that follows `spring` from `from` toward `to` starting at `start_seconds`. It
     /// holds exactly `to` from the time the spring stays within `settle_tolerance` of its rest
@@ -448,19 +412,11 @@ impl FloatTrack for SpringTrack {
 /// tanh curve that approaches the maximum and never passes it. The slope is 1 at the knee, so
 /// there is no kink.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 pub struct SoftLimit {
     knee: f32,
     maximum: f32,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 impl SoftLimit {
     /// A limit that leaves magnitudes up to `knee` alone and bends larger ones toward `maximum`.
     ///
@@ -606,10 +562,6 @@ impl TweenSequence {
     }
 
     /// The number of pieces, holds included.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn piece_count(&self) -> usize {
         self.later.len() + 1
     }
@@ -666,19 +618,11 @@ impl StaggeredTrack {
     }
 
     /// The time at which item `index` starts changing.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn start_seconds_of(&self, index: usize) -> f32 {
         self.track.start_seconds() + self.delay_of(index)
     }
 
     /// The time from which item `index` holds its last value.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn end_seconds_of(&self, index: usize) -> f32 {
         self.track.end_seconds() + self.delay_of(index)
     }
@@ -714,19 +658,11 @@ impl ColorTrack {
     }
 
     /// The time at which the color starts changing.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn start_seconds(&self) -> f32 {
         self.amount.start_seconds()
     }
 
     /// The time from which the color holds its last value.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn end_seconds(&self) -> f32 {
         self.amount.end_seconds()
     }
@@ -767,10 +703,6 @@ impl TweenClock {
     ///
     /// # Errors
     /// Returns [`TweenError`] when the maximum delta is not finite and above zero.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn unbounded(maximum_delta_seconds: f32) -> Result<Self, TweenError> {
         require_positive("maximum_delta_seconds", maximum_delta_seconds)?;
         Ok(Self {
@@ -833,10 +765,6 @@ impl TweenClock {
     }
 
     /// The loop length, or `None` for an unbounded clock.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn loop_seconds(&self) -> Option<f32> {
         self.valid_loop_seconds()
     }
@@ -1017,10 +945,6 @@ impl<Context> Timeline<Context> {
 
     /// An empty timeline that calls every closure on every apply, even for unchanged values. Use
     /// it when the closures write somewhere that is reset every frame.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn writing_every_apply() -> Self {
         Self {
             bindings: Vec::new(),
@@ -1127,10 +1051,6 @@ impl<Context> Timeline<Context> {
     }
 
     /// The number of bindings; a child timeline counts as one.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn binding_count(&self) -> usize {
         self.bindings.len()
     }

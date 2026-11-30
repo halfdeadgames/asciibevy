@@ -3,19 +3,15 @@
 
 use std::num::TryFromIntError;
 
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{reflect::ReflectComponent, schedule::SystemCondition as _, system::SystemParam},
     input::common_conditions::input_just_pressed,
     prelude::*,
     window::CursorMoved,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
 use super::{DemoError, DemoScreenContent, label};
-use crate::terminal::{
-    Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridFont, GridPointer, GridWriter,
-    LineStyle, TerminalGrid, TextLine,
-};
 
 const MENU_FONT: GridFont = GridFont::SAIKSISTT_8X16;
 // Centered in the 1280 pixel window: (1280 - 66 * 8) / 2 = 376 pixels from the left edge.

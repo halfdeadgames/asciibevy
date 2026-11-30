@@ -5,22 +5,21 @@ mod dev_tools;
 mod drive_checks;
 mod performance_diagnostics;
 mod seeded_random;
-mod terminal;
 #[cfg(feature = "inspector")]
 mod world_inspector;
 
+use asciibevy::{prelude::*, save_state::SaveStatePlugin};
 use bevy::prelude::*;
 use demo::DemoPlugin;
 use performance_diagnostics::PerformanceDiagnosticsPlugin;
 use seeded_random::SeededRandomPlugin;
-use terminal::TerminalPlugin;
 
 fn main() -> AppExit {
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins,
         PerformanceDiagnosticsPlugin,
-        bevy_save_state::SaveStatePlugin,
+        SaveStatePlugin,
         SeededRandomPlugin,
         TerminalPlugin,
         DemoPlugin,
@@ -28,15 +27,15 @@ fn main() -> AppExit {
     .add_systems(Startup, spawn_camera);
 
     #[cfg(feature = "dev_tools")]
-    app.add_plugins(bevy_save_state::QuickSaveKeysPlugin::default());
+    app.add_plugins(asciibevy::save_state::QuickSaveKeysPlugin::default());
 
     #[cfg(feature = "input_driver")]
     {
         use bevy_input_driver::InputDriverAppExt as _;
 
         app.set_driver_state_handlers(
-            bevy_save_state::save_state_system,
-            bevy_save_state::load_state_system,
+            asciibevy::save_state::save_state_system,
+            asciibevy::save_state::load_state_system,
         )
         .add_plugins(drive_checks::DriveChecksPlugin);
     }

@@ -1,17 +1,13 @@
 //! Color mixing in sRGB and in Oklab, a hue ring, a gradient with uneven stops, and a gradient
 //! snapped to a palette.
 
-use bevy::{color::Mix, prelude::*};
-use bevy_save_state::Saved;
-
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellColorPart, CellPaint, CellRectangle, ColorPalette, DrawTarget, GlyphFonts,
-        GradientDirection, GridCanvas, GridStack, OklabGradient, PerceptualMix, TerminalGrid,
-        TextOverlay, oklch_in_srgb_gamut,
-    },
+use asciibevy::{
+    CellColorPart, ColorPalette, GradientDirection, OklabGradient, PerceptualMix,
+    oklch_in_srgb_gamut, prelude::*,
 };
+use bevy::{color::Mix, prelude::*};
+
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ColorGradients);
 const COLUMNS: u32 = 60;

@@ -63,16 +63,8 @@ pub struct GridStack;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerPosition {
     /// Above every other layer.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     Top,
     /// Below every other layer.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     Bottom,
     /// Directly above the given layer.
     Above(Entity),
@@ -82,10 +74,6 @@ pub enum LayerPosition {
     /// equal to the current layer count means the top. For a move, the index is where the layer
     /// ends up, so the highest valid index is the layer count minus 1 (the top). A larger index
     /// is a [`StackError::IndexPastTop`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     Index(usize),
 }
 
@@ -164,10 +152,6 @@ impl std::error::Error for StackError {}
 pub trait GridStackCommands {
     /// Spawns `layer` as the top layer of the stack and returns its entity. Same as
     /// `insert_layer(LayerPosition::Top, layer)`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     fn push_layer(&mut self, layer: impl Bundle) -> Entity;
 
     /// Spawns `layer` at `at` and returns its entity.
@@ -199,15 +183,11 @@ pub trait GridStackCommands {
     /// fill for any layer past the end of `fills`, and `Cell::default()` when `fills` is empty.
     /// Every cell of a resized layer is redrawn. The stack covers at most `pixel_size`: a size
     /// that is not a multiple of a layer's cell size leaves a strip on the right and bottom, and
-    /// a size under one cell gives a layer of 0 cells (see [`cells_for_pixel_size`]).
+    /// a size under one cell gives a layer of 0 cells.
     ///
     /// A layer whose font is not loaded keeps its old size and logs a warning. It is not
     /// retried, so call this again after fonts load. Fonts load in `TerminalStartup`, before any
     /// `OnEnter`. The change happens when the commands are applied.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     fn resize_layers(&mut self, pixel_size: UVec2, fills: &[Cell]) -> &mut Self;
 
     /// Resizes every layer so the stack covers `size_in_cells` stack cells: columns in x, rows in
@@ -354,7 +334,7 @@ fn fill_for_layer(fills: &[Cell], layer_index: usize) -> Cell {
 
 /// The whole cells of `cell_size` pixels that fit in `pixel_size`, rounded down. An axis whose
 /// cell size is 0 gives 0 cells. [`GridStackCommands::resize_layers`] sizes its layers with this.
-pub fn cells_for_pixel_size(cell_size: UVec2, pixel_size: UVec2) -> UVec2 {
+pub(crate) fn cells_for_pixel_size(cell_size: UVec2, pixel_size: UVec2) -> UVec2 {
     UVec2::new(
         pixel_size.x.checked_div(cell_size.x).unwrap_or(0),
         pixel_size.y.checked_div(cell_size.y).unwrap_or(0),

@@ -12,16 +12,11 @@
 
 use std::fmt;
 
+use asciibevy::{CellEffectParseError, CellEffectRegistry, TweenClock, ZoneShape, prelude::*};
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellPaint,
-        CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridStack, GridWriter,
-        MapView, TerminalGrid, TextLine, TextOverlay, TweenClock, ZoneShape,
-    },
+use crate::demo::{
+    DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::CellEffects);

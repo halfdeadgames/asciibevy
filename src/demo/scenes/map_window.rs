@@ -10,21 +10,14 @@
 //!
 //! Mocks caller task R1 (a scrolling map window with a text readout).
 
+use asciibevy::{PendingFill, prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectResource},
     picking::pointer::{PointerId, PointerLocation},
     prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
-        GridWriter, LayerOffset, LayerPlacement, LineStyle, MapView, MapViewWriter, PendingFill,
-        TerminalGrid, TextLine, TextOverlay,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::MapWindow);
 const NAME: &str = "Map window";

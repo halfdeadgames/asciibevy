@@ -2,18 +2,12 @@
 
 use std::path::PathBuf;
 
+use asciibevy::{BarDirection, GlyphSheetSource, prelude::*};
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{
-        BAR_EMPTY, BAR_FILLED, BOX_PAINT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
-        label,
-    },
-    terminal::{
-        BarDirection, Cell, CellRectangle, DrawTarget, GlyphSheetAppExt, GlyphSheetSource,
-        GridCanvas, GridFont, LineStyle, TerminalGrid,
-    },
+use crate::demo::{
+    BAR_EMPTY, BAR_FILLED, BOX_PAINT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
+    label,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FallbackSheet);

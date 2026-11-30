@@ -125,10 +125,6 @@ impl OklabGradient {
         Self { stops }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// Builds a gradient with the colors spaced evenly from position 0.0 to 1.0. A single color
     /// sits at 0.0.
     pub fn evenly_spaced(colors: impl IntoIterator<Item = Color>) -> Self {
@@ -231,10 +227,6 @@ impl ColorPalette {
 }
 
 /// The way a gradient runs across a rectangle of cells.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GradientDirection {
@@ -249,10 +241,6 @@ pub enum GradientDirection {
 }
 
 /// Which colors of a cell a painting helper changes.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CellColorPart {

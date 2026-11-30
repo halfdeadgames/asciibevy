@@ -6,17 +6,11 @@
 
 use std::fmt;
 
+use asciibevy::prelude::*;
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
-    },
-    terminal::{
-        Cell, CellPaint, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridStackCommands,
-        GridWriter, TerminalGrid, TextLine, TextOverlay,
-    },
+use crate::demo::{
+    DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ResizeAndScroll);

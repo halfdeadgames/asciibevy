@@ -18,21 +18,15 @@
 
 use std::{f32::consts::PI, fmt};
 
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectResource},
     prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{
-        BOX_FOREGROUND, DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent,
-        SCENE_TOP_LEFT, label, put_cell,
-    },
-    terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridCellSize,
-        GridStack, GridWriter, LayerPlacement, LineStyle, TerminalGrid, TextLine, TextOverlay,
-    },
+use crate::demo::{
+    BOX_FOREGROUND, DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent,
+    SCENE_TOP_LEFT, label, put_cell,
 };
 
 /// The subject layer, kept apart from the pivot marker so both can hold a `LayerPlacement`.

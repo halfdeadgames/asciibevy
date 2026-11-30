@@ -117,7 +117,7 @@ pub(crate) struct AtlasPosition {
 
 /// How glyphs are arranged across the layers of an atlas. All layers share one size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AtlasLayout {
+pub struct AtlasLayout {
     cell_size: UVec2,
     columns: u32,
     rows_per_layer: u32,
@@ -148,17 +148,17 @@ impl AtlasLayout {
     }
 
     /// The glyphs in each row of a layer.
-    pub(crate) const fn columns(&self) -> u32 {
+    pub const fn columns(&self) -> u32 {
         self.columns
     }
 
     /// The rows of glyphs in each layer.
-    pub(crate) const fn rows_per_layer(&self) -> u32 {
+    pub const fn rows_per_layer(&self) -> u32 {
         self.rows_per_layer
     }
 
     /// The number of layers in the atlas texture.
-    pub(crate) const fn layer_count(&self) -> u32 {
+    pub const fn layer_count(&self) -> u32 {
         self.layer_count
     }
 

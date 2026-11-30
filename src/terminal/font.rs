@@ -148,13 +148,6 @@ impl GridFont {
     }
 
     /// A font name built at run time.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "public API; the game itself only uses static names"
-        )
-    )]
     pub fn named(name: impl Into<Cow<'static, str>>) -> Self {
         Self(name.into())
     }
@@ -282,10 +275,6 @@ impl GlyphFonts {
     /// by height) wins, then the closest height, and at the same distance the taller cell. If
     /// fonts are still equally close, the one whose name comes first alphabetically wins, so the
     /// answer never depends on load order. `None` only when no font is loaded.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn closest_to_cell_size(&self, wanted: UVec2) -> Option<&GridFont> {
         let mut candidates: Vec<(&GridFont, UVec2)> = self
             .fonts
@@ -344,19 +333,11 @@ impl GlyphFonts {
     /// When two registrations share a name, the second is rejected with
     /// [`FontLoadError::DuplicateName`]: that name then has a loaded font (the first) and, unless
     /// the first one also failed, this error. Only the first error of a name is kept.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn load_error(&self, font: &GridFont) -> Option<&FontLoadError> {
         self.load_errors.get(font)
     }
 
     /// Every font that failed to load with the reason, in no particular order.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn load_errors(&self) -> impl Iterator<Item = (&GridFont, &FontLoadError)> {
         self.load_errors.iter()
     }
@@ -457,8 +438,12 @@ pub enum FontLoadError {
         width: u32,
         /// Sheet height in pixels.
         height: u32,
-        /// The cell size, margin, and spacing that were tried.
-        geometry: SheetGeometry,
+        /// The cell size in pixels that was tried.
+        cell_size: UVec2,
+        /// The border around the whole sheet in pixels that was tried.
+        margin: u32,
+        /// The gap between neighboring cells in pixels that was tried.
+        spacing: u32,
     },
     /// A character list row does not hold one slot per sheet column.
     CharacterListRowLength {
@@ -567,12 +552,14 @@ impl fmt::Display for FontLoadError {
             Self::SheetGrid {
                 width,
                 height,
-                geometry,
+                cell_size,
+                margin,
+                spacing,
             } => write!(
                 formatter,
-                "sheet {width}x{height} cannot be cut into {}x{} cells with margin {} and \
-                 spacing {}; the cells must tile the sheet exactly",
-                geometry.cell_size.x, geometry.cell_size.y, geometry.margin, geometry.spacing
+                "sheet {width}x{height} cannot be cut into {}x{} cells with margin {margin} and \
+                 spacing {spacing}; the cells must tile the sheet exactly",
+                cell_size.x, cell_size.y
             ),
             Self::CharacterListRowLength {
                 path,
@@ -799,7 +786,7 @@ impl CharacterSource<'_> {
 /// Loads the built-in fonts, then every registered sheet, synchronously. A failure is logged and
 /// that font stays absent. Without a render device (headless runs) the atlas is planned for the
 /// WebGL2 minimum limits, which every GPU meets.
-pub fn load_glyph_fonts(
+pub(crate) fn load_glyph_fonts(
     mut glyph_fonts: ResMut<GlyphFonts>,
     mut font_atlases: ResMut<FontAtlases>,
     mut registrations: ResMut<GlyphSheetRegistrations>,
@@ -1282,7 +1269,9 @@ fn build_glyph_set(
         .ok_or(FontLoadError::SheetGrid {
             width,
             height,
-            geometry,
+            cell_size: geometry.cell_size,
+            margin: geometry.margin,
+            spacing: geometry.spacing,
         })?;
     let slot_count = grid.slot_count();
     if slot_count > MAXIMUM_SLOT_COUNT {

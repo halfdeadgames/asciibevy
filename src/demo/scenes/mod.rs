@@ -32,10 +32,10 @@ mod tween_timeline;
 mod viewport_picking;
 mod word_wrap;
 
+use asciibevy::prelude::*;
 use bevy::prelude::*;
 
 use super::BOX_PAINT;
-use crate::terminal::{CellRectangle, DrawTarget, GridCanvas, LineStyle};
 
 /// The styles the junction scenes combine, with their display names.
 const JUNCTION_STYLES: [(&str, LineStyle); 3] = [

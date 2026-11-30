@@ -1,17 +1,10 @@
 //! One eighth-block bar per direction.
 
+use asciibevy::{BarDirection, prelude::*};
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{
-        BAR_EMPTY, BAR_FILLED, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent,
-        SCENE_TOP_LEFT,
-    },
-    terminal::{
-        BarDirection, Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        TerminalGrid, TextOverlay,
-    },
+use crate::demo::{
+    BAR_EMPTY, BAR_FILLED, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::EighthBlockBars);

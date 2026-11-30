@@ -7,17 +7,12 @@
 
 use std::fmt;
 
-use bevy::{input::common_conditions::input_just_pressed, prelude::*};
-use bevy_save_state::{SaveStateAppExt, Saved};
-
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellColorPart, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GradientDirection,
-        GradientSpan, GridCanvas, GridStack, GridWriter, OklabGradient, TerminalGrid,
-        TextHighlight, TextLine, TextOverlay, TextPaint, TypewriterReveal, WrapLayout, WrapRules,
-    },
+use asciibevy::{
+    CellColorPart, GradientDirection, OklabGradient, prelude::*, save_state::SaveStateAppExt,
 };
+use bevy::{input::common_conditions::input_just_pressed, prelude::*};
+
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TextPaint);
 const NAME: &str = "Text paint";

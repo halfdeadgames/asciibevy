@@ -42,8 +42,24 @@ pub struct GlyphPixels<'a> {
 }
 
 impl<'a> GlyphPixels<'a> {
-    /// `rgba` must hold exactly `size.x * size.y * 4` bytes.
-    pub(crate) fn new(size: UVec2, rgba: &'a mut [u8]) -> Self {
+    /// Wraps a pixel buffer of `size` pixels, for example to unit test your own
+    /// [`GlyphGenerator`] by calling its `draw_glyph` on a buffer you then inspect.
+    ///
+    /// `rgba` holds 4 bytes per pixel (red, green, blue, and alpha), row by row from the top.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rgba` does not hold exactly `size.x * size.y * 4` bytes.
+    pub fn new(size: UVec2, rgba: &'a mut [u8]) -> Self {
+        let expected_length = size.x as usize * size.y as usize * 4;
+        assert_eq!(
+            rgba.len(),
+            expected_length,
+            "GlyphPixels::new needs {expected_length} bytes for a {}x{} glyph, got {}",
+            size.x,
+            size.y,
+            rgba.len()
+        );
         Self { size, rgba }
     }
 }
@@ -145,6 +161,13 @@ mod tests {
 
     fn pixels_of(bytes: &mut [u8], size: UVec2) -> GlyphPixels<'_> {
         GlyphPixels::new(size, bytes)
+    }
+
+    #[test]
+    #[should_panic(expected = "GlyphPixels::new needs 24 bytes for a 3x2 glyph, got 23")]
+    fn new_panics_when_the_buffer_has_the_wrong_length() {
+        let mut bytes = vec![0; 3 * 2 * 4 - 1];
+        let _pixels = GlyphPixels::new(UVec2::new(3, 2), &mut bytes);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use super::grid::{Cell, GlyphTint};
 /// but calls that take a glyph (`fill_rectangle`, `draw_line`, `draw_shape`, `stamp_onto`) still
 /// write that glyph and reset its tint.
 ///
-/// ```rust
+/// ```ignore
 /// // Walls keep whatever background the map has under them.
 /// grid.draw_box(room, LineStyle::Single, CellPaint::foreground(WALL_GRAY));
 /// // Floor sets both colors.
@@ -39,10 +39,6 @@ impl CellPaint {
 
     /// A paint that sets only the foreground (glyph) color and keeps the cell's background.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn foreground(color: Color) -> Self {
         Self {
             foreground: Some(color),
@@ -53,10 +49,6 @@ impl CellPaint {
 
     /// A paint that sets only the background color and keeps the cell's foreground.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn background(color: Color) -> Self {
         Self {
             foreground: None,

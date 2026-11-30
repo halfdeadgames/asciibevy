@@ -2,17 +2,11 @@
 
 use std::num::TryFromIntError;
 
+use asciibevy::prelude::*;
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{
-        BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
-    },
-    terminal::{
-        Cell, CellPaint, DrawTarget, GlyphFonts, GridCanvas, GridStack, LineStyle, TerminalGrid,
-        TextOverlay,
-    },
+use crate::demo::{
+    BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
 };
 
 const STANDARD_SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::StandardJunctions);
@@ -243,7 +237,7 @@ fn build_section(section: &Section, text: &mut TextOverlay) -> Result<GridCanvas
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::GridFont;
+    use asciibevy::GridFont;
 
     #[test]
     fn gallery_has_255_samples_and_142_custom_ones() {

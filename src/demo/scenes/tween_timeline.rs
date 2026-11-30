@@ -8,21 +8,17 @@
 
 use std::fmt;
 
+use asciibevy::{
+    ColorTrack, StaggeredTrack, Timeline, Tween, TweenClock, TweenError, TweenSequence, prelude::*,
+    save_state::SaveStateAppExt,
+};
 use bevy::{
     ecs::{lifecycle::Add, reflect::ReflectComponent},
     input::common_conditions::input_just_pressed,
     prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellPaint, CellRectangle, ColorTrack, DrawTarget, GlyphFonts, GridCanvas, GridError,
-        GridStack, GridWriter, StaggeredTrack, TerminalGrid, TextLine, TextOverlay, Timeline,
-        Tween, TweenClock, TweenError, TweenSequence,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TweenTimeline);
 const NAME: &str = "Tween timeline";

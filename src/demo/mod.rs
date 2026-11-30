@@ -10,11 +10,9 @@ mod scenes;
 
 use std::fmt;
 
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
-use bevy_save_state::SaveStateAppExt;
 use menu::{DemoScene, DemoScreen, MenuPlugin};
-
-use crate::terminal::{Cell, CellPaint, GridCanvas, GridError, GridFont};
 
 /// Top-left corner of a scene's own grids: just below the scene header.
 pub const SCENE_TOP_LEFT: Vec3 = Vec3::new(-632.0, 336.0, 0.0);

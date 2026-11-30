@@ -5,18 +5,12 @@ mod generators;
 
 use std::fmt;
 
+use asciibevy::{FontLookupError, dev::FontAtlases, prelude::*, save_state::SaveStateAppExt};
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
-use bevy_save_state::{SaveStateAppExt, Saved};
 use generators::{CodePointBoxGenerator, FIRST_GENERATED_CODE_POINT, NoiseGenerator};
 
-use crate::{
-    demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
-    },
-    terminal::{
-        Cell, CellPaint, DrawTarget, FontAtlases, FontLookupError, GlyphFonts, GlyphSheetAppExt,
-        GridCanvas, GridFont, GridStack, GridWriter, TerminalGrid, TextLine, TextOverlay,
-    },
+use crate::demo::{
+    DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::AtlasStress);

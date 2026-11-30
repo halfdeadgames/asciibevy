@@ -8,8 +8,8 @@
 //! [`MapViewWriterItem::drain_pending`] (as [`PendingFill`]s) and writes them from its map with
 //! [`MapViewWriterItem::set`].
 //!
-//! The list of cells waiting for a fill ([`PendingFills`]) is separate from [`DirtyCells`], which
-//! lists cells waiting for a redraw on the GPU. Writing a cell through the writer adds it to the
+//! The list of cells waiting for a fill ([`PendingFills`]) is separate from the grid's list of
+//! cells waiting for a redraw on the GPU. Writing a cell through the writer adds it to the
 //! redraw list and leaves the fill list alone; draining the fill list leaves the redraw list alone.
 //!
 //! For smooth movement, [`MapViewWriterItem::follow_camera`] splits a camera position in pixels
@@ -25,7 +25,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     cell_layout::GridCellSize,
-    draw::{CellRectangle, DrawTarget, cell_position},
+    draw::{CellRectangle, DrawTarget, cell_position, sealed},
     grid::{Cell, CellEdit, DirtyCells, GridError, TerminalGrid},
     layers::{self, LayerOffset},
 };
@@ -83,9 +83,9 @@ enum PendingFillCells {
 
 /// The grid cells of a [`MapView`] layer that still need to be filled from the game's map.
 ///
-/// This is not [`DirtyCells`]: that one says which cells the GPU must redraw, this one says which
-/// cells the game must still write. Only [`MapViewWriterItem`] changes it. A new list has every
-/// cell pending. Past half of the grid's cells it becomes "every cell". After resizing a view's
+/// This is not the grid's list of changed cells: that one says which cells the GPU must redraw,
+/// this one says which cells the game must still write. Only [`MapViewWriterItem`] changes it. A
+/// new list has every cell pending. Past half of the grid's cells it becomes "every cell". After resizing a view's
 /// grid, call [`MapViewWriterItem::mark_all`].
 #[derive(Component, Reflect, Clone, Debug, Default, PartialEq, Eq)]
 #[reflect(Component, Default)]
@@ -153,8 +153,8 @@ impl PendingFills {
 
 /// Query data for moving and filling a map window: use `Query<MapViewWriter>`.
 ///
-/// It edits the grid like [`GridWriter`](super::GridWriter) does, recording changed cells in
-/// [`DirtyCells`], and implements [`DrawTarget`], so the drawing helpers work on it too.
+/// It edits the grid like [`GridWriter`](super::GridWriter) does, recording changed cells for
+/// redrawing, and implements [`DrawTarget`], so the drawing helpers work on it too.
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub struct MapViewWriter {
@@ -203,10 +203,6 @@ impl MapViewWriterItem<'_, '_> {
     ///
     /// # Errors
     /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn set_checked(&mut self, position: IVec2, cell: Cell) -> Result<(), GridError> {
         if self.set(position, cell) {
             Ok(())
@@ -254,10 +250,6 @@ impl MapViewWriterItem<'_, '_> {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// Marks the grid cell that shows `map_cell` as needing a fill, for a map cell that changed.
     /// A map cell outside the window changes nothing, because it is not shown.
     pub fn mark_cell(&mut self, map_cell: IVec2) {
@@ -270,10 +262,6 @@ impl MapViewWriterItem<'_, '_> {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// Marks every grid cell that shows a cell of `area` (in map cells) as needing a fill. The
     /// parts of `area` outside the window are skipped, and any position and size is allowed.
     pub fn mark_area(&mut self, area: CellRectangle) {
@@ -288,10 +276,6 @@ impl MapViewWriterItem<'_, '_> {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     /// Marks every grid cell as needing a fill, for example after the whole map changed or the
     /// grid was resized.
     pub fn mark_all(&mut self) {
@@ -353,6 +337,8 @@ impl MapViewWriterItem<'_, '_> {
         }
     }
 }
+
+impl sealed::Sealed for MapViewWriterItem<'_, '_> {}
 
 impl DrawTarget for MapViewWriterItem<'_, '_> {
     fn width(&self) -> u32 {

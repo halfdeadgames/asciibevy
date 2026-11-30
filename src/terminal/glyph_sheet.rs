@@ -44,7 +44,7 @@ use super::{
 };
 
 /// Slots in the standard code page 437 table.
-pub const CODE_PAGE_437_SLOT_COUNT: usize = 256;
+pub(crate) const CODE_PAGE_437_SLOT_COUNT: usize = 256;
 const BYTES_PER_PIXEL: usize = 4;
 const DEFAULT_FALLBACK_GLYPH: char = '?';
 
@@ -136,7 +136,7 @@ pub enum GlyphColors {
 
 /// The color changes a sheet gets at load, before it is cut into glyphs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SheetColors {
+pub(crate) struct SheetColors {
     /// See [`GlyphSheetLayout::color_key`].
     pub color_key: Option<(u8, u8, u8)>,
     /// See [`GlyphSheetLayout::glyph_colors`].
@@ -169,7 +169,7 @@ impl SheetColors {
 
 impl GlyphSheetLayout {
     /// The color changes of this layout.
-    pub fn colors(&self) -> SheetColors {
+    pub(crate) fn colors(&self) -> SheetColors {
         SheetColors {
             color_key: self.color_key,
             glyph_colors: self.glyph_colors,
@@ -177,7 +177,7 @@ impl GlyphSheetLayout {
     }
 
     /// The cutting geometry of this layout.
-    pub fn geometry(&self) -> SheetGeometry {
+    pub(crate) fn geometry(&self) -> SheetGeometry {
         SheetGeometry {
             cell_size: self.cell_size,
             margin: self.margin,
@@ -197,7 +197,7 @@ fn deserialize_cell_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<U
 
 /// Where the cells sit in a sheet image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SheetGeometry {
+pub(crate) struct SheetGeometry {
     /// Size of one cell in pixels.
     pub cell_size: UVec2,
     /// Border around the whole sheet in pixels.
@@ -208,7 +208,7 @@ pub struct SheetGeometry {
 
 /// How many cells a sheet holds across and down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SheetGrid {
+pub(crate) struct SheetGrid {
     /// Cells per row.
     pub columns: u32,
     /// Rows of cells.
@@ -258,7 +258,7 @@ impl SheetGeometry {
 }
 
 /// The 256 characters of code page 437, one entry per slot.
-pub fn code_page_437_slots() -> Vec<Option<char>> {
+pub(crate) fn code_page_437_slots() -> Vec<Option<char>> {
     CODE_PAGE_437_ROWS
         .iter()
         .flat_map(|row| row.chars())
@@ -269,7 +269,7 @@ pub fn code_page_437_slots() -> Vec<Option<char>> {
 /// Copies the glyph cells out of an RGBA8 sheet into one tall column, one cell after the other in
 /// reading order. `data` must be exactly `sheet_width` pixels wide and match `grid` for
 /// `geometry`, which [`SheetGeometry::grid`] guarantees for a sheet it accepted.
-pub fn restack_sheet(
+pub(crate) fn restack_sheet(
     data: &[u8],
     sheet_width: u32,
     geometry: SheetGeometry,
@@ -293,7 +293,7 @@ pub fn restack_sheet(
 
 /// Scales one RGBA8 glyph from `source_size` to `target_size` with nearest-neighbor sampling:
 /// target pixel `t` takes source pixel `floor(t * source / target)` on each axis.
-pub fn resize_nearest(data: &[u8], source_size: UVec2, target_size: UVec2) -> Vec<u8> {
+pub(crate) fn resize_nearest(data: &[u8], source_size: UVec2, target_size: UVec2) -> Vec<u8> {
     let (source_width, source_height) = (source_size.x as usize, source_size.y as usize);
     let (target_width, target_height) = (target_size.x as usize, target_size.y as usize);
     let mut resized = Vec::with_capacity(target_width * target_height * BYTES_PER_PIXEL);
@@ -319,7 +319,7 @@ pub enum GlyphSheetSource {
 
 /// Sheets registered with [`GlyphSheetAppExt::register_glyph_sheet`], loaded at startup.
 #[derive(Resource, Default, Debug)]
-pub struct GlyphSheetRegistrations {
+pub(crate) struct GlyphSheetRegistrations {
     entries: Vec<(GridFont, GlyphSheetSource)>,
     /// Set once `load_glyph_fonts` has read the entries.
     fonts_loaded: bool,

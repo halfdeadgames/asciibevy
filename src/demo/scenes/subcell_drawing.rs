@@ -4,18 +4,13 @@
 
 use std::{f32::consts::TAU, path::PathBuf};
 
-use bevy::prelude::*;
-use bevy_save_state::Saved;
-
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label},
-    terminal::{
-        Cell, CellPaint, FontLookupError, GlyphFonts, GlyphSheetAppExt, GlyphSheetSource,
-        GridCanvas, GridFont, GridStack, SubCellCanvas, SubCellGrid, SubCellMode, TerminalGrid,
-        TextOverlay,
-        glyph_sheet::{CharacterOrder, DotShape, GlyphColors, GlyphSheetLayout},
-    },
+use asciibevy::{
+    CharacterOrder, DotShape, FontLookupError, GlyphColors, GlyphSheetLayout, GlyphSheetSource,
+    SubCellCanvas, SubCellGrid, SubCellMode, prelude::*,
 };
+use bevy::prelude::*;
+
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::SubCellDrawing);
 const SQUARE_DOT_FONT: GridFont = GridFont::named_static("saiksistt-16x16-square-dots");

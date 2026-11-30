@@ -15,20 +15,15 @@
 //!
 //! Mocks caller task R1 (a scrolling map window with a text readout).
 
+use asciibevy::{
+    MapAlignment, PendingFill, prelude::*, save_state::SaveStateAppExt, snap_to_pixels,
+};
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectResource},
     prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridWriter,
-        LayerPlacement, LineStyle, MapAlignment, MapFraming, MapView, MapViewWriter, PendingFill,
-        TerminalGrid, TextLine, TextOverlay, snap_to_pixels,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::CameraFraming);
 const NAME: &str = "Camera framing";

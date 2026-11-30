@@ -72,29 +72,17 @@ impl TrueTypeSettings {
 
     /// These settings with another pixel height. A height of 0 is raised to 1.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn with_pixel_height(mut self, pixel_height: u32) -> Self {
         self.pixel_height = pixel_height.max(MINIMUM_PIXEL_HEIGHT);
         self
     }
 
     /// The pixels per em, at least 1.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn pixel_height(&self) -> u32 {
         self.pixel_height
     }
 
     /// The edge mode.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn edges(&self) -> TrueTypeEdges {
         self.edges
     }

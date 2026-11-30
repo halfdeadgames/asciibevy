@@ -32,15 +32,18 @@ const BYTES_PER_PIXEL: u32 = 4;
 
 /// The size of an array texture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TextureSize {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) layers: u32,
+pub struct TextureSize {
+    /// Width of one layer in pixels.
+    pub width: u32,
+    /// Height of one layer in pixels.
+    pub height: u32,
+    /// Number of array layers.
+    pub layers: u32,
 }
 
 impl TextureSize {
     /// The size of the texture that holds `layout`.
-    pub(crate) fn of_layout(layout: &AtlasLayout) -> Self {
+    pub fn of_layout(layout: &AtlasLayout) -> Self {
         let layer_size = layout.layer_size();
         Self {
             width: layer_size.x,
@@ -121,13 +124,13 @@ struct QueuedGlyphUploads(Vec<QueuedUpload>);
 /// What the render world holds for one atlas image.
 #[cfg(feature = "input_driver")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RenderedAtlasState {
+pub struct RenderedAtlasState {
     /// The size of the prepared GPU texture, or `None` when it is not prepared yet.
-    pub(crate) texture: Option<TextureSize>,
+    pub texture: Option<TextureSize>,
     /// The glyph writes queued in the render world for the image and not yet on the GPU.
-    pub(crate) waiting_writes: u32,
+    pub waiting_writes: u32,
     /// The running count of glyph writes for the image that the render world gave up on.
-    pub(crate) dropped_writes: u32,
+    pub dropped_writes: u32,
 }
 
 /// The running count of dropped glyph writes per atlas image, for the `atlas_stats` driver check.
@@ -143,12 +146,12 @@ struct DroppedGlyphWrites(HashMap<AssetId<Image>, u32>);
 /// there is no render app (headless runs).
 #[cfg(feature = "input_driver")]
 #[derive(Resource, Debug, Default)]
-pub(crate) struct RenderedAtlasStates(HashMap<AssetId<Image>, RenderedAtlasState>);
+pub struct RenderedAtlasStates(HashMap<AssetId<Image>, RenderedAtlasState>);
 
 #[cfg(feature = "input_driver")]
 impl RenderedAtlasStates {
     /// The state of `image`, or `None` when no atlas uses that image.
-    pub(crate) fn get(&self, image: AssetId<Image>) -> Option<&RenderedAtlasState> {
+    pub fn get(&self, image: AssetId<Image>) -> Option<&RenderedAtlasState> {
         self.0.get(&image)
     }
 }

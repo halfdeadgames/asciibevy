@@ -6,17 +6,13 @@
 
 use std::fmt;
 
-use bevy::{input::common_conditions::input_just_pressed, prelude::*};
-use bevy_save_state::{SaveStateAppExt, Saved};
-
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        BreakMode, Cell, CellPaint, DEFAULT_ELLIPSIS, DrawTarget, GlyphFonts, GridCanvas,
-        GridStack, GridWriter, TerminalGrid, TextLine, TextOverlay, TextScroll, WrapAffinity,
-        WrapLayout, WrapRules, WrappedLine,
-    },
+use asciibevy::{
+    BreakMode, DEFAULT_ELLIPSIS, TextScroll, WrapAffinity, WrappedLine, prelude::*,
+    save_state::SaveStateAppExt,
 };
+use bevy::{input::common_conditions::input_just_pressed, prelude::*};
+
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::WordWrap);
 const NAME: &str = "Word wrap";

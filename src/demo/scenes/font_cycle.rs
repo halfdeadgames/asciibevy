@@ -1,20 +1,14 @@
 //! A box whose font Tab cycles through the Saiksistt fonts.
 
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{reflect::ReflectComponent, schedule::SystemCondition as _},
     input::common_conditions::input_just_pressed,
     prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{
-        BOX_FOREGROUND, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
-        put_cell,
-    },
-    terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridFont, LineStyle, TerminalGrid,
-    },
+use crate::demo::{
+    BOX_FOREGROUND, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FontCycle);

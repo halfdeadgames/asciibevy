@@ -6,16 +6,10 @@
 //!
 //! Mocks caller task P2 (a side panel beside a board).
 
+use asciibevy::{CenteredShape, DistanceMeasure, ShapeFill, prelude::*};
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label},
-    terminal::{
-        Cell, CellPaint, CenteredShape, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas,
-        GridStack, PlacedAtCell, ShapeFill, TerminalGrid, TextOverlay,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::Shapes);
 const COLUMNS: u32 = 29;

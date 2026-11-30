@@ -103,10 +103,6 @@ impl WrapRules {
     /// A copy that starts the very first line `cells` cells right of the block's left edge, for a
     /// paragraph indent.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn with_first_line_indent(self, cells: u32) -> Self {
         Self {
             first_line_indent: cells,
@@ -148,10 +144,6 @@ impl WrapRules {
 
     /// A copy that finds hyphenation points with `hyphenator` in [`BreakMode::Hyphenate`], instead
     /// of [`Hyphenator::english_us`]. Other break modes ignore it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     #[must_use]
     pub fn with_hyphenator(self, hyphenator: &'static Hyphenator) -> Self {
         Self {
@@ -955,7 +947,7 @@ fn loop_offset(strip: f64, speed: f64, pause: f64, seconds: f64) -> usize {
 /// The position is the window's first cell (x counts right, y counts down, both from the grid's
 /// top-left cell). It may lie left of or above the grid; drawing clips.
 ///
-/// ```rust
+/// ```ignore
 /// // A 12-cell window at column 3, row 5, with a custom cut-off mark.
 /// let window = TextLine::new(IVec2::new(3, 5), 12).with_ellipsis('~');
 /// // The third row of a list rectangle, as wide as the rectangle.

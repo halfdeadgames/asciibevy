@@ -8,20 +8,13 @@
 //!
 //! Mocks caller tasks T1 (two windows side by side) and P2 (a side panel beside a board).
 
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::reflect::ReflectComponent, input::common_conditions::input_just_pressed, prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
-    },
-    terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridStackCommands, GridWriter, LayerPosition, LineStyle, PlacedAtCell, StackCellFont,
-        TerminalGrid, TextLine, TextOverlay,
-    },
+use crate::demo::{
+    DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LayerStack);

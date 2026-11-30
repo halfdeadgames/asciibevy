@@ -82,28 +82,16 @@ impl TextHighlight {
     }
 
     /// The highlighted character indices.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn characters(&self) -> &Range<usize> {
         &self.characters
     }
 
     /// The glyph color, or `None` to keep the paint's.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn foreground(&self) -> Option<Color> {
         self.foreground
     }
 
     /// The color behind the glyphs, or `None` to keep the paint's.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn background(&self) -> Option<Color> {
         self.background
     }
@@ -120,7 +108,7 @@ impl TextHighlight {
 /// separately for the foreground and the background. An [`inverted`](Self::inverted) paint swaps
 /// the foreground and background of each written cell last.
 ///
-/// ```rust
+/// ```ignore
 /// // Plain colors: pass a CellPaint.
 /// grid.write_text(IVec2::new(2, 1), "Score", CellPaint::new(WHITE, BLACK));
 /// // Gradients and highlights: pass a TextPaint, by value or by reference.
@@ -195,10 +183,6 @@ impl TextPaint {
     /// The same paint, but each written cell swaps its foreground and background as the last step,
     /// the same rule as [`CellPaint::inverted`].
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn inverted(self) -> Self {
         Self {
             inverted: true,
@@ -214,37 +198,21 @@ impl TextPaint {
     }
 
     /// The glyph colors, or `None` when the paint keeps each cell's foreground.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn foreground(&self) -> Option<&TextForeground> {
         self.foreground.as_ref()
     }
 
     /// Whether written cells swap their foreground and background last.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn is_inverted(&self) -> bool {
         self.inverted
     }
 
     /// The background that overwrites cells, or `None` to keep them.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn background(&self) -> Option<Color> {
         self.background
     }
 
     /// The highlights, earliest first.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn highlights(&self) -> &[TextHighlight] {
         &self.highlights
     }
@@ -477,9 +445,9 @@ struct PauseRule {
 /// A typewriter timing: a steady speed, plus extra pauses after chosen characters.
 ///
 /// Character `k` (counting from 0) shows `(k + 1) / characters_per_second` seconds after the
-/// start, plus every pause owed for the characters before it. [`visible_characters_at`]
-/// (Self::visible_characters_at) is a pure function of the time, so any time can be asked in any
-/// order.
+/// start, plus every pause owed for the characters before it.
+/// [`visible_characters_at`](Self::visible_characters_at) is a pure function of the time, so any
+/// time can be asked in any order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypewriterReveal {
     characters_per_second: f32,
@@ -525,10 +493,6 @@ impl TypewriterReveal {
     }
 
     /// The speed in characters per second, without pauses.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn characters_per_second(&self) -> f32 {
         self.characters_per_second
     }

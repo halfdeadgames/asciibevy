@@ -3,15 +3,9 @@
 
 use bevy::prelude::*;
 
-use bevy_save_state::Saved;
+use asciibevy::{TrueTypeEdges, TrueTypeSettings, prelude::*};
 
-use crate::{
-    demo::{DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label},
-    terminal::{
-        Cell, GlyphFonts, GlyphSheetAppExt, GridCanvas, GridFont, TerminalGrid, TrueTypeEdges,
-        TrueTypeSettings,
-    },
-};
+use crate::demo::{DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TrueTypeFont);
 const SMOOTH_FONT: GridFont = GridFont::named_static("Fira Mono smooth");

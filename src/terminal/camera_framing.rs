@@ -67,19 +67,11 @@ impl MapFraming {
     }
 
     /// The map size in map pixels.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn map_pixels(&self) -> Vec2 {
         self.map_pixels
     }
 
     /// The view size in screen pixels at zoom 1.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn view_pixels(&self) -> Vec2 {
         self.view_pixels
     }
@@ -123,10 +115,6 @@ impl MapFraming {
     ///
     /// `position` is the camera position before the change. `focus` is a point in view pixels from
     /// the view's top-left corner, y down; a part that is not finite becomes the view's center.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn zoom_about(&self, position: Vec2, old_zoom: f32, new_zoom: f32, focus: Vec2) -> Vec2 {
         let old_zoom = sanitized_zoom(old_zoom);
         let new_zoom = sanitized_zoom(new_zoom);

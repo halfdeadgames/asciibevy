@@ -121,30 +121,18 @@ impl LayerPlacement {
     }
 
     /// This placement with the rotation set to `radians`, counterclockwise as seen on screen.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_rotation(mut self, radians: f32) -> Self {
         self.rotation = radians;
         self
     }
 
     /// This placement with the zoom set to `zoom`, where 1 is the normal size.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_zoom(mut self, zoom: f32) -> Self {
         self.zoom = zoom;
         self
     }
 
     /// This placement with whole-number zoom switched on or off.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_whole_number_zoom(mut self, whole_number_zoom: bool) -> Self {
         self.whole_number_zoom = whole_number_zoom;
         self
@@ -191,10 +179,6 @@ impl LayerPlacement {
 
     /// Replaces the pivot with `pivot` layer pixels. The picture jumps unless rotation is 0 and
     /// zoom is 1; use [`move_pivot`](Self::move_pivot) to keep it in place.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn set_pivot(&mut self, pivot: Vec2) {
         self.pivot = pivot;
     }
@@ -230,10 +214,6 @@ impl LayerPlacement {
     }
 
     /// The parallax factor: 1 moves with the world, 0 stays fixed on screen.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn parallax_factor(&self) -> Vec2 {
         self.parallax_factor
     }
@@ -244,10 +224,6 @@ impl LayerPlacement {
     }
 
     /// Replaces the parallax factor and camera name; `None` switches parallax off.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn set_parallax(&mut self, factor: Vec2, camera_name: Option<String>) {
         self.parallax_factor = factor;
         self.parallax_camera = camera_name;

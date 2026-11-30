@@ -83,30 +83,18 @@ impl CellRectangle {
 
     /// Creates a rectangle from its top-left corner and its size in cells.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn from_position_and_size(position: IVec2, size: UVec2) -> Self {
         Self::new(position.x, position.y, size.x, size.y)
     }
 
     /// The top-left corner: the column of the left edge and the row of the top edge.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn position(self) -> IVec2 {
         IVec2::new(self.x, self.y)
     }
 
     /// The width and height in cells.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn size(self) -> UVec2 {
         UVec2::new(self.width, self.height)
     }
@@ -128,10 +116,6 @@ impl CellRectangle {
     /// Whether the cell at `position` lies inside the rectangle. A rectangle with a width or height
     /// of 0 contains nothing.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn contains(self, position: IVec2) -> bool {
         self.width > 0
             && self.height > 0
@@ -143,10 +127,6 @@ impl CellRectangle {
     /// columns, or all of them when the width is smaller; the right one gets the rest. Both keep the
     /// same top row and height.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn split_columns(self, left_width: u32) -> (Self, Self) {
         let left = left_width.min(self.width);
         (
@@ -164,10 +144,6 @@ impl CellRectangle {
     /// when the height is smaller; the bottom one gets the rest. Both keep the same left column and
     /// width.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn split_rows(self, top_height: u32) -> (Self, Self) {
         let top = top_height.min(self.height);
         (
@@ -184,10 +160,6 @@ impl CellRectangle {
     /// The smallest rectangle that has both `first` and `second` as cells, given in any order.
     /// The size stops at `u32::MAX`.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn from_corners(first: IVec2, second: IVec2) -> Self {
         let low = first.min(second);
         let high = first.max(second);
@@ -214,10 +186,6 @@ impl CellRectangle {
     /// The index of the row that `position` is in, counting from 0 at the top, or `None` when the
     /// cell is outside the rectangle.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn row_of(self, position: IVec2) -> Option<usize> {
         if !self.contains(position) {
             return None;
@@ -295,14 +263,32 @@ impl BarDirection {
     }
 }
 
+/// The private supertrait of `DrawTarget`. Only the three grid types the library owns implement
+/// it, which keeps callers from implementing `DrawTarget` for their own types.
+pub(super) mod sealed {
+    /// Implemented for `GridCanvas`, `GridWriterItem`, and `MapViewWriterItem`, and for nothing
+    /// else.
+    pub trait Sealed {}
+}
+
+impl sealed::Sealed for GridCanvas {}
+
+impl sealed::Sealed for GridWriterItem<'_, '_> {}
+
 /// A grid that cells can be read from and written to, plus drawing helpers built on that.
 ///
-/// Implemented for [`GridCanvas`] and for the item of [`GridWriter`](super::GridWriter) queries.
+/// Implemented for exactly three types: [`GridCanvas`], [`GridWriterItem`](super::GridWriterItem)
+/// (the item of [`GridWriter`](super::GridWriter) queries), and
+/// [`MapViewWriterItem`](super::MapViewWriterItem) (the item of
+/// [`MapViewWriter`](super::MapViewWriter) queries). The trait is sealed, so callers cannot add
+/// their own implementors; write helpers that take `&mut impl DrawTarget` and they work on all
+/// three.
+///
 /// The drawing methods take signed positions, clip at all four grid edges, and never panic for any
 /// position or size. Positions off the grid are skipped silently; use
 /// [`set_checked`](Self::set_checked) when a write must be known to land (see the "Errors" section
-/// of the terminal module docs).
-pub trait DrawTarget {
+/// of the crate docs).
+pub trait DrawTarget: sealed::Sealed {
     /// Width in cells.
     fn width(&self) -> u32;
 
@@ -320,7 +306,7 @@ pub trait DrawTarget {
     /// that need to know whether the position was on the grid. `Ok` means the position was on
     /// the grid; writing a cell identical to the one already there is also `Ok`, though it changes
     /// nothing. The drawing methods below skip off-grid positions silently; see the "Errors"
-    /// section of the terminal module docs.
+    /// section of the crate docs.
     ///
     /// # Errors
     /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
@@ -651,10 +637,6 @@ pub trait DrawTarget {
     /// An inverted paint without a background also swaps the cleared cells against their old
     /// colors, so redrawing it every frame toggles them. Set both colors for a stable inverted
     /// line, the same rule as [`CellPaint::inverted`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     fn write_revealed_text(
         &mut self,
         line: TextLine,

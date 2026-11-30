@@ -203,28 +203,16 @@ impl PlacedAtCell {
     }
 
     /// The grid or stack this entity is placed against.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn relative_to(&self) -> Entity {
         self.relative_to
     }
 
     /// The cell, counted from the top-left corner of the target: x right, y down.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn cell(&self) -> IVec2 {
         self.cell
     }
 
     /// Replaces the cell, counted from the top-left corner of the target: x right, y down.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn set_cell(&mut self, cell: IVec2) {
         self.cell = cell;
     }

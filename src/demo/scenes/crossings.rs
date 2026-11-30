@@ -1,13 +1,10 @@
 //! Crosses and tees for every ordered pair of Single, Double, and Heavy lines.
 
+use asciibevy::prelude::*;
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
 use super::{JUNCTION_STYLES, draw_scene_horizontal_line, draw_scene_vertical_line};
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{Cell, GlyphFonts, GridCanvas, GridStack, LineStyle, TerminalGrid, TextOverlay},
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::Crossings);
 const SAMPLE_WIDTH: u32 = 5;

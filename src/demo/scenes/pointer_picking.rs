@@ -7,6 +7,7 @@
 //! shows its cell under the pointer and that it is not pickable. Spaces in the words, and cells
 //! with no glyph and no background, are not hit either, so the layer below shows through.
 
+use asciibevy::{FontLookupError, prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectComponent, system::SystemParam},
     input::common_conditions::input_just_pressed,
@@ -16,15 +17,8 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, FontLookupError, GlyphFonts, GridCanvas,
-        GridPointer, GridStack, GridWriter, LayerHit, TerminalGrid, TextLine, TextOverlay,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::PointerPicking);
 const STACK_COLUMNS: u32 = 40;
@@ -259,14 +253,15 @@ fn layer_label(layer_name: &str) -> &str {
         .unwrap_or(layer_name)
 }
 
-fn helper_text(hit: Option<(&str, LayerHit)>) -> String {
+/// The helper readout line; `hit` is the layer's name, its index in the stack, and the cell.
+fn helper_text(hit: Option<(&str, usize, IVec2)>) -> String {
     match hit {
-        Some((layer_name, hit)) => format!(
+        Some((layer_name, layer_index, cell)) => format!(
             "Helper: {} {},{} layer {}",
             layer_label(layer_name),
-            hit.cell.x,
-            hit.cell.y,
-            hit.layer_index
+            cell.x,
+            cell.y,
+            layer_index
         ),
         None => "Helper: none".to_owned(),
     }
@@ -362,7 +357,11 @@ fn show_helper_readout(
     let position = latest_pointer_position(&pointers);
     let hit = position.and_then(|point| pointer.topmost_layer_at(stack, point));
     let hit_with_name = hit
-        .map(|hit| names.get(hit.layer).map(|name| (name.as_str(), hit)))
+        .map(|hit| {
+            names
+                .get(hit.layer)
+                .map(|name| (name.as_str(), hit.layer_index, hit.cell))
+        })
         .transpose()?;
     rows.write(ReadoutRow {
         row: HELPER_ROW,
@@ -419,13 +418,8 @@ mod tests {
 
     #[test]
     fn the_helper_line_names_layer_cell_and_index() {
-        let hit = LayerHit {
-            layer: Entity::PLACEHOLDER,
-            layer_index: 1,
-            cell: IVec2::new(7, 3),
-        };
         assert_eq!(
-            helper_text(Some(("Pointer picking text", hit))),
+            helper_text(Some(("Pointer picking text", 1, IVec2::new(7, 3)))),
             "Helper: text 7,3 layer 1"
         );
         assert_eq!(helper_text(None), "Helper: none");

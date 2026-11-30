@@ -1,9 +1,8 @@
 //! The two generated fonts of the atlas stress scene. Both draw only the characters from
 //! U+4E00 up, so everything below comes from the Saiksistt fallback.
 
+use asciibevy::{GlyphGenerator, GlyphPixels};
 use bevy::prelude::*;
-
-use crate::terminal::{GlyphGenerator, GlyphPixels};
 
 /// The first code point either generator draws.
 pub const FIRST_GENERATED_CODE_POINT: u32 = 0x4E00;

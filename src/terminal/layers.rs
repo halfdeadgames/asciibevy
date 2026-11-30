@@ -47,10 +47,6 @@ pub struct LayerOffset {
 
 impl LayerOffset {
     /// An offset of `pixels`, x right and y down.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn new(pixels: Vec2) -> Self {
         Self { pixels }
     }

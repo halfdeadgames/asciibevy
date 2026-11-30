@@ -31,6 +31,13 @@
 //! `{"command":"click","at":{"target":"grid_cell","grid":"Demo menu","row":6,"column":3}}` clicks
 //! the screen center of that cell.
 
+use asciibevy::{
+    dev::{
+        CellEffectZoneData, FontAtlas, FontAtlases, RenderedAtlasStates, TextureSize, drawn_cells,
+        layer_offset_effective_pixels,
+    },
+    prelude::*,
+};
 use bevy::{
     color::ColorToPacked as _,
     prelude::*,
@@ -39,11 +46,6 @@ use bevy::{
 use bevy_input_driver::InputDriverAppExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-use crate::terminal::{
-    CellEffectZoneData, FontAtlas, FontAtlases, GlyphFonts, GridFont, GridStack, LayerOffset,
-    MapView, RenderedAtlasStates, TerminalGrid, TextureSize, drawn_cells,
-};
 
 /// Registers the grid text check and BRP method with the input driver.
 pub struct DriveChecksPlugin;
@@ -591,7 +593,7 @@ fn grid_cell_target(
         .get(font)
         .ok_or_else(|| format!("font \"{}\" is not loaded yet", font.name()))?;
     // The offset is x right and y down, while the grid's local space has y up.
-    let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
+    let offset = offset.map_or(Vec2::ZERO, layer_offset_effective_pixels);
     let local = cell_center_offset(loaded.cell_size(), arguments.row, arguments.column)
         + Vec3::new(offset.x, -offset.y, 0.0);
     let world = grid_transform.transform_point(local);

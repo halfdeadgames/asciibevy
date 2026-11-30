@@ -76,10 +76,6 @@ use super::{
 /// This is flat 2D math: the point is taken to lie at the layer's own z, which is right for a layer
 /// that faces the camera. The picking backend and [`GridPointer`]'s layer methods instead
 /// intersect the camera ray with the layer's plane, so they also handle tilted layers.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 pub fn layer_point_from_world(grid_transform: &GlobalTransform, world_point: Vec2) -> Vec2 {
     layer_point_at_position(
         grid_transform,
@@ -743,8 +739,9 @@ mod tests {
 
     use super::*;
     use crate::terminal::{
-        FontAtlases, GridCanvas,
+        GridCanvas,
         font::{GlyphAtlasSettings, load_glyph_fonts},
+        font_atlas::FontAtlases,
         glyph_generator::GeneratedFontRegistrations,
         glyph_sheet::GlyphSheetRegistrations,
     };

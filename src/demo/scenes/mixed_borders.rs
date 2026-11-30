@@ -1,17 +1,13 @@
 //! Boxes whose lines meet in different styles.
 
+use asciibevy::prelude::*;
 use bevy::prelude::*;
-use bevy_save_state::Saved;
 
 use super::{
     JUNCTION_STYLES, draw_scene_box, draw_scene_horizontal_line, draw_scene_vertical_line,
 };
-use crate::{
-    demo::{BOX_PAINT, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, LineStyle,
-        TerminalGrid, TextOverlay,
-    },
+use crate::demo::{
+    BOX_PAINT, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::MixedBorders);
@@ -195,7 +191,7 @@ fn draw_mixed_corner_box(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::GridFont;
+    use asciibevy::GridFont;
 
     const PLAIN_CORNERS: &str = "┌┍┎┏┐┑┒┓└┕┖┗┘┙┚┛╒╓╔╕╖╗╘╙╚╛╜╝";
     const CUSTOM_FIRST: u32 = 0xF_0000;

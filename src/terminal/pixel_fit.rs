@@ -17,10 +17,6 @@ use super::font::{GlyphFonts, GridFont};
 
 /// The result of fitting a grid of cells into a window at a whole-number scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 pub struct WholeScaleFit {
     scale: u32,
     cells: UVec2,
@@ -28,10 +24,6 @@ pub struct WholeScaleFit {
     leftover_pixels: UVec2,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 impl WholeScaleFit {
     /// How many screen pixels one glyph pixel covers on each side. Always 1 or more.
     pub fn scale(&self) -> u32 {
@@ -65,10 +57,6 @@ impl WholeScaleFit {
 ///
 /// A minimum of 0 on an axis counts as 1. Returns `None` when a cell size is 0 on either axis,
 /// when the window is empty, or when even scale 1 does not fit the minimum.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 pub fn largest_whole_scale(
     available_pixels: UVec2,
     cell_size: UVec2,
@@ -108,10 +96,6 @@ pub fn largest_whole_scale(
 /// first to get the biggest text that fits.
 ///
 /// Fonts that `fonts` does not have (failed to load or never registered) are skipped.
-#[expect(
-    dead_code,
-    reason = "public API that no game code uses yet; tests use first_fitting_by_cell_size"
-)]
 pub fn first_fitting_font(
     ladder: &[GridFont],
     fonts: &GlyphFonts,
@@ -127,10 +111,6 @@ pub fn first_fitting_font(
 }
 
 /// [`first_fitting_font`] with the cell size lookup passed in, so tests need no loaded fonts.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "public API that no game code uses yet")
-)]
 fn first_fitting_by_cell_size(
     ladder: &[GridFont],
     cell_size_of: impl Fn(&GridFont) -> Option<UVec2>,

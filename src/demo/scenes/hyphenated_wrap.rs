@@ -5,16 +5,10 @@
 
 use std::fmt;
 
+use asciibevy::{BreakMode, prelude::*, save_state::SaveStateAppExt};
 use bevy::prelude::*;
-use bevy_save_state::{SaveStateAppExt, Saved};
 
-use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
-    terminal::{
-        BreakMode, Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridWriter, TerminalGrid, TextLine, TextOverlay, WrapLayout, WrapRules,
-    },
-};
+use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::Hyphenation);
 const NAME: &str = "Hyphenation";

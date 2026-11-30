@@ -10,14 +10,14 @@
 //!
 //! [`SubCellCanvas::stamp_onto`] writes one character per cell that has a dot. The fonts draw those
 //! characters themselves: every font gets generated glyphs for them at load (see the `dot_shape`
-//! field in [`GlyphSheetLayout`](super::glyph_sheet::GlyphSheetLayout)).
+//! field in [`GlyphSheetLayout`](super::GlyphSheetLayout)).
 //!
 //! # Bit order
 //!
 //! Inside a cell, dots are numbered row by row, left to right: bit 0 is the top-left dot, bit 1 the
 //! one right of it, bit 2 the left dot of the second row, and so on. Quadrants, square-font dots,
 //! and octants use that order directly. Braille uses Unicode's own order, which
-//! [`pattern_character`] converts.
+//! the library converts for you.
 
 use bevy::prelude::*;
 
@@ -392,7 +392,7 @@ pub enum SubCellMode {
 /// docs (bit 0 top left, bit 1 the dot right of it, then the next row). Bits past the grid's
 /// dot count are ignored. A `Dots` cell with no bits is the blank Braille or square-font dot
 /// character, and a `Blocks` cell with no bits is a space.
-pub fn pattern_character(grid: SubCellGrid, mode: SubCellMode, bits: u8) -> char {
+pub(crate) fn pattern_character(grid: SubCellGrid, mode: SubCellMode, bits: u8) -> char {
     match (mode, grid) {
         (SubCellMode::Dots, SubCellGrid::TwoByFour) => {
             BRAILLE_CHARACTERS[usize::from(braille_bits(bits))]
@@ -454,10 +454,6 @@ impl SubCellCanvas {
     }
 
     /// Width and height of the canvas in cells.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn size_in_cells(&self) -> UVec2 {
         self.size_in_cells
     }
@@ -468,10 +464,6 @@ impl SubCellCanvas {
     }
 
     /// The dot layout of each cell.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn grid(&self) -> SubCellGrid {
         self.grid
     }
@@ -499,10 +491,6 @@ impl SubCellCanvas {
     }
 
     /// Turns the dot at `position` off. A position outside the canvas does nothing.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn clear_dot(&mut self, position: IVec2) {
         if let Some((index, mask)) = self.locate(position) {
             self.cell_bits[index] &= !mask;
@@ -510,20 +498,12 @@ impl SubCellCanvas {
     }
 
     /// Whether the dot at `position` is on. A position outside the canvas gives `false`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn dot(&self, position: IVec2) -> bool {
         self.locate(position)
             .is_some_and(|(index, mask)| self.cell_bits[index] & mask != 0)
     }
 
     /// Turns every dot off.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn clear(&mut self) {
         self.cell_bits.fill(0);
     }

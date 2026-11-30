@@ -174,10 +174,6 @@ impl TextOverlay {
     }
 
     /// The text canvas alone, in text columns, without its font.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn into_canvas(self) -> GridCanvas {
         self.canvas
     }
