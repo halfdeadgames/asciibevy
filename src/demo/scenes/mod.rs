@@ -14,6 +14,7 @@ mod font_cycle;
 mod hyphenated_wrap;
 mod junction_gallery;
 mod layer_color_effects;
+mod layer_panels;
 mod layer_placement;
 mod layer_stack;
 mod line_styles;
@@ -91,5 +92,6 @@ impl Plugin for ScenesPlugin {
         true_type_font::register(app);
         camera_framing::register(app);
         subcell_drawing::register(app);
+        layer_panels::register(app);
     }
 }

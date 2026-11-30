@@ -11,7 +11,10 @@ use bevy::{
 };
 use bevy_save_state::SaveStateAppExt;
 
-use super::{cell_layout::CellUnits, stack::place_stack_layers};
+use super::{
+    LayerBounds, cell_layout::CellUnits, layer_bounds::bounds_offset_pixels,
+    stack::place_stack_layers,
+};
 
 /// Turns layer points (origin at the layer's top-left corner, y down) into the y-up space of
 /// the transform, and back. It is its own inverse.
@@ -326,9 +329,16 @@ type ParallaxCameraFilter = (With<Camera2d>, Without<LayerPlacement>);
 
 /// Writes the `Transform` of every layer with a [`LayerPlacement`], only when it changed.
 ///
-/// A layer with a cell offset whose cell unit is not known is skipped, with one warning.
+/// A layer with [`LayerBounds`] is moved by the bounds' position too, added to the placement's
+/// offset. A layer with a cell offset or bounds whose cell unit is not known is skipped, with one
+/// warning.
 pub(super) fn apply_layer_placements(
-    mut layers: Query<(Entity, &LayerPlacement, &mut Transform)>,
+    mut layers: Query<(
+        Entity,
+        &LayerPlacement,
+        Option<&LayerBounds>,
+        &mut Transform,
+    )>,
     cameras: Query<(&Name, &Transform), ParallaxCameraFilter>,
     units: CellUnits,
     mut layers_warned: Local<EntityHashSet>,
@@ -336,8 +346,8 @@ pub(super) fn apply_layer_placements(
 ) {
     layers_warned.retain(|&layer| layers.contains(layer));
     units_warned.retain(|&layer| layers.contains(layer));
-    for (layer, placement, mut transform) in &mut layers {
-        let cell_size = if placement.offset_in_cells() == IVec2::ZERO {
+    for (layer, placement, bounds, mut transform) in &mut layers {
+        let cell_size = if placement.offset_in_cells() == IVec2::ZERO && bounds.is_none() {
             units_warned.remove(&layer);
             UVec2::ZERO
         } else if let Some(cell_size) = units.layer_unit(layer) {
@@ -346,8 +356,8 @@ pub(super) fn apply_layer_placements(
         } else {
             if units_warned.insert(layer) {
                 warn!(
-                    "Layer {layer} has a cell offset, but its cell size is not known (is its \
-                     font loaded?); the layer is not placed"
+                    "Layer {layer} has a cell offset or bounds, but its cell size is not known \
+                     (is its font loaded?); the layer is not placed"
                 );
             }
             continue;
@@ -382,7 +392,11 @@ pub(super) fn apply_layer_placements(
             }
         };
         let parts = placement_transform(placement, camera_translation, cell_size);
-        let translation = parts.translation.extend(transform.translation.z);
+        // The bounds' corner is not zoomed or turned: it is where the layer's own corner starts.
+        let bounds_offset = bounds.map_or(Vec2::ZERO, |bounds| {
+            flip_vertical(bounds_offset_pixels(bounds, cell_size))
+        });
+        let translation = (parts.translation + bounds_offset).extend(transform.translation.z);
         let rotation = Quat::from_rotation_z(parts.rotation);
         let scale = Vec3::new(parts.scale, parts.scale, 1.0);
         if transform.translation != translation

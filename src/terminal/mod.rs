@@ -21,6 +21,7 @@ mod grid;
 mod grid_material;
 mod growing_atlas;
 mod hyphenation;
+mod layer_bounds;
 mod layer_placement;
 mod layers;
 mod line;
@@ -65,6 +66,7 @@ pub use glyph_sheet::{
 pub(crate) use grid::DirtyCells;
 pub use grid::{Cell, GlyphTint, GridCanvas, GridError, GridWriter, GridWriterItem, TerminalGrid};
 pub use hyphenation::{HyphenationError, Hyphenator};
+pub use layer_bounds::{InPanel, LayerBounds, StackPanels};
 pub use layer_placement::LayerPlacement;
 pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
@@ -164,6 +166,7 @@ impl Plugin for TerminalPlugin {
             );
         stack::add_stack_systems(app);
         layer_placement::add_layer_placement_systems(app);
+        layer_bounds::add_layer_bounds_systems(app);
         cell_layout::add_cell_layout_systems(app);
         picking::add_picking_systems(app);
         effects::add_effect_systems(app);

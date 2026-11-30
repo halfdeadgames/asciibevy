@@ -142,6 +142,15 @@
 //! writing the layer's own `Transform`. Picking and the drive tools follow it. [`LayerOffset`]
 //! stays the sub-cell scroll of the drawn cells only.
 //!
+//! # Panels and clipping
+//!
+//! A [`LayerBounds`] on a stack layer puts the layer at a rectangle of stack cells and clips it
+//! there: pixels outside are not drawn and cannot be picked. The clip stays fixed while a
+//! [`LayerOffset`], a zoom, or a map scroll moves the content inside it, and a grid larger than
+//! its bounds is never resized. A [`StackPanels`] on the stack names rectangles, and an
+//! [`InPanel`] on a layer keeps its bounds equal to one of them, so several layers share one
+//! window that `StackPanels::set` moves as one.
+//!
 //! # Laying out in cells
 //!
 //! Callers give positions in cells and never look cell sizes up. Every [`TerminalGrid`] has a
@@ -208,7 +217,8 @@
 //! plugin also reports layers to Bevy's picking, so `PointerOver`, `PointerMove`, and
 //! `PointerClick` observers work on a layer entity; a [`LayerHit`] holds the hit rule's answer
 //! and the cell under it. [`layer_point_from_world`] and [`cell_at_layer_point`] are the same
-//! arithmetic as plain functions. Mouse and touch pointers both arrive through picking.
+//! arithmetic as plain functions. Mouse and touch pointers both arrive through picking. A point
+//! outside a layer's [`LayerBounds`] clip finds no cell on that layer, from every method.
 
 mod terminal;
 
@@ -238,8 +248,8 @@ pub mod prelude {
 
     // Layout
     pub use crate::{
-        GridCellSize, GridStack, GridStackCommands, LayerOffset, LayerPlacement, LayerPosition,
-        PlacedAtCell, StackCellFont,
+        GridCellSize, GridStack, GridStackCommands, InPanel, LayerBounds, LayerOffset,
+        LayerPlacement, LayerPosition, PlacedAtCell, StackCellFont, StackPanels,
     };
 
     // Text

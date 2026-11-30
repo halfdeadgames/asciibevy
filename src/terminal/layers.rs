@@ -36,9 +36,10 @@ pub(super) struct GridDrawing;
 /// the layer. Picking subtracts it, so the pointer still finds the cell it is over. A layer
 /// without this component has no offset.
 ///
-/// An offset uncovers up to one cell at the edges of the layer, where nothing is drawn. Until
-/// layer clipping exists, make the grid one cell larger than the visible area on every side.
-/// A non-finite offset counts as no offset.
+/// An offset uncovers up to one cell at the edges of the layer, where nothing is drawn. Give the
+/// layer a [`LayerBounds`](super::LayerBounds) or an [`InPanel`](super::InPanel) to clip it to the
+/// visible area, and make the grid one cell larger than that area on every side so the clip never
+/// shows an empty edge. A non-finite offset counts as no offset.
 #[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq)]
 #[reflect(Component, Default)]
 pub struct LayerOffset {

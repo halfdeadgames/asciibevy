@@ -7,11 +7,10 @@
 //! large one, then a small map (20 by 10 cells, smaller than the view) aligned to the start, the
 //! center, and the end of the view. The camera position is snapped to whole screen pixels.
 //!
-//! A layer zoomed past 1 draws farther right and down than the view, and no clipping exists yet,
-//! so an opaque panel with a clear hole over the view covers everything around the hole. The hole
-//! sits `HOLE_CELLS` cells in from the scene's corner so the zoomed margin cells, which reach
-//! left and up, stay under the panel. The map and its text sit at that cell with a
-//! `LayerPlacement` cell offset, so the scene does no pixel math for the layout.
+//! A layer zoomed past 1 draws farther right and down than the view, so a `LayerBounds` on the map
+//! clips it to the view. The view sits `HOLE_CELLS` cells in from the scene's corner, and the map
+//! and its text are put there by their bounds, so the scene does no pixel math for the layout. A
+//! black frame with a see-through window draws the border box and covers the rest of the screen.
 //!
 //! Mocks caller task R1 (a scrolling map window with a text readout).
 
@@ -33,12 +32,23 @@ const VIEW_ROWS: u32 = 24;
 const MARGIN_CELLS: u32 = 1;
 const GRID_COLUMNS: u32 = VIEW_COLUMNS + 2 * MARGIN_CELLS;
 const GRID_ROWS: u32 = VIEW_ROWS + 2 * MARGIN_CELLS;
-/// Cells from the scene's corner to the view. At zoom 3 the leftover pixels and the margin cell
-/// reach up to 31 pixels times 3 left and up of the view, which is under 6 cells of 16 pixels.
+/// Cells from the scene's corner to the view.
 const HOLE_CELLS: u32 = 6;
-/// The hole's top-left cell in the stack's cells.
-const HOLE_CELL: IVec2 = IVec2::splat(HOLE_CELLS.cast_signed());
-/// The panel is larger than the window so zoomed cells never show past its right and bottom.
+/// The view's bounds in stack cells: the map shows only here.
+const VIEW_BOUNDS: LayerBounds = LayerBounds::cells(
+    HOLE_CELLS.cast_signed(),
+    HOLE_CELLS.cast_signed(),
+    VIEW_COLUMNS,
+    VIEW_ROWS,
+);
+/// The text's bounds: the view and the readout rows below it.
+const TEXT_BOUNDS: LayerBounds = LayerBounds::cells(
+    HOLE_CELLS.cast_signed(),
+    HOLE_CELLS.cast_signed(),
+    VIEW_COLUMNS,
+    TEXT_ROWS,
+);
+/// The frame panel is larger than the window so zoomed cells never show past its edges.
 const PANEL_COLUMNS: u32 = 80;
 const PANEL_ROWS: u32 = 45;
 const FRAME_COLOR: Color = Color::srgb(0.6, 0.9, 1.0);
@@ -201,7 +211,7 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
         "Arrows: move   + and -: zoom   M: map and alignment",
     );
     commands.insert_resource(CameraFramingDemo::default());
-    let mut placement = LayerPlacement::new().with_offset_in_cells(HOLE_CELL);
+    let mut placement = LayerPlacement::new();
     placement.set_whole_number_zoom(true);
     commands.spawn((
         Name::new(format!("{NAME} stack")),
@@ -217,6 +227,7 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
                 CameraFramingGrid,
                 MapView::new(IVec2::ZERO),
                 placement,
+                VIEW_BOUNDS,
             ),
             (
                 Name::new(format!("{NAME} frame")),
@@ -227,14 +238,15 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
                 Name::new(format!("{NAME} text")),
                 text.into_layer(),
                 CameraFramingText,
-                LayerPlacement::new().with_offset_in_cells(HOLE_CELL),
+                TEXT_BOUNDS,
             ),
         ],
     ));
     Ok(())
 }
 
-/// An opaque panel with a clear hole over the view and a box line around the hole.
+/// An opaque black panel with a see-through window over the view and a box line around the
+/// window. The panel is larger than the screen so nothing shows past its edges.
 fn build_frame() -> GridCanvas {
     let mut canvas = GridCanvas::new(
         PANEL_COLUMNS,

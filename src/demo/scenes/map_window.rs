@@ -4,9 +4,10 @@
 //! move a camera point in pixels, and `follow_camera` turns it into a whole-cell origin plus a
 //! sub-cell `LayerOffset`, so the map scrolls smoothly. Each frame the scene fills only the grid
 //! cells that the scroll uncovered. The grid is one cell larger than the view on every side,
-//! because the offset uncovers up to one cell at the edges and no clipping exists yet. The text
-//! layer shows the origin, the offset, and the map cell under the pointer (`map_cell_at`). The
-//! map and the text layer sit two cells in from the frame with a `LayerPlacement` cell offset.
+//! because the offset uncovers up to one cell at the edges; a `LayerBounds` clips the map and the
+//! text layer to the view, so the extra cells never show. The text layer shows the origin, the
+//! offset, and the map cell under the pointer (`map_cell_at`). The bounds put both layers two
+//! cells in from the corner, and a black frame with a see-through window draws the border box.
 //!
 //! Mocks caller task R1 (a scrolling map window with a text readout).
 
@@ -27,15 +28,17 @@ const VIEW_ROWS: u32 = 20;
 const MARGIN_CELLS: u32 = 1;
 const GRID_COLUMNS: u32 = VIEW_COLUMNS + 2 * MARGIN_CELLS;
 const GRID_ROWS: u32 = VIEW_ROWS + 2 * MARGIN_CELLS;
-/// Cells the frame covers around the view: the map's margin and sub-cell edges, with the box
-/// border on the innermost one.
+/// Cells between the scene's corner and the view; the border box sits on the innermost one.
 const FRAME_MARGIN_CELLS: u32 = 2;
 const FRAME_COLUMNS: u32 = VIEW_COLUMNS + 2 * FRAME_MARGIN_CELLS;
 const FRAME_ROWS: u32 = VIEW_ROWS + 2 * FRAME_MARGIN_CELLS;
-/// The map draws up to two cells beyond the view (the margin plus the offset's leftover). The map
-/// and its text sit that many cells right of and below the scene's corner, so no map pixel
-/// reaches the scene header, and the frame at the corner covers the margin.
-const MAP_CELL: IVec2 = IVec2::splat(FRAME_MARGIN_CELLS.cast_signed());
+/// The view's bounds in stack cells: the map and its text show only here.
+const VIEW_BOUNDS: LayerBounds = LayerBounds::cells(
+    FRAME_MARGIN_CELLS.cast_signed(),
+    FRAME_MARGIN_CELLS.cast_signed(),
+    VIEW_COLUMNS,
+    VIEW_ROWS,
+);
 const FRAME_COLOR: Color = Color::srgb(0.6, 0.9, 1.0);
 const PANEL_COLOR: Color = Color::BLACK;
 /// How fast the arrow keys move the camera, in map pixels per second.
@@ -114,7 +117,7 @@ fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
                 DRAWING_FONT,
                 MapWindowGrid,
                 MapView::new(IVec2::ZERO),
-                LayerPlacement::new().with_offset_in_cells(MAP_CELL),
+                VIEW_BOUNDS,
             ),
             // Not hoverable and not blocking, so `map_cell_at` and picking reach the map below.
             (
@@ -127,15 +130,15 @@ fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
                 Name::new(format!("{NAME} text")),
                 text.into_layer(),
                 MapWindowText,
-                LayerPlacement::new().with_offset_in_cells(MAP_CELL),
+                VIEW_BOUNDS,
             ),
         ],
     ));
     Ok(())
 }
 
-/// An opaque panel with a clear hole over the view and a box line around the hole. Its layer is
-/// offset so the hole lines up with the view, and it hides the map's margin cells and edges.
+/// An opaque black ring around the view with a box line on its inner edge. The view window inside
+/// the box is see-through, so the clipped map shows there.
 fn build_frame() -> GridCanvas {
     let mut canvas = GridCanvas::new(
         FRAME_COLUMNS,

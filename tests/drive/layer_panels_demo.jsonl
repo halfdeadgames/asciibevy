@@ -1,0 +1,31 @@
+{"command":"wait_until_drawn"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":6,"column":1,"length":14},"equals":"> Layer panels"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"screenshot","path":"screenshots/layer_panels/01-start.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/layer_panels/02-moved-one.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/layer_panels/03-moved-limit.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

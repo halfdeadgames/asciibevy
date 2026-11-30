@@ -29,10 +29,19 @@ struct GridEffects {
     screen_effect: GridLayerEffect,
 }
 
+// Keep in sync with GridMaterialClip in grid_material.rs.
+struct GridClip {
+    world_to_stack: mat4x4<f32>,
+    // Left, top, right, and bottom in stack pixels, y down. Right and bottom are outside.
+    rectangle: vec4<f32>,
+    enabled: u32,
+}
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var atlas: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var cell_data: texture_2d<u32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> settings: GridSettings;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> effects: GridEffects;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> clip: GridClip;
 
 const MINIMUM_VISIBLE_ALPHA: f32 = 0.001;
 
@@ -94,6 +103,14 @@ fn apply_effect(color: vec4<f32>, effect: GridEffect) -> vec4<f32> {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    if (clip.enabled != 0u) {
+        let stack_point = (clip.world_to_stack * vec4<f32>(in.world_position.xyz, 1.0)).xy;
+        let stack_pixel = vec2<f32>(stack_point.x, -stack_point.y);
+        if (any(stack_pixel < clip.rectangle.xy) || any(stack_pixel >= clip.rectangle.zw)) {
+            discard;
+        }
+    }
+
     let grid_size = textureDimensions(cell_data, 0);
     let grid_position = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(grid_size);
     let cell = clamp(vec2<u32>(floor(grid_position)), vec2<u32>(0u), grid_size - vec2<u32>(1u));

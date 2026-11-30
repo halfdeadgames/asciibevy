@@ -108,6 +108,32 @@ impl GridMaterialEffects {
     };
 }
 
+/// The clip of one drawing: a rectangle in stack pixels outside of which nothing is drawn.
+///
+/// The shader turns a fragment's world position into stack pixels with `world_to_stack` (x right,
+/// y up, in world units), flips y so it grows down like layer pixels, and discards the fragment
+/// when it is outside `rectangle`. Only a `mat4x4`, a `vec4`, and a `u32` are used, so the layout
+/// is the same under WebGL2's uniform rules.
+#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridMaterialClip {
+    /// The inverse of the stack's world transform.
+    pub(crate) world_to_stack: Mat4,
+    /// Left, top, right, and bottom edges in stack pixels, y down. The right and bottom edges
+    /// are outside.
+    pub(crate) rectangle: Vec4,
+    /// 1 when the clip applies, 0 when the drawing is not clipped.
+    pub(crate) enabled: u32,
+}
+
+impl GridMaterialClip {
+    /// The clip that never discards.
+    pub(crate) const NONE: Self = Self {
+        world_to_stack: Mat4::IDENTITY,
+        rectangle: Vec4::ZERO,
+        enabled: 0,
+    };
+}
+
 /// Draws one grid: each cell's background, then its glyph tinted with the foreground color.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub(crate) struct GridMaterial {
@@ -123,6 +149,9 @@ pub(crate) struct GridMaterial {
     /// The color effects applied to the drawn pixels.
     #[uniform(3)]
     pub(crate) effects: GridMaterialEffects,
+    /// The rectangle the drawing is clipped to, if its layer has bounds.
+    #[uniform(4)]
+    pub(crate) clip: GridMaterialClip,
 }
 
 impl GridMaterial {
@@ -139,6 +168,7 @@ impl GridMaterial {
             cell_data,
             settings: GridMaterialSettings::new(layout, glyph_count),
             effects: GridMaterialEffects::NEUTRAL,
+            clip: GridMaterialClip::NONE,
         }
     }
 

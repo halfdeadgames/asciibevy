@@ -62,8 +62,8 @@ use bevy::{
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    Cell, GlyphFonts, GridFont, GridStack, LayerEffect, LayerOffset, MapView, TerminalGrid,
-    effects::EffectHiding,
+    Cell, GlyphFonts, GridFont, GridStack, LayerBounds, LayerEffect, LayerOffset, MapView,
+    TerminalGrid, effects::EffectHiding, layer_bounds::LayerClips,
 };
 
 /// The position of `world_point` on a layer, in pixels from the layer's top-left corner, with y
@@ -167,6 +167,7 @@ struct HitLayer {
     pickable: Option<&'static Pickable>,
     offset: Option<&'static LayerOffset>,
     effect: Option<&'static LayerEffect>,
+    bounds: Option<&'static LayerBounds>,
 }
 
 /// The deepest chain of ancestors [`LayerVisibility`] follows; deeper counts as visible, which
@@ -204,18 +205,28 @@ impl LayerVisibility<'_, '_> {
 
 impl HitLayerItem<'_, '_> {
     /// How the layer takes part at `layer_point` (pixels from its corner, y down), or `None` when
-    /// it is hidden, ignored, draws nothing there, its effects make it fully transparent, or its
-    /// font is not loaded.
+    /// it is hidden, ignored, draws nothing there, its effects make it fully transparent, its
+    /// font is not loaded, or `world_position` (where the ray crosses the layer) lies outside the
+    /// layer's [`LayerBounds`] clip.
     fn contact_at(
         &self,
         visibility: &LayerVisibility,
         effect_hiding: &EffectHiding,
         fonts: &GlyphFonts,
+        clips: &LayerClips,
         layer_point: Vec2,
+        world_position: Vec3,
     ) -> Option<LayerContact> {
         if !visibility.is_visible(self.entity)
             || effect_hiding.hides_layer(self.effect, self.parent)
         {
+            return None;
+        }
+        // A clip that cannot be known yet (font not loaded) draws unclipped, so it picks that way.
+        let clip = self
+            .bounds
+            .and_then(|bounds| clips.clip_for(self.entity, bounds));
+        if clip.is_some_and(|clip| !clip.contains(world_position)) {
             return None;
         }
         let pickable = self.pickable.copied().unwrap_or_default();
@@ -321,6 +332,7 @@ pub struct GridPointer<'w, 's> {
     visibility: LayerVisibility<'w, 's>,
     effect_hiding: EffectHiding<'w, 's>,
     stack_layers: StackLayers<'w, 's>,
+    clips: LayerClips<'w, 's>,
     fonts: Res<'w, GlyphFonts>,
 }
 
@@ -380,8 +392,8 @@ impl GridPointer<'_, '_> {
 
     /// The map cell under `viewport_point` on the layer `grid`, for a layer with a [`MapView`].
     /// `None` when the layer has no map view, the point is outside the layer, or the point cannot
-    /// be placed (see [`Self::cell_at`]). With a layer offset the outer cells that the offset
-    /// uncovers are still reported, because no clipping exists yet.
+    /// be placed (see [`Self::cell_at`]). A point outside the layer's [`LayerBounds`] clip gives
+    /// `None`, so the cells that an offset pushes outside the clip are not reported.
     pub fn map_cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<IVec2> {
         let view = self.map_views.get(grid).ok()?;
         self.cell_at(grid, viewport_point)
@@ -390,8 +402,8 @@ impl GridPointer<'_, '_> {
 
     /// The cell of `grid` under `viewport_point`, whether or not that cell draws anything. It is
     /// the cell where the camera's ray crosses the layer, so a tilted layer gives the cell the
-    /// ray hits, and `None` when the layer is outside the camera's near to far range or seen
-    /// edge-on.
+    /// ray hits, and `None` when the layer is outside the camera's near to far range, seen
+    /// edge-on, or the point is outside the layer's [`LayerBounds`] clip.
     pub fn cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<IVec2> {
         self.cell_on_ray(grid, &self.camera_ray(viewport_point)?)
     }
@@ -424,27 +436,40 @@ impl GridPointer<'_, '_> {
     pub fn cell_at_hit(&self, grid: Entity, hit: &HitData) -> Option<IVec2> {
         let position = hit.position?;
         self.cell_with(grid, |transform| {
-            Some(layer_point_at_position(transform, position))
+            Some((layer_point_at_position(transform, position), position))
         })
     }
 
     fn cell_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<IVec2> {
         self.cell_with(grid, |transform| {
-            layer_plane_hit(ray.ray, ray.length, transform).map(|plane_hit| plane_hit.layer_point)
+            layer_plane_hit(ray.ray, ray.length, transform)
+                .map(|plane_hit| (plane_hit.layer_point, plane_hit.position))
         })
     }
 
-    /// The cell of `grid` under the point that `layer_point` finds from the layer's transform.
+    /// The cell of `grid` under the point that `point` finds from the layer's transform: the
+    /// layer point and the world position. `None` when the world position is outside the layer's
+    /// [`LayerBounds`] clip.
     fn cell_with(
         &self,
         grid: Entity,
-        layer_point: impl FnOnce(&GlobalTransform) -> Option<Vec2>,
+        point: impl FnOnce(&GlobalTransform) -> Option<(Vec2, Vec3)>,
     ) -> Option<IVec2> {
         let (transform, terminal_grid, font, offset) = self.geometry.get(grid).ok()?;
+        let (layer_point, world_position) = point(transform)?;
+        let clip = self
+            .layers
+            .get(grid)
+            .ok()
+            .and_then(|layer| layer.bounds)
+            .and_then(|bounds| self.clips.clip_for(grid, bounds));
+        if clip.is_some_and(|clip| !clip.contains(world_position)) {
+            return None;
+        }
         let cell_size = self.fonts.get(font)?.cell_size();
         let offset = offset.map_or(Vec2::ZERO, LayerOffset::effective_pixels);
         cell_at_layer_point(
-            point_on_drawing(layer_point(transform)?, offset),
+            point_on_drawing(layer_point, offset),
             cell_size,
             terminal_grid.width(),
             terminal_grid.height(),
@@ -458,7 +483,9 @@ impl GridPointer<'_, '_> {
             &self.visibility,
             &self.effect_hiding,
             &self.fonts,
+            &self.clips,
             plane_hit.layer_point,
+            plane_hit.position,
         )
     }
 
@@ -621,6 +648,7 @@ struct PickableGridLayers<'w, 's> {
     visibility: LayerVisibility<'w, 's>,
     effect_hiding: EffectHiding<'w, 's>,
     stack_layers: StackLayers<'w, 's>,
+    clips: LayerClips<'w, 's>,
     fonts: Res<'w, GlyphFonts>,
 }
 
@@ -638,7 +666,9 @@ fn picks_at(view: &PickingView, grid_layers: &PickableGridLayers) -> Vec<(Entity
                 &grid_layers.visibility,
                 &grid_layers.effect_hiding,
                 &grid_layers.fonts,
+                &grid_layers.clips,
                 plane_hit.layer_point,
+                plane_hit.position,
             )?;
             let hit = hit_data(
                 view.entity,
@@ -739,7 +769,7 @@ mod tests {
 
     use super::*;
     use crate::terminal::{
-        GridCanvas,
+        GridCanvas, StackCellFont,
         font::{GlyphAtlasSettings, load_glyph_fonts},
         font_atlas::FontAtlases,
         glyph_generator::GeneratedFontRegistrations,
@@ -1333,6 +1363,57 @@ mod tests {
             })
         );
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_point_outside_the_layers_bounds_misses_it_and_hits_the_layer_below() {
+        let mut world = world_with_fonts();
+        let stack = world
+            .spawn((
+                GridStack,
+                StackCellFont::new(GridFont::SAIKSISTT_8X16),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let bottom = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let clipped = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        world
+            .entity_mut(clipped)
+            .insert(LayerBounds::cells(0, 0, 2, 3));
+        let hit_at = |world: &mut World, x| {
+            world
+                .run_system_once(move |pointer: GridPointer| {
+                    pointer
+                        .topmost_layer_on_ray(stack, &camera_ray_through(cell_center(x, 1)))
+                        .map(|hit| hit.layer)
+                })
+                .unwrap()
+        };
+        assert_eq!(hit_at(&mut world, 1), Some(clipped));
+        assert_eq!(hit_at(&mut world, 2), Some(bottom));
+        assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [clipped]);
+        assert_eq!(picked_layers(&mut world, cell_center(2, 1)), [bottom]);
+        let cells = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.cell_on_ray(clipped, &camera_ray_through(cell_center(1, 1))),
+                    pointer.cell_on_ray(clipped, &camera_ray_through(cell_center(2, 1))),
+                )
+            })
+            .unwrap();
+        assert_eq!(cells, (Some(IVec2::new(1, 1)), None));
     }
 
     #[test]

@@ -36,7 +36,9 @@ const HELP_TEXT_WITH_ESCAPE: &str =
 const BREADCRUMB_SEPARATOR: &str = " > ";
 const FRAME_COLOR: Color = Color::srgb(0.6, 0.9, 1.0);
 
-const HEADER_TOP_LEFT: Vec3 = Vec3::new(-640.0, 360.0, 0.0);
+/// The header draws above every scene layer (stacks start at z 0), so a scene never hides it
+/// and equal depths never leave the order to the renderer's tie-break.
+const HEADER_TOP_LEFT: Vec3 = Vec3::new(-640.0, 360.0, 0.5);
 // 135 columns of 8 pixels end at x = 1080 from the window's left edge, where the FPS overlay begins.
 const HEADER_COLUMNS: u32 = 135;
 const HEADER_FOREGROUND: Color = Color::WHITE;
@@ -144,10 +146,12 @@ pub enum DemoScene {
     CameraFraming,
     /// Curves, circles, and shapes drawn in dots and blocks smaller than a cell.
     SubCellDrawing,
+    /// Layers clipped to named panels of a stack, with a panel that the arrow keys move.
+    LayerPanels,
 }
 
 impl DemoScene {
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 32] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -179,6 +183,7 @@ impl DemoScene {
         Self::TrueTypeFont,
         Self::CameraFraming,
         Self::SubCellDrawing,
+        Self::LayerPanels,
     ];
 }
 
@@ -416,6 +421,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Map window", DemoScene::MapWindow),
                 scene("Layer placement and parallax", DemoScene::LayerPlacement),
                 scene("Camera framing", DemoScene::CameraFraming),
+                scene("Layer panels", DemoScene::LayerPanels),
             ],
         },
         MenuNode {
