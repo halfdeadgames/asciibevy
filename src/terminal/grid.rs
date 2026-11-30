@@ -14,6 +14,7 @@ use bevy::{
 };
 
 use super::{
+    cell_layout::GridCellSize,
     paint::CellPaint,
     text_paint::{PlacedCharacter, TextPaint},
 };
@@ -179,7 +180,7 @@ impl Default for Cell {
 /// savestate bypasses that, so the drawing code checks [`TerminalGrid::is_consistent`].
 #[derive(Component, Debug, Reflect)]
 #[reflect(Component)]
-#[require(DirtyCells)]
+#[require(DirtyCells, GridCellSize)]
 pub struct TerminalGrid {
     width: u32,
     height: u32,

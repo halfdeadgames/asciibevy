@@ -9,6 +9,12 @@
 //! degrees counterclockwise and clockwise, X and Z zoom in and out by a quarter, N switches
 //! whole-number zoom, and W, A, S, and D move the pivot by one cell without moving the picture.
 //! Every press is one step, so a scripted run gives the same values whatever the frame time.
+//!
+//! The layers are placed in cells with `LayerPlacement::with_offset_in_cells`; only the pivot and
+//! the half-cell nudge of the marker are pixels.
+//!
+//! Mocks caller tasks R1 (layers at cells of a screen) and W1 (a widget that is one layer at a
+//! cell).
 
 use std::{f32::consts::PI, fmt};
 
@@ -24,10 +30,13 @@ use crate::{
         OverlayFont, SCENE_TOP_LEFT, TextLayer, label, put_cell, stack_layer,
     },
     terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridStackCommands, GridWriter, LayerPlacement, LineStyle, TextLine,
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridCellSize,
+        GridStack, GridStackCommands, GridWriter, LayerPlacement, LineStyle, TextLine,
     },
 };
+
+/// The subject layer, kept apart from the pivot marker so both can hold a `LayerPlacement`.
+type SubjectOnly = (With<PlacementSubject>, Without<PlacementPivotMarker>);
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::LayerPlacement);
 const NAME: &str = "Layer placement";
@@ -38,14 +47,11 @@ const TEXT_NAME: &str = "Layer placement text";
 const CAMERA_NAME: &str = "Main camera";
 const COLUMNS: u32 = 78;
 const ROWS: u32 = 40;
-const CELL_SIZE: UVec2 = UVec2::new(16, 16);
 const SUBJECT_COLUMNS: u32 = 20;
 const SUBJECT_ROWS: u32 = 10;
 /// Where the subject's top-left cell sits in the stack, in cells.
-const SUBJECT_CELL: Vec2 = Vec2::new(30.0, 15.0);
+const SUBJECT_CELL: IVec2 = IVec2::new(30, 15);
 const START_PIVOT_CELL: IVec2 = IVec2::new(10, 5);
-/// Half a cell: the marker's offset puts its center, not its corner, on the pivot.
-const MARKER_HALF: Vec2 = Vec2::new(8.0, 8.0);
 const BACKGROUND_PARALLAX: f32 = 0.5;
 /// Extra background cells on every side: the camera's full travel (5 steps of 32 pixels), so the
 /// window stays covered at every camera position.
@@ -122,17 +128,27 @@ impl Default for LayerPlacementDemo {
 enum LayerPlacementSceneError {
     /// The window camera with [`CAMERA_NAME`] does not exist.
     CameraMissing,
+    /// The subject layer's font is not loaded, so its cell size is not known.
+    CellSizeUnknown,
 }
 
 impl fmt::Display for LayerPlacementSceneError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CameraMissing => write!(formatter, "no Camera2d is named {CAMERA_NAME}"),
+            Self::CellSizeUnknown => write!(formatter, "the subject layer's cell size is unknown"),
         }
     }
 }
 
 impl std::error::Error for LayerPlacementSceneError {}
+
+/// The cell size of a layer, or the scene error when its font is not loaded.
+fn known_cell_size(cell_size: &GridCellSize) -> Result<UVec2, LayerPlacementSceneError> {
+    cell_size
+        .get()
+        .ok_or(LayerPlacementSceneError::CellSizeUnknown)
+}
 
 /// Registers the layer placement scene.
 pub fn register(app: &mut App) {
@@ -172,8 +188,11 @@ fn spawn_layer_placement(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
          fixed on screen.",
     );
     commands.insert_resource(LayerPlacementDemo::default());
-    let start_pivot = START_PIVOT_CELL.as_vec2() * CELL_SIZE.as_vec2();
-    let subject_offset = SUBJECT_CELL * CELL_SIZE.as_vec2();
+    // The pivot is in pixels, so it needs the cell size once. The marker's cell part follows the
+    // subject; its pixel part (the pivot and the half-cell nudge) is set every frame by
+    // `follow_pivot_marker`, and starts at the same value here.
+    let cell_size = fonts.cell_size(&DRAWING_FONT)?.as_vec2();
+    let start_pivot = START_PIVOT_CELL.as_vec2() * cell_size;
     let mut stack = commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
@@ -184,21 +203,23 @@ fn spawn_layer_placement(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
     stack.push_layer((
         stack_layer(NAME, build_background()?, DRAWING_FONT),
         LayerPlacement::new()
-            .with_offset_in_cells(Vec2::splat(-(BACKGROUND_MARGIN_CELLS as f32)), CELL_SIZE)
+            .with_offset_in_cells(IVec2::splat(-BACKGROUND_MARGIN_CELLS.cast_signed()))
             .with_parallax(Vec2::splat(BACKGROUND_PARALLAX), CAMERA_NAME),
     ));
     stack.push_layer((
         stack_layer(SUBJECT_NAME, build_subject(), DRAWING_FONT),
         PlacementSubject,
         LayerPlacement::new()
-            .with_offset_in_cells(SUBJECT_CELL, CELL_SIZE)
+            .with_offset_in_cells(SUBJECT_CELL)
             .with_pivot(start_pivot),
     ));
     let marker = GridCanvas::new(1, 1, Cell::new('+', MARKER_FOREGROUND, Color::NONE));
     stack.push_layer((
         stack_layer(MARKER_NAME, marker, DRAWING_FONT),
         PlacementPivotMarker,
-        LayerPlacement::new().with_offset(subject_offset + start_pivot - MARKER_HALF),
+        LayerPlacement::new()
+            .with_offset_in_cells(SUBJECT_CELL)
+            .with_pixel_offset(start_pivot - cell_size / 2.0),
         Pickable::IGNORE,
     ));
     stack.push_layer((
@@ -276,7 +297,7 @@ fn pin_header(
             let corner = transform.translation.truncate();
             commands.entity(header).insert(
                 LayerPlacement::new()
-                    .with_offset(Vec2::new(corner.x, -corner.y))
+                    .with_pixel_offset(Vec2::new(corner.x, -corner.y))
                     .with_parallax(Vec2::ZERO, CAMERA_NAME),
             );
         }
@@ -362,7 +383,7 @@ fn step_rotation_and_zoom(
 fn step_pivot(
     keys: Res<ButtonInput<KeyCode>>,
     mut demo: ResMut<LayerPlacementDemo>,
-    mut subjects: Query<&mut LayerPlacement, With<PlacementSubject>>,
+    mut subjects: Query<(&mut LayerPlacement, &GridCellSize), With<PlacementSubject>>,
 ) -> Result {
     let mut step = IVec2::ZERO;
     if keys.just_pressed(KeyCode::KeyA) {
@@ -385,29 +406,36 @@ fn step_pivot(
     if pivot_cell == demo.pivot_cell {
         return Ok(());
     }
-    let Some(mut subject) = present(subjects.single_mut())? else {
+    let Some((mut subject, cell_size)) = present(subjects.single_mut())? else {
         return Ok(());
     };
-    subject.move_pivot(pivot_cell.as_vec2() * CELL_SIZE.as_vec2());
+    let cell_size = known_cell_size(cell_size)?;
+    subject.move_pivot(pivot_cell.as_vec2() * cell_size.as_vec2());
     demo.pivot_cell = pivot_cell;
     Ok(())
 }
 
 /// Puts the cross where the subject's pivot is drawn: the pivot plus the offset, whatever the
-/// rotation and zoom.
+/// rotation and zoom. The marker shares the subject's cell offset, and its pixel offset adds the
+/// pivot and moves the cross half a cell back, so its center, not its corner, is on the pivot.
 fn follow_pivot_marker(
-    subjects: Query<&LayerPlacement, (With<PlacementSubject>, Without<PlacementPivotMarker>)>,
+    subjects: Query<(&LayerPlacement, &GridCellSize), SubjectOnly>,
     mut markers: Query<&mut LayerPlacement, With<PlacementPivotMarker>>,
 ) -> Result {
-    let Some(subject) = present(subjects.single())? else {
+    let Some((subject, cell_size)) = present(subjects.single())? else {
         return Ok(());
     };
     let Some(mut marker) = present(markers.single_mut())? else {
         return Ok(());
     };
-    let target = subject.offset() + subject.pivot() - MARKER_HALF;
-    if marker.offset() != target {
-        marker.set_offset(target);
+    let half_cell = known_cell_size(cell_size)?.as_vec2() / 2.0;
+    let cells = subject.offset_in_cells();
+    let pixels = subject.pixel_offset() + subject.pivot() - half_cell;
+    if marker.offset_in_cells() != cells {
+        marker.set_offset_in_cells(cells);
+    }
+    if marker.pixel_offset() != pixels {
+        marker.set_pixel_offset(pixels);
     }
     Ok(())
 }
@@ -466,8 +494,8 @@ fn zoom_text(placement: &LayerPlacement) -> String {
     )
 }
 
-fn pivot_text(placement: &LayerPlacement) -> String {
-    let (pivot, offset) = (placement.pivot(), placement.offset());
+fn pivot_text(placement: &LayerPlacement, cell_size: UVec2) -> String {
+    let (pivot, offset) = (placement.pivot(), placement.total_pixel_offset(cell_size));
     format!(
         "Pivot {:.0}, {:.0} px, offset {:.1}, {:.1} px",
         pivot.x, pivot.y, offset.x, offset.y
@@ -476,12 +504,13 @@ fn pivot_text(placement: &LayerPlacement) -> String {
 
 fn write_readout(
     demo: Res<LayerPlacementDemo>,
-    subjects: Query<&LayerPlacement, With<PlacementSubject>>,
+    subjects: Query<(&LayerPlacement, &GridCellSize), With<PlacementSubject>>,
     mut text_layers: Query<GridWriter, With<PlacementText>>,
 ) -> Result {
-    let Some(subject) = present(subjects.single())? else {
+    let Some((subject, cell_size)) = present(subjects.single())? else {
         return Ok(());
     };
+    let cell_size = known_cell_size(cell_size)?;
     let Some(mut text_layer) = present(text_layers.single_mut())? else {
         return Ok(());
     };
@@ -489,7 +518,7 @@ fn write_readout(
         (CAMERA_ROW, camera_text(demo.camera_steps)),
         (ROTATION_ROW, rotation_text(subject)),
         (ZOOM_ROW, zoom_text(subject)),
-        (PIVOT_ROW, pivot_text(subject)),
+        (PIVOT_ROW, pivot_text(subject, cell_size)),
     ] {
         text_layer.write_truncated_text(
             TextLine::new(IVec2::new(READOUT_COLUMN, row), READOUT_WIDTH),
@@ -527,7 +556,11 @@ mod tests {
             zoom_text(&placement),
             "Zoom 1.50, drawn 2.00, whole-number zoom on"
         );
-        assert!(pivot_text(&placement).starts_with("Pivot 176, 80 px"));
+        let with_cells = placement.with_offset_in_cells(IVec2::new(1, 2));
+        assert_eq!(
+            pivot_text(&with_cells, UVec2::new(16, 16)),
+            "Pivot 176, 80 px, offset 16.0, 32.0 px"
+        );
     }
 
     #[test]

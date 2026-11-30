@@ -11,7 +11,7 @@ use bevy::{
 };
 use bevy_save_state::SaveStateAppExt;
 
-use super::stack::place_stack_layers;
+use super::{cell_layout::CellUnits, stack::place_stack_layers};
 
 /// Turns layer points (origin at the layer's top-left corner, y down) into the y-up space of
 /// the transform, and back. It is its own inverse.
@@ -26,10 +26,22 @@ fn finite_or(value: Vec2, fallback: Vec2) -> Vec2 {
 
 /// Where, how turned, and how big a grid layer is drawn.
 ///
-/// All points are layer pixels: the origin is the layer's top-left corner, x grows right and y
-/// grows down. A layer without this component keeps the `Transform` that its stack gives it. With
-/// it, the layer's `Transform` is written every frame from these values, except the z that the
-/// stack chose.
+/// The offset is a whole number of cells plus a pixel part for sub-cell movement (a smooth scroll
+/// or a nudge). The cells count x to the right and y down (negative cells move left or up), in
+/// the cell size of the layer's "stack cells" unit: a layer in a [`GridStack`](super::GridStack)
+/// counts cells in the stack's unit, which is the cell size of its
+/// [`StackCellFont`](super::StackCellFont) or else of the stack's bottom layer (so in that
+/// fallback case, reordering layers changes every cell offset). A half-width text layer on top
+/// moves with the layer below it, and a grid outside a stack counts in its own cell size (see
+/// [`GridCellSize`](super::GridCellSize)). The layer's z is never touched by this component.
+/// The total offset in pixels is `cells * cell unit + pixel part`. A layer whose cell part is not
+/// zero but whose cell unit is not known yet (its font is not loaded) is skipped and logs one
+/// warning.
+///
+/// The pivot and the pixel part are layer pixels: the origin is the layer's top-left corner, x
+/// grows right and y grows down. A layer without this component keeps the `Transform` that its
+/// stack gives it. With it, the layer's `Transform` is written every frame from these values,
+/// except the z that the stack chose.
 ///
 /// The drawn picture is the layer turned by the rotation and scaled by the zoom around the pivot,
 /// then moved by the offset. The pivot is a point of the picture, so the picture point at the
@@ -52,6 +64,10 @@ fn finite_or(value: Vec2, fallback: Vec2) -> Vec2 {
 #[derive(Component, Reflect, Clone, Debug, PartialEq)]
 #[reflect(Component, Default)]
 pub struct LayerPlacement {
+    /// The whole-cell part of the offset. Missing in savestates from before it existed.
+    #[reflect(default)]
+    offset_in_cells: IVec2,
+    /// The pixel part of the offset. It keeps the name `offset` so older savestates still load.
     offset: Vec2,
     pivot: Vec2,
     rotation: f32,
@@ -71,6 +87,7 @@ impl LayerPlacement {
     /// The identity placement: no offset, rotation, zoom, or parallax.
     pub const fn new() -> Self {
         Self {
+            offset_in_cells: IVec2::ZERO,
             offset: Vec2::ZERO,
             pivot: Vec2::ZERO,
             rotation: 0.0,
@@ -81,15 +98,18 @@ impl LayerPlacement {
         }
     }
 
-    /// This placement with the offset set to `offset` pixels, x right and y down.
-    pub const fn with_offset(mut self, offset: Vec2) -> Self {
-        self.offset = offset;
+    /// This placement with the pixel part of the offset set to `pixels`, x right and y down. It
+    /// adds to the cell part and is meant for sub-cell movement.
+    pub const fn with_pixel_offset(mut self, pixels: Vec2) -> Self {
+        self.offset = pixels;
         self
     }
 
-    /// This placement with the offset set to `cells` cells of `cell_size` pixels.
-    pub fn with_offset_in_cells(mut self, cells: Vec2, cell_size: UVec2) -> Self {
-        self.set_offset_in_cells(cells, cell_size);
+    /// This placement with the cell part of the offset set to `cells`, x right and y down. A cell
+    /// is the cell size of the layer's stack's bottom layer, or the layer's own cell size outside
+    /// a stack.
+    pub const fn with_offset_in_cells(mut self, cells: IVec2) -> Self {
+        self.offset_in_cells = cells;
         self
     }
 
@@ -137,19 +157,31 @@ impl LayerPlacement {
         self
     }
 
-    /// The offset in pixels, x right and y down.
-    pub const fn offset(&self) -> Vec2 {
+    /// The pixel part of the offset, x right and y down. The cell part is
+    /// [`offset_in_cells`](Self::offset_in_cells).
+    pub const fn pixel_offset(&self) -> Vec2 {
         self.offset
     }
 
-    /// Replaces the offset with `offset` pixels, x right and y down.
-    pub const fn set_offset(&mut self, offset: Vec2) {
-        self.offset = offset;
+    /// Replaces the pixel part of the offset with `pixels`, x right and y down.
+    pub const fn set_pixel_offset(&mut self, pixels: Vec2) {
+        self.offset = pixels;
     }
 
-    /// Replaces the offset with `cells` cells of `cell_size` pixels.
-    pub fn set_offset_in_cells(&mut self, cells: Vec2, cell_size: UVec2) {
-        self.offset = cells * cell_size.as_vec2();
+    /// The cell part of the offset, x right and y down.
+    pub const fn offset_in_cells(&self) -> IVec2 {
+        self.offset_in_cells
+    }
+
+    /// Replaces the cell part of the offset with `cells`, x right and y down.
+    pub const fn set_offset_in_cells(&mut self, cells: IVec2) {
+        self.offset_in_cells = cells;
+    }
+
+    /// The whole offset in pixels when one cell is `cell_size` pixels: the cell part times
+    /// `cell_size`, plus the pixel part. A pixel part that is not finite counts as zero.
+    pub fn total_pixel_offset(&self, cell_size: UVec2) -> Vec2 {
+        self.effective_pixel_offset() + self.offset_in_cells.as_vec2() * cell_size.as_vec2()
     }
 
     /// The pivot in layer pixels, y down.
@@ -243,12 +275,12 @@ impl LayerPlacement {
         let new_pivot = finite_or(new_pivot, Vec2::ZERO);
         let pivot_step = flip_vertical(new_pivot - self.effective_pivot());
         let turned_step = self.effective_turn().rotate(pivot_step) * self.drawn_zoom();
-        let offset = flip_vertical(self.effective_offset()) + (turned_step - pivot_step);
+        let offset = flip_vertical(self.effective_pixel_offset()) + (turned_step - pivot_step);
         self.offset = flip_vertical(offset);
         self.pivot = new_pivot;
     }
 
-    fn effective_offset(&self) -> Vec2 {
+    fn effective_pixel_offset(&self) -> Vec2 {
         finite_or(self.offset, Vec2::ZERO)
     }
 
@@ -282,16 +314,18 @@ struct PlacementTransform {
 }
 
 /// The transform parts for `placement`, with the camera's x and y translation when the layer has a
-/// parallax camera and it was found. Without a camera there is no parallax shift.
+/// parallax camera and it was found. Without a camera there is no parallax shift. `cell_size` is
+/// the layer's cell unit in pixels; it only matters when the placement has a cell offset.
 ///
 /// A layer point `p` (y down) lands at `translation + R * scale * (p.x, -p.y)`, where `R` turns
 /// by the rotation. The translation keeps the pivot's point at `pivot + offset`.
 fn placement_transform(
     placement: &LayerPlacement,
     camera_translation: Option<Vec2>,
+    cell_size: UVec2,
 ) -> PlacementTransform {
     let pivot = flip_vertical(placement.effective_pivot());
-    let offset = flip_vertical(placement.effective_offset());
+    let offset = flip_vertical(placement.total_pixel_offset(cell_size));
     let scale = placement.drawn_zoom();
     let turned_pivot = placement.effective_turn().rotate(pivot) * scale;
     let parallax_shift = camera_translation
@@ -315,13 +349,33 @@ fn placement_transform(
 type ParallaxCameraFilter = (With<Camera2d>, Without<LayerPlacement>);
 
 /// Writes the `Transform` of every layer with a [`LayerPlacement`], only when it changed.
-fn apply_layer_placements(
+///
+/// A layer with a cell offset whose cell unit is not known is skipped, with one warning.
+pub(super) fn apply_layer_placements(
     mut layers: Query<(Entity, &LayerPlacement, &mut Transform)>,
     cameras: Query<(&Name, &Transform), ParallaxCameraFilter>,
+    units: CellUnits,
     mut layers_warned: Local<EntityHashSet>,
+    mut units_warned: Local<EntityHashSet>,
 ) {
     layers_warned.retain(|&layer| layers.contains(layer));
+    units_warned.retain(|&layer| layers.contains(layer));
     for (layer, placement, mut transform) in &mut layers {
+        let cell_size = if placement.offset_in_cells() == IVec2::ZERO {
+            units_warned.remove(&layer);
+            UVec2::ZERO
+        } else if let Some(cell_size) = units.layer_unit(layer) {
+            units_warned.remove(&layer);
+            cell_size
+        } else {
+            if units_warned.insert(layer) {
+                warn!(
+                    "Layer {layer} has a cell offset, but its cell size is not known (is its \
+                     font loaded?); the layer is not placed"
+                );
+            }
+            continue;
+        };
         let camera_translation = match placement.parallax_camera() {
             None => {
                 layers_warned.remove(&layer);
@@ -351,7 +405,7 @@ fn apply_layer_placements(
                 }
             }
         };
-        let parts = placement_transform(placement, camera_translation);
+        let parts = placement_transform(placement, camera_translation, cell_size);
         let translation = parts.translation.extend(transform.translation.z);
         let rotation = Quat::from_rotation_z(parts.rotation);
         let scale = Vec3::new(parts.scale, parts.scale, 1.0);
@@ -381,6 +435,7 @@ pub(super) fn add_layer_placement_systems(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::{Cell, GridCanvas, GridCellSize, GridStack, TerminalGrid};
 
     fn world_point(parts: PlacementTransform, layer_point: Vec2) -> Vec2 {
         parts.translation
@@ -395,7 +450,7 @@ mod tests {
     }
 
     fn parts(placement: &LayerPlacement) -> PlacementTransform {
-        placement_transform(placement, None)
+        placement_transform(placement, None, UVec2::ZERO)
     }
 
     #[test]
@@ -407,14 +462,18 @@ mod tests {
         };
         assert_eq!(parts(&LayerPlacement::default()), identity);
         assert_eq!(
-            placement_transform(&LayerPlacement::new(), Some(Vec2::new(50.0, 9.0))),
+            placement_transform(
+                &LayerPlacement::new(),
+                Some(Vec2::new(50.0, 9.0)),
+                UVec2::ZERO
+            ),
             identity
         );
     }
 
     #[test]
     fn offset_moves_right_and_down() {
-        let placement = LayerPlacement::new().with_offset(Vec2::new(10.0, 4.0));
+        let placement = LayerPlacement::new().with_pixel_offset(Vec2::new(10.0, 4.0));
         assert_near(
             world_point(parts(&placement), Vec2::ZERO),
             Vec2::new(10.0, -4.0),
@@ -422,13 +481,34 @@ mod tests {
     }
 
     #[test]
-    fn offset_in_cells_uses_the_cell_size() {
-        let placement =
-            LayerPlacement::new().with_offset_in_cells(Vec2::new(2.0, 1.5), UVec2::new(8, 16));
-        assert_eq!(placement.offset(), Vec2::new(16.0, 24.0));
+    fn the_total_offset_is_the_cells_times_the_cell_size_plus_the_pixels() {
+        let placement = LayerPlacement::new()
+            .with_offset_in_cells(IVec2::new(2, -1))
+            .with_pixel_offset(Vec2::new(-3.0, 0.5));
+        assert_eq!(placement.offset_in_cells(), IVec2::new(2, -1));
+        assert_eq!(placement.pixel_offset(), Vec2::new(-3.0, 0.5));
+        assert_eq!(
+            placement.total_pixel_offset(UVec2::new(8, 16)),
+            Vec2::new(13.0, -15.5)
+        );
         let mut changed = LayerPlacement::new();
-        changed.set_offset_in_cells(Vec2::new(-1.0, 3.0), UVec2::new(16, 16));
-        assert_eq!(changed.offset(), Vec2::new(-16.0, 48.0));
+        changed.set_offset_in_cells(IVec2::new(-1, 3));
+        assert_eq!(
+            changed.total_pixel_offset(UVec2::new(16, 16)),
+            Vec2::new(-16.0, 48.0)
+        );
+        let world = placement_transform(&placement, None, UVec2::new(8, 16));
+        assert_near(world_point(world, Vec2::ZERO), Vec2::new(13.0, 15.5));
+    }
+
+    #[test]
+    fn moving_the_pivot_changes_only_the_pixel_part() {
+        let mut placement = LayerPlacement::new()
+            .with_offset_in_cells(IVec2::new(4, 2))
+            .with_rotation(0.7);
+        placement.move_pivot(Vec2::new(32.0, 16.0));
+        assert_eq!(placement.offset_in_cells(), IVec2::new(4, 2));
+        assert_ne!(placement.pixel_offset(), Vec2::ZERO);
     }
 
     #[test]
@@ -481,26 +561,23 @@ mod tests {
         let camera = Some(Vec2::new(100.0, 40.0));
         let shifted = |factor: f32| {
             let placement = LayerPlacement::new().with_parallax(Vec2::splat(factor), "Camera");
-            placement_transform(&placement, camera).translation
+            placement_transform(&placement, camera, UVec2::ZERO).translation
         };
         assert_near(shifted(0.0), Vec2::new(100.0, 40.0));
         assert_near(shifted(0.5), Vec2::new(50.0, 20.0));
         assert_near(shifted(1.0), Vec2::ZERO);
         let placement = LayerPlacement::new().with_parallax(Vec2::new(0.0, 1.0), "Camera");
         assert_near(
-            placement_transform(&placement, camera).translation,
+            placement_transform(&placement, camera, UVec2::ZERO).translation,
             Vec2::new(100.0, 0.0),
         );
-        assert_near(
-            placement_transform(&placement, None).translation,
-            Vec2::ZERO,
-        );
+        assert_near(parts(&placement).translation, Vec2::ZERO);
     }
 
     #[test]
     fn moving_the_pivot_keeps_a_drawn_point_in_place() {
         let mut placement = LayerPlacement::new()
-            .with_offset(Vec2::new(5.0, -3.0))
+            .with_pixel_offset(Vec2::new(5.0, -3.0))
             .with_pivot(Vec2::new(10.0, 20.0))
             .with_rotation(0.7)
             .with_zoom(1.6);
@@ -518,7 +595,7 @@ mod tests {
     #[test]
     fn non_finite_values_count_as_identity() {
         let mut placement = LayerPlacement::new()
-            .with_offset(Vec2::new(f32::NAN, 1.0))
+            .with_pixel_offset(Vec2::new(f32::NAN, 1.0))
             .with_pivot(Vec2::new(1.0, f32::INFINITY))
             .with_rotation(f32::NAN)
             .with_zoom(f32::INFINITY);
@@ -529,13 +606,16 @@ mod tests {
             rotation: 0.0,
             scale: 1.0,
         };
-        assert_eq!(placement_transform(&placement, None), identity);
+        assert_eq!(parts(&placement), identity);
         // The broken factor part counts as 1, so the whole factor is no parallax.
         assert_eq!(
-            placement_transform(&placement, Some(Vec2::new(8.0, 8.0))),
+            placement_transform(&placement, Some(Vec2::new(8.0, 8.0)), UVec2::ZERO),
             identity
         );
-        assert_eq!(placement_transform(&placement, Some(Vec2::NAN)), identity);
+        assert_eq!(
+            placement_transform(&placement, Some(Vec2::NAN), UVec2::ZERO),
+            identity
+        );
         assert_eq!(LayerPlacement::new().with_zoom(0.0).drawn_zoom(), 1.0);
         placement.move_pivot(Vec2::NAN);
         assert_eq!(placement.pivot(), Vec2::ZERO);
@@ -544,12 +624,12 @@ mod tests {
     #[test]
     fn setters_replace_the_values() {
         let mut placement = LayerPlacement::new();
-        placement.set_offset(Vec2::new(1.0, 2.0));
+        placement.set_pixel_offset(Vec2::new(1.0, 2.0));
         placement.set_pivot(Vec2::new(3.0, 4.0));
         placement.set_rotation(0.5);
         placement.set_zoom(2.0);
         placement.set_parallax(Vec2::splat(0.25), Some("Camera".to_owned()));
-        assert_eq!(placement.offset(), Vec2::new(1.0, 2.0));
+        assert_eq!(placement.pixel_offset(), Vec2::new(1.0, 2.0));
         assert_eq!(placement.pivot(), Vec2::new(3.0, 4.0));
         assert_eq!(placement.rotation(), 0.5);
         assert_eq!(placement.zoom(), 2.0);
@@ -588,13 +668,82 @@ mod tests {
         let layer = spawn_layer(
             &mut app,
             LayerPlacement::new()
-                .with_offset(Vec2::new(6.0, 0.0))
+                .with_pixel_offset(Vec2::new(6.0, 0.0))
                 .with_parallax(Vec2::splat(0.5), "Camera"),
         );
         app.update();
         assert_eq!(
             translation_of(&app, layer),
             Some(Vec3::new(56.0, 0.0, 0.25))
+        );
+    }
+
+    fn spawn_sized_grid(
+        app: &mut App,
+        cell_size: UVec2,
+        parent: Option<Entity>,
+        placement: LayerPlacement,
+    ) -> Entity {
+        let mut layer = app.world_mut().spawn((
+            TerminalGrid::from(GridCanvas::new(1, 1, Cell::default())),
+            GridCellSize::known(cell_size),
+            placement,
+            Transform::default(),
+        ));
+        if let Some(parent) = parent {
+            layer.insert(ChildOf(parent));
+        }
+        layer.id()
+    }
+
+    #[test]
+    fn a_layer_in_a_stack_counts_cells_in_the_bottom_layers_cell_size() {
+        let mut app = test_app();
+        let stack = app.world_mut().spawn(GridStack).id();
+        let placement = LayerPlacement::new().with_offset_in_cells(IVec2::new(3, 2));
+        let bottom = spawn_sized_grid(&mut app, UVec2::new(16, 16), Some(stack), placement.clone());
+        let text = spawn_sized_grid(&mut app, UVec2::new(8, 16), Some(stack), placement.clone());
+        let standalone = spawn_sized_grid(&mut app, UVec2::new(8, 16), None, placement);
+        app.update();
+        let expected = Some(Vec3::new(48.0, -32.0, 0.0));
+        assert_eq!(translation_of(&app, bottom), expected);
+        assert_eq!(translation_of(&app, text), expected);
+        assert_eq!(
+            translation_of(&app, standalone),
+            Some(Vec3::new(24.0, -32.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn an_unknown_cell_size_skips_only_layers_that_need_it() {
+        let mut app = test_app();
+        let cells = LayerPlacement::new().with_offset_in_cells(IVec2::new(1, 1));
+        let pixels = LayerPlacement::new().with_pixel_offset(Vec2::new(5.0, 0.0));
+        let needs_size = app
+            .world_mut()
+            .spawn((
+                TerminalGrid::from(GridCanvas::new(1, 1, Cell::default())),
+                cells,
+                Transform::from_xyz(9.0, 9.0, 0.0),
+            ))
+            .id();
+        let needs_nothing = app
+            .world_mut()
+            .spawn((
+                TerminalGrid::from(GridCanvas::new(1, 1, Cell::default())),
+                pixels,
+                Transform::default(),
+            ))
+            .id();
+        app.update();
+        app.update();
+        assert_eq!(
+            translation_of(&app, needs_size),
+            Some(Vec3::new(9.0, 9.0, 0.0))
+        );
+        assert_eq!(
+            translation_of(&app, needs_nothing),
+            Some(Vec3::new(5.0, 0.0, 0.0))
         );
     }
 

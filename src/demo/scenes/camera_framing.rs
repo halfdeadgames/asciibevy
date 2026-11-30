@@ -10,7 +10,10 @@
 //! A layer zoomed past 1 draws farther right and down than the view, and no clipping exists yet,
 //! so an opaque panel with a clear hole over the view covers everything around the hole. The hole
 //! sits `HOLE_CELLS` cells in from the scene's corner so the zoomed margin cells, which reach
-//! left and up, stay under the panel.
+//! left and up, stay under the panel. The map and its text sit at that cell with a
+//! `LayerPlacement` cell offset, so the scene does no pixel math for the layout.
+//!
+//! Mocks caller task R1 (a scrolling map window with a text readout).
 
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectResource},
@@ -25,8 +28,8 @@ use crate::{
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridStackCommands, GridWriter, LayerOffset, LayerPlacement, LineStyle, MapAlignment,
-        MapFraming, MapView, MapViewWriter, PendingFill, TextLine, snap_to_pixels,
+        GridStackCommands, GridWriter, LayerPlacement, LineStyle, MapAlignment, MapFraming,
+        MapView, MapViewWriter, PendingFill, TextLine, snap_to_pixels,
     },
 };
 
@@ -41,7 +44,8 @@ const GRID_ROWS: u32 = VIEW_ROWS + 2 * MARGIN_CELLS;
 /// Cells from the scene's corner to the view. At zoom 3 the leftover pixels and the margin cell
 /// reach up to 31 pixels times 3 left and up of the view, which is under 6 cells of 16 pixels.
 const HOLE_CELLS: u32 = 6;
-const HOLE_PIXELS: f32 = 96.0;
+/// The hole's top-left cell in the stack's cells.
+const HOLE_CELL: IVec2 = IVec2::splat(HOLE_CELLS.cast_signed());
 /// The panel is larger than the window so zoomed cells never show past its right and bottom.
 const PANEL_COLUMNS: u32 = 80;
 const PANEL_ROWS: u32 = 45;
@@ -206,12 +210,12 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
         "Arrows: move   + and -: zoom   M: map and alignment",
     );
     commands.insert_resource(CameraFramingDemo::default());
-    let mut placement = LayerPlacement::new();
+    let mut placement = LayerPlacement::new().with_offset_in_cells(HOLE_CELL);
     placement.set_whole_number_zoom(true);
     let mut stack = commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
-        Transform::from_translation(SCENE_TOP_LEFT + Vec3::new(HOLE_PIXELS, -HOLE_PIXELS, 0.0)),
+        Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
     ));
@@ -225,13 +229,15 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
         MapView::new(IVec2::ZERO),
         placement,
     ));
-    stack.push_layer((
-        stack_layer(format!("{NAME} frame"), build_frame(), DRAWING_FONT),
-        LayerOffset::new(Vec2::splat(-HOLE_PIXELS)),
+    stack.push_layer(stack_layer(
+        format!("{NAME} frame"),
+        build_frame(),
+        DRAWING_FONT,
     ));
     stack.push_layer((
         stack_layer(format!("{NAME} text"), text.canvas, text.font),
         CameraFramingText,
+        LayerPlacement::new().with_offset_in_cells(HOLE_CELL),
     ));
     Ok(())
 }
@@ -399,14 +405,12 @@ fn apply_zoom(
 
 fn follow_camera(
     demo: Res<CameraFramingDemo>,
-    fonts: Res<GlyphFonts>,
     mut views: Query<MapViewWriter, With<CameraFramingGrid>>,
 ) -> Result {
-    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let Some(mut view) = present(views.single_mut())? else {
         return Ok(());
     };
-    view.follow_camera(demo.camera_position, cell_size, MARGIN_CELLS, BLANK);
+    view.follow_camera(demo.camera_position, MARGIN_CELLS, BLANK);
     Ok(())
 }
 

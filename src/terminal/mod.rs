@@ -31,8 +31,10 @@
 //! A writer resize marks every cell changed, and the drawing is rebuilt for the new size. A size
 //! of 0 is allowed. [`DrawTarget`] adds `clear`, `scroll`, and `scroll_rectangle`; they edit
 //! through `get` and `set`, so a writer keeps tracking changed cells. In every shift, a positive
-//! `x` moves contents right and a positive `y` moves them down. [`GridStackCommands::resize_layers`]
-//! resizes all layers of a stack to cover a pixel size, each in whole cells of its own font.
+//! `x` moves contents right and a positive `y` moves them down.
+//! [`GridStackCommands::resize_layers_in_cells`] resizes all layers of a stack to cover a number of
+//! stack cells, and [`GridStackCommands::resize_layers`] does the same for a pixel size, each layer
+//! in whole cells of its own font.
 //!
 //! # Fonts
 //!
@@ -74,9 +76,25 @@
 //!
 //! # Layer placement
 //!
-//! A [`LayerPlacement`] on a layer sets its pixel offset, zoom, rotation (around a pivot), and
-//! parallax against a named camera by writing the layer's own `Transform`. Picking and the drive
-//! tools follow it. [`LayerOffset`] stays the sub-cell scroll of the drawn cells only.
+//! A [`LayerPlacement`] on a layer sets its offset (in whole cells, plus a pixel part for
+//! sub-cell movement), zoom, rotation (around a pivot), and parallax against a named camera by
+//! writing the layer's own `Transform`. Picking and the drive tools follow it. [`LayerOffset`]
+//! stays the sub-cell scroll of the drawn cells only.
+//!
+//! # Laying out in cells
+//!
+//! Callers give positions in cells and never look cell sizes up. Every [`TerminalGrid`] has a
+//! [`GridCellSize`] that the library keeps current from its font. The "stack cells" rule says what
+//! a cell is: a layer of a [`GridStack`] counts cells in the stack's unit, which is the cell size
+//! of the font in the stack's [`StackCellFont`] or, without one, of the stack's bottom layer (its
+//! first grid child, so reordering layers changes the unit in that case). A half-width text layer
+//! on top moves with the layer below it; a grid outside a stack counts in its own cell size.
+//! [`LayerPlacement::with_offset_in_cells`] uses that rule, [`PlacedAtCell`] puts a grid or stack
+//! at a cell of another one, and [`GridStackCommands::resize_layers_in_cells`] sizes a stack in
+//! cells (it grows right and down). Negative cells move left or up. Cell layout never touches z:
+//! set z yourself for draw order. [`PlacedAtCell`] reads only the target's `Transform` x and y, so
+//! a zoom, rotation, or parallax in the target's own `LayerPlacement` is ignored. Pixels are only
+//! for sub-cell amounts, and their names say so.
 //!
 //! # Perceptual colors
 //!
@@ -135,6 +153,7 @@ mod atlas_upload;
 mod camera_framing;
 mod cell_data;
 mod cell_effects;
+mod cell_layout;
 mod character_list;
 mod color;
 mod dot_glyphs;
@@ -189,6 +208,7 @@ pub use cell_effects::{
     EffectContext, EffectParameters, EffectSpecification, ParameterKind, ParameterSpecification,
     ParameterValue, cell_hash, hash_to_unit,
 };
+pub use cell_layout::{GridCellSize, PlacedAtCell, StackCellFont};
 pub use color::{
     CellColorPart, ColorPalette, GradientDirection, OklabGradient, PerceptualMix,
     oklch_in_srgb_gamut,
@@ -294,6 +314,7 @@ impl Plugin for TerminalPlugin {
             );
         stack::add_stack_systems(app);
         layer_placement::add_layer_placement_systems(app);
+        cell_layout::add_cell_layout_systems(app);
         picking::add_picking_systems(app);
         effects::add_effect_systems(app);
         cell_effects::add_cell_effect_systems(app);

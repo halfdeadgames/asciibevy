@@ -1,7 +1,12 @@
 //! Grid layers drawn in a stack that the keys reorder, hide, add, and remove.
 //!
 //! Up and Down select a layer, W and S move it, H hides or shows it, A adds a layer above it, and X
-//! removes it. A status grid beside the stack lists the layers, top first.
+//! removes it. A status grid beside the stack lists the layers, top first. It sits at a cell of the
+//! stack with `PlacedAtCell`, so the scene does no pixel math. The stack has a `StackCellFont`, so
+//! its cell unit stays the drawing font's whatever layer is at the bottom and the panel never
+//! jumps when layers are reordered or removed.
+//!
+//! Mocks caller tasks T1 (two windows side by side) and P2 (a side panel beside a board).
 
 use bevy::{
     ecs::reflect::ReflectComponent, input::common_conditions::input_just_pressed, prelude::*,
@@ -15,7 +20,8 @@ use crate::{
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridStackCommands, GridWriter, LayerPosition, LineStyle, TerminalGrid, TextLine,
+        GridStackCommands, GridWriter, LayerPosition, LineStyle, PlacedAtCell, StackCellFont,
+        TerminalGrid, TextLine,
     },
 };
 
@@ -24,6 +30,8 @@ const STACK_COLUMNS: u32 = 40;
 const STACK_ROWS: u32 = 26;
 /// Drawing columns of space between the stack and the status grid.
 const STATUS_GAP_COLUMNS: u32 = 1;
+/// The status grid's cell in the stack's cells: right of the stack, with a gap.
+const STATUS_CELL: IVec2 = IVec2::new((STACK_COLUMNS + STATUS_GAP_COLUMNS).cast_signed(), 0);
 const STATUS_COLUMNS: u32 = 40;
 const STATUS_ROWS: u32 = 26;
 const LAYER_NAME_PREFIX: &str = "Layer stack ";
@@ -114,12 +122,6 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let status_offset_x = fonts
-        .pixel_size(
-            &DRAWING_FONT,
-            UVec2::new(STACK_COLUMNS + STATUS_GAP_COLUMNS, 1),
-        )?
-        .x as f32;
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let mut words = TextLayer::new(&overlay_font, STACK_COLUMNS, STACK_ROWS);
     words.write(
@@ -130,6 +132,7 @@ fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Res
     let mut stack = commands.spawn((
         Name::new("Layer stack"),
         GridStack,
+        StackCellFont::new(DRAWING_FONT),
         Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
@@ -138,6 +141,7 @@ fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Res
             added_layer_count: 0,
         },
     ));
+    let stack_entity = stack.id();
     stack.push_layer(stack_layer("Layer stack sky", build_sky()?, DRAWING_FONT));
     stack.push_layer(stack_layer("Layer stack box", build_box(), DRAWING_FONT));
     stack.push_layer(stack_layer("Layer stack words", words.canvas, words.font));
@@ -151,9 +155,12 @@ fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Res
         "Layer stack status",
         status_canvas,
         overlay_font.font().clone(),
-        SCENE_TOP_LEFT + Vec3::new(status_offset_x, 0.0, 0.0),
+        SCENE_TOP_LEFT,
     )
-    .insert(LayerStackStatus);
+    .insert((
+        LayerStackStatus,
+        PlacedAtCell::new(stack_entity, STATUS_CELL),
+    ));
     Ok(())
 }
 

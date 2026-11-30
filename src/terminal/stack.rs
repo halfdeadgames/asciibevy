@@ -11,7 +11,8 @@ use bevy::{
 };
 
 use super::{
-    Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, TerminalGrid, font::LoadedFont,
+    Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, StackCellFont, TerminalGrid,
+    font::LoadedFont,
 };
 
 /// The z distance between two neighboring layers of a stack. A power of two, so layer depths are
@@ -175,7 +176,26 @@ pub trait GridStackCommands {
     /// A layer whose font is not loaded keeps its old size and logs a warning. It is not
     /// retried, so call this again after fonts load. Fonts load in `TerminalStartup`, before any
     /// `OnEnter`. The change happens when the commands are applied.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
     fn resize_layers(&mut self, pixel_size: UVec2, fills: &[Cell]) -> &mut Self;
+
+    /// Resizes every layer so the stack covers `size_in_cells` stack cells: columns in x, rows in
+    /// y. A stack cell is the stack's unit: the cell size of its
+    /// [`StackCellFont`](super::StackCellFont), or else of its bottom layer (so in that fallback
+    /// case, reordering layers changes what the same call covers).
+    ///
+    /// The stack grows right and down: each layer keeps its top-left cells. Each layer gets its
+    /// own cell count over the same pixel area, so a half-width text layer on top of a 16 by 16
+    /// bottom layer gets twice the columns. Fills, kept cells, and redrawing work as in
+    /// [`resize_layers`](Self::resize_layers), which this calls with `size_in_cells` times the
+    /// unit. No `Transform` or z is touched.
+    ///
+    /// If the unit is unknown (the font is not loaded), nothing changes and a warning is logged. A
+    /// layer whose own font is not loaded keeps its old size, as for `resize_layers`.
+    fn resize_layers_in_cells(&mut self, size_in_cells: UVec2, fills: &[Cell]) -> &mut Self;
 }
 
 impl GridStackCommands for EntityCommands<'_> {
@@ -224,6 +244,49 @@ impl GridStackCommands for EntityCommands<'_> {
             bevy::ecs::error::warn,
         )
     }
+
+    fn resize_layers_in_cells(&mut self, size_in_cells: UVec2, fills: &[Cell]) -> &mut Self {
+        let fills = fills.to_vec();
+        self.queue_handled(
+            move |mut stack: EntityWorldMut| {
+                let layers = layer_entities(&stack);
+                let stack_font = stack.get::<StackCellFont>().map(|font| font.font().clone());
+                stack.world_scope(|world| {
+                    let layers = layer_cell_sizes(world, &layers);
+                    let unit = match &stack_font {
+                        Some(font) => {
+                            let loaded = world
+                                .get_resource::<GlyphFonts>()
+                                .and_then(|fonts| fonts.get(font));
+                            if loaded.is_none() {
+                                warn!(
+                                    "Cannot resize stack: its cell font {} is not loaded",
+                                    font.name()
+                                );
+                            }
+                            loaded.map(LoadedFont::cell_size)
+                        }
+                        None => layers.first().and_then(|(_, size)| *size),
+                    };
+                    let Some(pixel_size) = pixel_size_of_stack_cells(unit, size_in_cells) else {
+                        return;
+                    };
+                    resize_layer_grids(world, &layers, pixel_size, &fills);
+                });
+            },
+            bevy::ecs::error::warn,
+        )
+    }
+}
+
+/// The pixels that `size_in_cells` stack cells cover: `size_in_cells` times the stack's `unit`.
+/// `None` when the unit is unknown. A size too big for `u32` saturates.
+fn pixel_size_of_stack_cells(unit: Option<UVec2>, size_in_cells: UVec2) -> Option<UVec2> {
+    let unit = unit?;
+    Some(UVec2::new(
+        size_in_cells.x.saturating_mul(unit.x),
+        size_in_cells.y.saturating_mul(unit.y),
+    ))
 }
 
 /// Looks up the cell size of each layer's font, warning for a font that is not loaded.
@@ -824,6 +887,48 @@ mod tests {
         assert_eq!(glyph_at(layers[0], 5, 1), Some('a'));
         assert_eq!(glyph_at(layers[1], 11, 1), Some('b'));
         assert_eq!(glyph_at(layers[0], 0, 0), Some(' '));
+    }
+
+    #[test]
+    fn stack_cells_give_each_layer_its_own_count_over_the_same_area() {
+        let (mut app, stack) = test_app();
+        let layers: Vec<Entity> = (0..2).map(|_| push(&mut app, stack)).collect();
+        let cell_sizes = [
+            (layers[0], Some(UVec2::new(16, 16))),
+            (layers[1], Some(UVec2::new(8, 16))),
+        ];
+        let pixel_size = pixel_size_of_stack_cells(cell_sizes[0].1, UVec2::new(5, 3));
+        assert_eq!(pixel_size, Some(UVec2::new(80, 48)));
+        resize_layer_grids(
+            app.world_mut(),
+            &cell_sizes,
+            pixel_size.unwrap_or_default(),
+            &[],
+        );
+        assert_eq!(size_of_layer(&app, layers[0]), Some(UVec2::new(5, 3)));
+        assert_eq!(size_of_layer(&app, layers[1]), Some(UVec2::new(10, 3)));
+    }
+
+    #[test]
+    fn stack_cells_need_a_known_bottom_layer_size() {
+        assert_eq!(pixel_size_of_stack_cells(None, UVec2::ONE), None);
+        assert_eq!(
+            pixel_size_of_stack_cells(Some(UVec2::new(16, 16)), UVec2::MAX),
+            Some(UVec2::MAX)
+        );
+    }
+
+    #[test]
+    fn resize_layers_in_cells_with_a_font_that_is_not_loaded_leaves_the_layers_alone() {
+        let (mut app, stack) = test_app();
+        app.init_resource::<GlyphFonts>();
+        let layer = push(&mut app, stack);
+        app.world_mut()
+            .commands()
+            .entity(stack)
+            .resize_layers_in_cells(UVec2::new(4, 4), &[]);
+        app.world_mut().flush();
+        assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(2, 2)));
     }
 
     #[test]

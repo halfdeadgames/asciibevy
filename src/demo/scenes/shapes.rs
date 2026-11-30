@@ -1,18 +1,22 @@
 //! Circles, diamonds, squares, and an outline, drawn with the font's cell aspect.
 //!
 //! The aspect comparison lives on its own half-width grid: on the square cells of the drawing
-//! font, a circle with and without the aspect correction would look the same.
+//! font, a circle with and without the aspect correction would look the same. That grid sits at a
+//! cell of the shapes stack with `PlacedAtCell`.
+//!
+//! Mocks caller task P2 (a side panel beside a board).
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, SCENE_TOP_LEFT, TextLayer, label,
-        spawn_grid, spawn_grid_pair,
+        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
+        TextLayer, label, spawn_grid, stack_layer,
     },
     terminal::{
         Cell, CellPaint, CenteredShape, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas,
-        ShapeFill,
+        GridStack, GridStackCommands, PlacedAtCell, ShapeFill,
     },
 };
 
@@ -23,6 +27,8 @@ const PAIR_COLUMNS: u32 = 21;
 const PAIR_ROWS: u32 = 7;
 /// Drawing columns of space between the shapes grid and the aspect pair grid.
 const PAIR_GAP_COLUMNS: u32 = 1;
+/// The pair grid's cell in the stack's cells: right of the shapes grid, with a gap.
+const PAIR_CELL: IVec2 = IVec2::new((COLUMNS + PAIR_GAP_COLUMNS).cast_signed(), 0);
 // A full block reads as a solid shape, where '#' leaves gaps between rows.
 const SHAPE_GLYPH: char = '█';
 const RADIUS_SMALL: f32 = 2.0;
@@ -55,27 +61,30 @@ pub fn register(app: &mut App) {
 
 fn spawn_shapes_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
     let drawing_aspect = fonts.cell_aspect(&DRAWING_FONT)?;
-    let pair_offset_x = fonts
-        .pixel_size(&DRAWING_FONT, UVec2::new(COLUMNS + PAIR_GAP_COLUMNS, 1))?
-        .x as f32;
     let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let pair_aspect = fonts.cell_aspect(overlay_font.font())?;
     let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
     let drawing = build_shapes_demo(&mut text, drawing_aspect);
-    spawn_grid_pair(
-        commands.reborrow(),
-        "Shapes demo",
-        DRAWING_FONT,
-        drawing,
-        text,
-    );
+    // The two-layer stack is spawned here, not with `spawn_grid_pair`, because the aspect pair
+    // needs the stack's entity to sit at a cell of it.
+    let mut stack = commands.spawn((
+        Name::new("Shapes demo stack"),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+    ));
+    let stack_entity = stack.id();
+    stack.push_layer(stack_layer("Shapes demo", drawing, DRAWING_FONT));
+    stack.push_layer(stack_layer("Shapes demo text", text.canvas, text.font));
     spawn_grid(
         &mut commands,
         "Shapes aspect pair",
         build_aspect_pair(pair_aspect),
         overlay_font.font().clone(),
-        SCENE_TOP_LEFT + Vec3::new(pair_offset_x, 0.0, 0.0),
-    );
+        SCENE_TOP_LEFT,
+    )
+    .insert(PlacedAtCell::new(stack_entity, PAIR_CELL));
     Ok(())
 }
 

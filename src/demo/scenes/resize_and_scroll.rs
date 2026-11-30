@@ -1,8 +1,8 @@
 //! A numbered, colored pattern that the keys scroll, clear, and resize with their stack.
 //!
-//! The arrow keys scroll the bottom layer by one cell, B and S make the whole stack one 16-pixel
-//! step bigger or smaller, C clears the bottom layer, and R builds the starting state again. The
-//! text layer shows the current size.
+//! The arrow keys scroll the bottom layer by one cell, B and S make the whole stack one cell
+//! bigger or smaller in each direction (`resize_layers_in_cells`), C clears the bottom layer, and R
+//! builds the starting state again. The text layer shows the current size.
 
 use std::fmt;
 
@@ -23,11 +23,11 @@ const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ResizeAndScroll);
 const NAME: &str = "Resize and scroll";
 const START_COLUMNS: u32 = 40;
 const START_ROWS: u32 = 24;
-/// The stack's size in pixels grows and shrinks by this much in both directions.
-const RESIZE_STEP: UVec2 = UVec2::splat(16);
-const SMALLEST_PIXEL_SIZE: UVec2 = UVec2::splat(64);
-/// The largest drawing the demo area holds: 79 by 43 cells of 16 pixels.
-const LARGEST_PIXEL_SIZE: UVec2 = UVec2::new(79 * 16, 43 * 16);
+/// The stack's size in cells grows and shrinks by this much in both directions.
+const RESIZE_STEP: UVec2 = UVec2::splat(1);
+const SMALLEST_SIZE: UVec2 = UVec2::splat(4);
+/// The largest drawing the demo area holds, in stack cells.
+const LARGEST_SIZE: UVec2 = UVec2::new(79, 43);
 const BOTTOM_FILL: Cell = Cell::new(' ', Color::WHITE, Color::BLACK);
 const TEXT_FILL: Cell = Cell::new(' ', Color::WHITE, Color::NONE);
 const DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -154,7 +154,6 @@ fn scroll_with_arrows(
 
 fn resize_with_keys(
     keys: Res<ButtonInput<KeyCode>>,
-    fonts: Res<GlyphFonts>,
     mut commands: Commands,
     stacks: Query<(Entity, &Children), With<GridStack>>,
     grids: Query<&TerminalGrid>,
@@ -162,21 +161,18 @@ fn resize_with_keys(
     let (stack, children) = stacks.single()?;
     let [bottom, _] = layer_pair(children)?;
     let bottom_layer = grids.get(bottom)?;
-    let current = fonts.pixel_size(
-        &DRAWING_FONT,
-        UVec2::new(bottom_layer.width(), bottom_layer.height()),
-    )?;
+    let current = UVec2::new(bottom_layer.width(), bottom_layer.height());
     let resized = if keys.just_pressed(KeyCode::KeyB) {
-        current.saturating_add(RESIZE_STEP).min(LARGEST_PIXEL_SIZE)
+        current.saturating_add(RESIZE_STEP).min(LARGEST_SIZE)
     } else if keys.just_pressed(KeyCode::KeyS) {
-        current.saturating_sub(RESIZE_STEP).max(SMALLEST_PIXEL_SIZE)
+        current.saturating_sub(RESIZE_STEP).max(SMALLEST_SIZE)
     } else {
         return Ok(());
     };
     if resized != current {
         commands
             .entity(stack)
-            .resize_layers(resized, &[BOTTOM_FILL, TEXT_FILL]);
+            .resize_layers_in_cells(resized, &[BOTTOM_FILL, TEXT_FILL]);
     }
     Ok(())
 }
@@ -253,8 +249,9 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_size_fits_the_demo_area() {
-        let cells = LARGEST_PIXEL_SIZE / UVec2::splat(16);
-        assert_eq!(cells, UVec2::new(79, 43));
+    fn the_smallest_size_is_below_the_start_and_the_largest_above() {
+        let start = UVec2::new(START_COLUMNS, START_ROWS);
+        assert!(SMALLEST_SIZE.cmplt(start).all());
+        assert!(LARGEST_SIZE.cmpgt(start).all());
     }
 }

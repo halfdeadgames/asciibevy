@@ -336,6 +336,14 @@ impl GlyphFonts {
         self.load_errors.iter()
     }
 
+    /// Adds a font with only a cell size, so tests in other modules can look sizes up without
+    /// loading real fonts.
+    #[cfg(test)]
+    pub(crate) fn insert_for_test(&mut self, font: GridFont, cell_size: UVec2) {
+        self.fonts
+            .insert(font, LoadedFont::new(cell_size, vec![None], '?'));
+    }
+
     /// Logs a load failure and keeps it for [`GlyphFonts::load_error`]. The first failure of a
     /// name wins.
     fn record_failure(&mut self, font: &GridFont, error: FontLoadError) {

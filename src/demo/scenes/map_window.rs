@@ -5,7 +5,10 @@
 //! sub-cell `LayerOffset`, so the map scrolls smoothly. Each frame the scene fills only the grid
 //! cells that the scroll uncovered. The grid is one cell larger than the view on every side,
 //! because the offset uncovers up to one cell at the edges and no clipping exists yet. The text
-//! layer shows the origin, the offset, and the map cell under the pointer (`map_cell_at`).
+//! layer shows the origin, the offset, and the map cell under the pointer (`map_cell_at`). The
+//! map and the text layer sit two cells in from the frame with a `LayerPlacement` cell offset.
+//!
+//! Mocks caller task R1 (a scrolling map window with a text readout).
 
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectResource},
@@ -21,8 +24,8 @@ use crate::{
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
-        GridStackCommands, GridWriter, LayerOffset, LineStyle, MapView, MapViewWriter, PendingFill,
-        TextLine,
+        GridStackCommands, GridWriter, LayerOffset, LayerPlacement, LineStyle, MapView,
+        MapViewWriter, PendingFill, TextLine,
     },
 };
 
@@ -34,17 +37,15 @@ const VIEW_ROWS: u32 = 20;
 const MARGIN_CELLS: u32 = 1;
 const GRID_COLUMNS: u32 = VIEW_COLUMNS + 2 * MARGIN_CELLS;
 const GRID_ROWS: u32 = VIEW_ROWS + 2 * MARGIN_CELLS;
-/// The map draws up to two cells beyond the view (the margin plus the offset's leftover). The
-/// stack sits that far right of and below the scene's corner, so no map pixel reaches the scene
-/// header.
-const STACK_SHIFT: Vec3 = Vec3::new(32.0, -32.0, 0.0);
 /// Cells the frame covers around the view: the map's margin and sub-cell edges, with the box
 /// border on the innermost one.
 const FRAME_MARGIN_CELLS: u32 = 2;
 const FRAME_COLUMNS: u32 = VIEW_COLUMNS + 2 * FRAME_MARGIN_CELLS;
 const FRAME_ROWS: u32 = VIEW_ROWS + 2 * FRAME_MARGIN_CELLS;
-/// Moves the frame's top-left corner out to the margin: two cells of 16 pixels.
-const FRAME_OFFSET: Vec2 = Vec2::splat(-32.0);
+/// The map draws up to two cells beyond the view (the margin plus the offset's leftover). The map
+/// and its text sit that many cells right of and below the scene's corner, so no map pixel
+/// reaches the scene header, and the frame at the corner covers the margin.
+const MAP_CELL: IVec2 = IVec2::splat(FRAME_MARGIN_CELLS.cast_signed());
 const FRAME_COLOR: Color = Color::srgb(0.6, 0.9, 1.0);
 const PANEL_COLOR: Color = Color::BLACK;
 /// How fast the arrow keys move the camera, in map pixels per second.
@@ -114,7 +115,7 @@ fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
     let mut stack = commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
-        Transform::from_translation(SCENE_TOP_LEFT + STACK_SHIFT),
+        Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
     ));
@@ -126,16 +127,17 @@ fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
         ),
         MapWindowGrid,
         MapView::new(IVec2::ZERO),
+        LayerPlacement::new().with_offset_in_cells(MAP_CELL),
     ));
     // Not hoverable and not blocking, so `map_cell_at` and picking still reach the map below.
     stack.push_layer((
         stack_layer(format!("{NAME} frame"), build_frame(), DRAWING_FONT),
-        LayerOffset::new(FRAME_OFFSET),
         Pickable::IGNORE,
     ));
     stack.push_layer((
         stack_layer(format!("{NAME} text"), text.canvas, text.font),
         MapWindowText,
+        LayerPlacement::new().with_offset_in_cells(MAP_CELL),
     ));
     Ok(())
 }
@@ -211,17 +213,15 @@ fn move_camera(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut camera: Res
 
 fn follow_camera(
     camera: Res<MapCamera>,
-    fonts: Res<GlyphFonts>,
     mut views: Query<MapViewWriter, With<MapWindowGrid>>,
 ) -> Result {
-    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let mut view = match views.single_mut() {
         Ok(view) => view,
         // The scene is gone for a frame during a savestate load or a state change.
         Err(QuerySingleError::NoEntities(_)) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    view.follow_camera(camera.position, cell_size, MARGIN_CELLS, BLANK);
+    view.follow_camera(camera.position, MARGIN_CELLS, BLANK);
     Ok(())
 }
 

@@ -24,6 +24,7 @@ use bevy::{
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
+    cell_layout::GridCellSize,
     draw::{CellRectangle, DrawTarget, cell_position},
     grid::{Cell, CellEdit, DirtyCells, GridError, TerminalGrid},
     layers::{self, LayerOffset},
@@ -162,6 +163,7 @@ pub struct MapViewWriter {
     offset: &'static mut LayerOffset,
     grid: &'static mut TerminalGrid,
     dirty_cells: &'static mut DirtyCells,
+    cell_size: &'static GridCellSize,
 }
 
 impl MapViewWriterItem<'_, '_> {
@@ -319,20 +321,20 @@ impl MapViewWriterItem<'_, '_> {
     /// top-left corner, with the leftover pixels going into the layer's [`LayerOffset`].
     ///
     /// `camera_position` is in map pixels from the corner of map cell 0, 0, x right and y down
-    /// (see [`split_camera_position`]). `cell_size` is the size of one map cell in pixels and
-    /// usually comes from the layer's font in `GlyphFonts`.
+    /// (see [`split_camera_position`]). A map cell is one cell of this layer, whose size in pixels
+    /// comes from the layer's [`GridCellSize`](super::GridCellSize). While that size is not known
+    /// (the layer's font is not loaded), this call does nothing and nothing is logged, so the
+    /// layer shows its old cells until the size is known and the call is made again. It never
+    /// touches the layer's `Transform` or z.
     ///
     /// The grid draws `margin_cells` extra cells on every side, which the offset slides in and
     /// out of view, so the grid must be `2 * margin_cells` larger than the visible area in each
     /// axis; the origin and the offset both include the margin. A smaller grid trips a debug
     /// assertion. `fill` and the pending cells work as in [`set_origin`](Self::set_origin).
-    pub fn follow_camera(
-        &mut self,
-        camera_position: Vec2,
-        cell_size: UVec2,
-        margin_cells: u32,
-        fill: Cell,
-    ) {
+    pub fn follow_camera(&mut self, camera_position: Vec2, margin_cells: u32, fill: Cell) {
+        let Some(cell_size) = self.cell_size.get() else {
+            return;
+        };
         debug_assert!(
             u64::from(self.width()) >= 2 * u64::from(margin_cells)
                 && u64::from(self.height()) >= 2 * u64::from(margin_cells),
@@ -342,6 +344,7 @@ impl MapViewWriterItem<'_, '_> {
         );
         let split = split_camera_position(camera_position, cell_size);
         let margin = margin_cells.min(i32::MAX.cast_unsigned()).cast_signed();
+        // The margin is a whole number of cells, so its pixels come from the same cell size.
         let margin_pixels = UVec2::splat(margin_cells).as_vec2() * cell_size.as_vec2();
         self.set_origin(split.cell.saturating_sub(IVec2::splat(margin)), fill);
         let pixels = -(split.leftover + margin_pixels);
@@ -775,19 +778,42 @@ mod tests {
         let mut world = World::new();
         let entity = spawn_view(&mut world, 6, 4, IVec2::ZERO);
         world
+            .entity_mut(entity)
+            .insert(GridCellSize::known(UVec2::new(16, 16)));
+        world
             .run_system_once(|mut views: Query<MapViewWriter>| {
-                views.single_mut().unwrap().follow_camera(
-                    Vec2::new(-20.0, 40.5),
-                    UVec2::new(16, 16),
-                    1,
-                    BLANK,
-                );
+                views
+                    .single_mut()
+                    .unwrap()
+                    .follow_camera(Vec2::new(-20.0, 40.5), 1, BLANK);
             })
             .unwrap();
         let view = world.get::<MapView>(entity).unwrap();
         assert_eq!(view.origin(), IVec2::new(-3, 1));
         let offset = world.get::<LayerOffset>(entity).unwrap();
         assert_eq!(offset.pixels(), Vec2::new(-28.0, -24.5));
+    }
+
+    #[test]
+    fn follow_camera_does_nothing_while_the_cell_size_is_unknown() {
+        let mut world = World::new();
+        let entity = spawn_view(&mut world, 6, 4, IVec2::new(2, 2));
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                views
+                    .single_mut()
+                    .unwrap()
+                    .follow_camera(Vec2::new(-20.0, 40.5), 1, BLANK);
+            })
+            .unwrap();
+        assert_eq!(
+            world.get::<MapView>(entity).unwrap().origin(),
+            IVec2::new(2, 2)
+        );
+        assert_eq!(
+            world.get::<LayerOffset>(entity).unwrap().pixels(),
+            Vec2::ZERO
+        );
     }
 
     #[test]
