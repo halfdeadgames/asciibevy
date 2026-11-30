@@ -22,14 +22,11 @@ use bevy::{
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
-        TextLayer, stack_layer,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridStackCommands, GridWriter, LayerPlacement, LineStyle, MapAlignment, MapFraming,
-        MapView, MapViewWriter, PendingFill, TextLine, snap_to_pixels,
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridWriter,
+        LayerPlacement, LineStyle, MapAlignment, MapFraming, MapView, MapViewWriter, PendingFill,
+        TerminalGrid, TextLine, TextOverlay, snap_to_pixels,
     },
 };
 
@@ -203,8 +200,7 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, VIEW_COLUMNS, TEXT_ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, VIEW_COLUMNS, TEXT_ROWS)?;
     text.label(
         IVec2::new(0, HELP_ROW),
         "Arrows: move   + and -: zoom   M: map and alignment",
@@ -212,32 +208,33 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
     commands.insert_resource(CameraFramingDemo::default());
     let mut placement = LayerPlacement::new().with_offset_in_cells(HOLE_CELL);
     placement.set_whole_number_zoom(true);
-    let mut stack = commands.spawn((
+    commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
         Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
-    ));
-    stack.push_layer((
-        stack_layer(
-            NAME,
-            GridCanvas::new(GRID_COLUMNS, GRID_ROWS, BLANK),
-            DRAWING_FONT,
-        ),
-        CameraFramingGrid,
-        MapView::new(IVec2::ZERO),
-        placement,
-    ));
-    stack.push_layer(stack_layer(
-        format!("{NAME} frame"),
-        build_frame(),
-        DRAWING_FONT,
-    ));
-    stack.push_layer((
-        stack_layer(format!("{NAME} text"), text.canvas, text.font),
-        CameraFramingText,
-        LayerPlacement::new().with_offset_in_cells(HOLE_CELL),
+        children![
+            (
+                Name::new(NAME),
+                TerminalGrid::from(GridCanvas::new(GRID_COLUMNS, GRID_ROWS, BLANK)),
+                DRAWING_FONT,
+                CameraFramingGrid,
+                MapView::new(IVec2::ZERO),
+                placement,
+            ),
+            (
+                Name::new(format!("{NAME} frame")),
+                TerminalGrid::from(build_frame()),
+                DRAWING_FONT,
+            ),
+            (
+                Name::new(format!("{NAME} text")),
+                text.into_layer(),
+                CameraFramingText,
+                LayerPlacement::new().with_offset_in_cells(HOLE_CELL),
+            ),
+        ],
     ));
     Ok(())
 }

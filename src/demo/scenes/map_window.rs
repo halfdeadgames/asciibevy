@@ -18,14 +18,11 @@ use bevy::{
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
-        TextLayer, stack_layer,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
-        GridStackCommands, GridWriter, LayerOffset, LayerPlacement, LineStyle, MapView,
-        MapViewWriter, PendingFill, TextLine,
+        GridWriter, LayerOffset, LayerPlacement, LineStyle, MapView, MapViewWriter, PendingFill,
+        TerminalGrid, TextLine, TextOverlay,
     },
 };
 
@@ -109,35 +106,37 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = TextLayer::new(&overlay_font, VIEW_COLUMNS, VIEW_ROWS);
+    let text = TextOverlay::new(&fonts, &DRAWING_FONT, VIEW_COLUMNS, VIEW_ROWS)?;
     commands.insert_resource(MapCamera::default());
-    let mut stack = commands.spawn((
+    commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
         Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
-    ));
-    stack.push_layer((
-        stack_layer(
-            NAME,
-            GridCanvas::new(GRID_COLUMNS, GRID_ROWS, BLANK),
-            DRAWING_FONT,
-        ),
-        MapWindowGrid,
-        MapView::new(IVec2::ZERO),
-        LayerPlacement::new().with_offset_in_cells(MAP_CELL),
-    ));
-    // Not hoverable and not blocking, so `map_cell_at` and picking still reach the map below.
-    stack.push_layer((
-        stack_layer(format!("{NAME} frame"), build_frame(), DRAWING_FONT),
-        Pickable::IGNORE,
-    ));
-    stack.push_layer((
-        stack_layer(format!("{NAME} text"), text.canvas, text.font),
-        MapWindowText,
-        LayerPlacement::new().with_offset_in_cells(MAP_CELL),
+        children![
+            (
+                Name::new(NAME),
+                TerminalGrid::from(GridCanvas::new(GRID_COLUMNS, GRID_ROWS, BLANK)),
+                DRAWING_FONT,
+                MapWindowGrid,
+                MapView::new(IVec2::ZERO),
+                LayerPlacement::new().with_offset_in_cells(MAP_CELL),
+            ),
+            // Not hoverable and not blocking, so `map_cell_at` and picking reach the map below.
+            (
+                Name::new(format!("{NAME} frame")),
+                TerminalGrid::from(build_frame()),
+                DRAWING_FONT,
+                Pickable::IGNORE,
+            ),
+            (
+                Name::new(format!("{NAME} text")),
+                text.into_layer(),
+                MapWindowText,
+                LayerPlacement::new().with_offset_in_cells(MAP_CELL),
+            ),
+        ],
     ));
     Ok(())
 }

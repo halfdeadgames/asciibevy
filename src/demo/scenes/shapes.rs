@@ -10,13 +10,10 @@ use bevy::prelude::*;
 use bevy_save_state::Saved;
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
-        TextLayer, label, spawn_grid, stack_layer,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label},
     terminal::{
         Cell, CellPaint, CenteredShape, DistanceMeasure, DrawTarget, GlyphFonts, GridCanvas,
-        GridStack, GridStackCommands, PlacedAtCell, ShapeFill,
+        GridStack, PlacedAtCell, ShapeFill, TerminalGrid, TextOverlay,
     },
 };
 
@@ -61,34 +58,42 @@ pub fn register(app: &mut App) {
 
 fn spawn_shapes_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
     let drawing_aspect = fonts.cell_aspect(&DRAWING_FONT)?;
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let pair_aspect = fonts.cell_aspect(overlay_font.font())?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
+    let pair_font = text.font().clone();
+    let pair_aspect = fonts.cell_aspect(&pair_font)?;
     let drawing = build_shapes_demo(&mut text, drawing_aspect);
-    // The two-layer stack is spawned here, not with `spawn_grid_pair`, because the aspect pair
-    // needs the stack's entity to sit at a cell of it.
-    let mut stack = commands.spawn((
-        Name::new("Shapes demo stack"),
-        GridStack,
+    // The stack is spawned here and its entity kept, because the aspect pair needs the stack's
+    // entity to sit at a cell of it.
+    let stack_entity = commands
+        .spawn((
+            Name::new("Shapes demo stack"),
+            GridStack,
+            Transform::from_translation(SCENE_TOP_LEFT),
+            DemoScreenContent,
+            Saved,
+            children![
+                (
+                    Name::new("Shapes demo"),
+                    TerminalGrid::from(drawing),
+                    DRAWING_FONT
+                ),
+                (Name::new("Shapes demo text"), text.into_layer()),
+            ],
+        ))
+        .id();
+    commands.spawn((
+        Name::new("Shapes aspect pair"),
+        TerminalGrid::from(build_aspect_pair(pair_aspect)),
+        pair_font,
         Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
+        PlacedAtCell::new(stack_entity, PAIR_CELL),
     ));
-    let stack_entity = stack.id();
-    stack.push_layer(stack_layer("Shapes demo", drawing, DRAWING_FONT));
-    stack.push_layer(stack_layer("Shapes demo text", text.canvas, text.font));
-    spawn_grid(
-        &mut commands,
-        "Shapes aspect pair",
-        build_aspect_pair(pair_aspect),
-        overlay_font.font().clone(),
-        SCENE_TOP_LEFT,
-    )
-    .insert(PlacedAtCell::new(stack_entity, PAIR_CELL));
     Ok(())
 }
 
-fn build_shapes_demo(text: &mut TextLayer, aspect: f32) -> GridCanvas {
+fn build_shapes_demo(text: &mut TextOverlay, aspect: f32) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
     text.label(IVec2::ZERO, "Shapes demo");
     for example in measure_examples(aspect) {

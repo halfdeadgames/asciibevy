@@ -1,13 +1,17 @@
 //! One eighth-block bar per direction.
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use crate::{
     demo::{
-        BAR_EMPTY, BAR_FILLED, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer,
-        spawn_grid_pair,
+        BAR_EMPTY, BAR_FILLED, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent,
+        SCENE_TOP_LEFT,
     },
-    terminal::{BarDirection, Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas},
+    terminal::{
+        BarDirection, Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
+        TerminalGrid, TextOverlay,
+    },
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::EighthBlockBars);
@@ -20,20 +24,27 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_bars(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     let drawing = build_bars(&mut text);
-    spawn_grid_pair(
-        commands.reborrow(),
-        "Eighth-block bars",
-        DRAWING_FONT,
-        drawing,
-        text,
-    );
+    commands.spawn((
+        Name::new("Eighth-block bars stack"),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new("Eighth-block bars"),
+                TerminalGrid::from(drawing),
+                DRAWING_FONT,
+            ),
+            (Name::new("Eighth-block bars text"), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 
-fn build_bars(text: &mut TextLayer) -> GridCanvas {
+fn build_bars(text: &mut TextOverlay) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
     text.label(IVec2::ZERO, "Eighth-block bars");
     let bars = [

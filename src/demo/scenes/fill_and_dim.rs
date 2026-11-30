@@ -1,10 +1,14 @@
 //! A filled rectangle and a dimmed area.
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
-    terminal::{Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
+    terminal::{
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
+        TerminalGrid, TextOverlay,
+    },
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FillAndDim);
@@ -21,20 +25,27 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_fill_and_dim(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     let drawing = build_fill_and_dim(&mut text);
-    spawn_grid_pair(
-        commands.reborrow(),
-        "Fill and dim",
-        DRAWING_FONT,
-        drawing,
-        text,
-    );
+    commands.spawn((
+        Name::new("Fill and dim stack"),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new("Fill and dim"),
+                TerminalGrid::from(drawing),
+                DRAWING_FONT
+            ),
+            (Name::new("Fill and dim text"), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 
-fn build_fill_and_dim(text: &mut TextLayer) -> GridCanvas {
+fn build_fill_and_dim(text: &mut TextOverlay) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
     text.label(IVec2::ZERO, "Filled rectangle");
     grid.fill_rectangle(

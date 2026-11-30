@@ -19,13 +19,10 @@ use bevy::{
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
-        TextLayer, stack_layer,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
-        GridStackCommands, GridWriter, LayerHit, TextLine,
+        Cell, CellPaint, CellRectangle, DrawTarget, FontLookupError, GlyphFonts, GridCanvas,
+        GridPointer, GridStack, GridWriter, LayerHit, TerminalGrid, TextLine, TextOverlay,
     },
 };
 
@@ -127,39 +124,37 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_pointer_picking_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = build_text_layer(&overlay_font);
-    let mut stack = commands.spawn((
+    let text = build_text_layer(&fonts)?;
+    commands.spawn((
         Name::new("Pointer picking stack"),
         GridStack,
         Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
         PointerPickingStack,
-    ));
-    stack.push_layer((
-        stack_layer(
-            format!("{LAYER_NAME_PREFIX}bottom"),
-            build_bottom_layer(),
-            DRAWING_FONT,
-        ),
-        PointerPickingLayer,
-        PointerPickingBlocker,
-    ));
-    stack.push_layer((
-        stack_layer(format!("{LAYER_NAME_PREFIX}text"), text.canvas, text.font),
-        PointerPickingLayer,
-        PointerPickingText,
-    ));
-    stack.push_layer((
-        stack_layer(
-            format!("{LAYER_NAME_PREFIX}ignored"),
-            build_ignored_layer(),
-            DRAWING_FONT,
-        ),
-        PointerPickingLayer,
-        PointerPickingIgnored,
-        Pickable::IGNORE,
+        children![
+            (
+                Name::new(format!("{LAYER_NAME_PREFIX}bottom")),
+                TerminalGrid::from(build_bottom_layer()),
+                DRAWING_FONT,
+                PointerPickingLayer,
+                PointerPickingBlocker,
+            ),
+            (
+                Name::new(format!("{LAYER_NAME_PREFIX}text")),
+                text.into_layer(),
+                PointerPickingLayer,
+                PointerPickingText,
+            ),
+            (
+                Name::new(format!("{LAYER_NAME_PREFIX}ignored")),
+                TerminalGrid::from(build_ignored_layer()),
+                DRAWING_FONT,
+                PointerPickingLayer,
+                PointerPickingIgnored,
+                Pickable::IGNORE,
+            ),
+        ],
     ));
     // Not Saved: `Sprite` is not registered for savestates, and the scene respawns it on entry.
     commands.spawn((
@@ -237,8 +232,8 @@ fn build_ignored_layer() -> GridCanvas {
     canvas
 }
 
-fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
-    let mut text = TextLayer::new(overlay_font, STACK_COLUMNS, STACK_ROWS);
+fn build_text_layer(fonts: &GlyphFonts) -> Result<TextOverlay, FontLookupError> {
+    let mut text = TextOverlay::new(fonts, &DRAWING_FONT, STACK_COLUMNS, STACK_ROWS)?;
     for (drawing_column, row, words) in WORDS {
         text.write(
             IVec2::new(drawing_column, row),
@@ -246,7 +241,7 @@ fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
             CellPaint::new(WORDS_FOREGROUND, Color::NONE),
         );
     }
-    let width = STACK_COLUMNS * overlay_font.column_scale();
+    let width = STACK_COLUMNS * text.columns_per_drawing_column();
     for (row, readout) in INITIAL_READOUT {
         text.write_line(
             IVec2::new(0, row),
@@ -255,7 +250,7 @@ fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
             CellPaint::new(Color::WHITE, Color::BLACK),
         );
     }
-    text
+    Ok(text)
 }
 
 fn layer_label(layer_name: &str) -> &str {

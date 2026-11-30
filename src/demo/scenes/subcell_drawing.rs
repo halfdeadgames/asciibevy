@@ -5,15 +5,14 @@
 use std::{f32::consts::TAU, path::PathBuf};
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, SCENE_TOP_LEFT, TextLayer, label,
-        spawn_grid, spawn_grid_pair,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label},
     terminal::{
         Cell, CellPaint, FontLookupError, GlyphFonts, GlyphSheetAppExt, GlyphSheetSource,
-        GridCanvas, GridFont, SubCellCanvas, SubCellGrid, SubCellMode,
+        GridCanvas, GridFont, GridStack, SubCellCanvas, SubCellGrid, SubCellMode, TerminalGrid,
+        TextOverlay,
         glyph_sheet::{CharacterOrder, DotShape, GlyphColors, GlyphSheetLayout},
     },
 };
@@ -102,19 +101,26 @@ fn label_canvas(text: &str) -> GridCanvas {
 }
 
 fn spawn_subcell_drawing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
     let square_grid = sub_cell_grid(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, PAIR_COLUMNS, PAIR_ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, PAIR_COLUMNS, PAIR_ROWS)?;
     text.label(IVec2::ZERO, "Quadrant blocks");
     text.label(IVec2::new(ROUND_CANVAS_FIRST_COLUMN, 0), "Round dots");
     let drawing = build_pair_drawing(square_grid);
-    spawn_grid_pair(
-        commands.reborrow(),
-        "Sub-cell drawing",
-        DRAWING_FONT,
-        drawing,
-        text,
-    );
+    commands.spawn((
+        Name::new("Sub-cell drawing stack"),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new("Sub-cell drawing"),
+                TerminalGrid::from(drawing),
+                DRAWING_FONT
+            ),
+            (Name::new("Sub-cell drawing text"), text.into_layer()),
+        ],
+    ));
     spawn_square_dots(
         commands.reborrow(),
         sub_cell_grid(&fonts, &SQUARE_DOT_FONT)?,
@@ -160,13 +166,14 @@ fn build_pair_drawing(grid: SubCellGrid) -> GridCanvas {
 /// The same shapes again in the font that draws square dots, with a label above.
 fn spawn_square_dots(mut commands: Commands, grid: SubCellGrid) {
     let left = Vec3::new(SQUARE_DOT_LEFT_PIXELS, 0.0, 0.0);
-    spawn_grid(
-        &mut commands,
-        "Square dots label",
-        label_canvas("Square dots"),
+    commands.spawn((
+        Name::new("Square dots label"),
+        TerminalGrid::from(label_canvas("Square dots")),
         TEXT_FONT,
-        below(0.0) + left,
-    );
+        Transform::from_translation(below(0.0) + left),
+        DemoScreenContent,
+        Saved,
+    ));
     let mut drawing = GridCanvas::new(
         SQUARE_CANVAS_CELLS.x,
         SQUARE_CANVAS_CELLS.y,
@@ -178,13 +185,14 @@ fn spawn_square_dots(mut commands: Commands, grid: SubCellGrid) {
         SubCellMode::Dots,
         CellPaint::new(SQUARE_FOREGROUND, Color::BLACK),
     );
-    spawn_grid(
-        &mut commands,
-        "Square dots drawing",
-        drawing,
+    commands.spawn((
+        Name::new("Square dots drawing"),
+        TerminalGrid::from(drawing),
         SQUARE_DOT_FONT,
-        below(SQUARE_CANVAS_TOP_PIXELS) + left,
-    );
+        Transform::from_translation(below(SQUARE_CANVAS_TOP_PIXELS) + left),
+        DemoScreenContent,
+        Saved,
+    ));
 }
 
 /// The two curve canvases under the 16x16 drawings: Braille dots, then octant blocks.
@@ -208,31 +216,34 @@ fn spawn_curves(mut commands: Commands, grid: SubCellGrid) {
     ];
     for (name, title, left_pixels, mode, foreground) in columns {
         let left = Vec3::new(left_pixels, 0.0, 0.0);
-        spawn_grid(
-            &mut commands,
-            format!("{name} label"),
-            label_canvas(title),
+        commands.spawn((
+            Name::new(format!("{name} label")),
+            TerminalGrid::from(label_canvas(title)),
             TEXT_FONT,
-            below(CURVE_LABEL_TOP_PIXELS) + left,
-        );
+            Transform::from_translation(below(CURVE_LABEL_TOP_PIXELS) + left),
+            DemoScreenContent,
+            Saved,
+        ));
         let mut drawing =
             GridCanvas::new(CURVE_CANVAS_CELLS.x, CURVE_CANVAS_CELLS.y, Cell::default());
         let paint = CellPaint::new(foreground, Color::BLACK);
         canvas.stamp_onto(&mut drawing, IVec2::ZERO, mode, paint);
-        spawn_grid(
-            &mut commands,
-            format!("{name} drawing"),
-            drawing,
+        commands.spawn((
+            Name::new(format!("{name} drawing")),
+            TerminalGrid::from(drawing),
             CURVE_FONT,
-            below(CURVE_CANVAS_TOP_PIXELS) + left,
-        );
-        spawn_grid(
-            &mut commands,
-            format!("{name} note"),
-            label_canvas("Lone dot at the right edge"),
+            Transform::from_translation(below(CURVE_CANVAS_TOP_PIXELS) + left),
+            DemoScreenContent,
+            Saved,
+        ));
+        commands.spawn((
+            Name::new(format!("{name} note")),
+            TerminalGrid::from(label_canvas("Lone dot at the right edge")),
             TEXT_FONT,
-            below(CURVE_NOTE_TOP_PIXELS) + left,
-        );
+            Transform::from_translation(below(CURVE_NOTE_TOP_PIXELS) + left),
+            DemoScreenContent,
+            Saved,
+        ));
     }
 }
 

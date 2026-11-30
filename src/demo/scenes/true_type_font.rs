@@ -3,10 +3,13 @@
 
 use bevy::prelude::*;
 
+use bevy_save_state::Saved;
+
 use crate::{
-    demo::{DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
+    demo::{DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label},
     terminal::{
-        Cell, GlyphFonts, GlyphSheetAppExt, GridCanvas, GridFont, TrueTypeEdges, TrueTypeSettings,
+        Cell, GlyphFonts, GlyphSheetAppExt, GridCanvas, GridFont, TerminalGrid, TrueTypeEdges,
+        TrueTypeSettings,
     },
 };
 
@@ -62,21 +65,23 @@ fn spawn_true_type_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
         let sample_height = fonts.pixel_size(&font, UVec2::new(1, SAMPLE_ROWS))?.y as f32;
         let mut caption_canvas = GridCanvas::new(CAPTION_COLUMNS, 1, Cell::default());
         label(&mut caption_canvas, IVec2::ZERO, caption);
-        spawn_grid(
-            &mut commands,
-            format!("{name} caption"),
-            caption_canvas,
+        commands.spawn((
+            Name::new(format!("{name} caption")),
+            TerminalGrid::from(caption_canvas),
             CAPTION_FONT,
-            Vec3::new(SCENE_TOP_LEFT.x, top, SCENE_TOP_LEFT.z),
-        );
+            Transform::from_translation(Vec3::new(SCENE_TOP_LEFT.x, top, SCENE_TOP_LEFT.z)),
+            DemoScreenContent,
+            Saved,
+        ));
         top -= CAPTION_HEIGHT;
-        spawn_grid(
-            &mut commands,
-            name,
-            sample_canvas(),
+        commands.spawn((
+            Name::new(name),
+            TerminalGrid::from(sample_canvas()),
             font,
-            Vec3::new(SCENE_TOP_LEFT.x, top, SCENE_TOP_LEFT.z),
-        );
+            Transform::from_translation(Vec3::new(SCENE_TOP_LEFT.x, top, SCENE_TOP_LEFT.z)),
+            DemoScreenContent,
+            Saved,
+        ));
         top -= sample_height + CAPTION_HEIGHT;
     }
     Ok(())

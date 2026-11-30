@@ -16,14 +16,11 @@ use bevy::{
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, TextLayer,
-        spawn_grid_pair,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
         Cell, CellPaint, CellRectangle, ColorTrack, DrawTarget, GlyphFonts, GridCanvas, GridError,
-        GridWriter, StaggeredTrack, TextLine, Timeline, Tween, TweenClock, TweenError,
-        TweenSequence,
+        GridStack, GridWriter, StaggeredTrack, TerminalGrid, TextLine, TextOverlay, Timeline,
+        Tween, TweenClock, TweenError, TweenSequence,
     },
 };
 
@@ -230,8 +227,7 @@ pub fn register(app: &mut App) {
 }
 
 fn start_animation(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = TextLayer::new(&overlay_font, ART_COLUMNS, ROWS);
+    let text = TextOverlay::new(&fonts, &DRAWING_FONT, ART_COLUMNS, ROWS)?;
     let art = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
     commands.spawn((
         Name::new("Tween clock"),
@@ -240,7 +236,17 @@ fn start_animation(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
         DemoScreenContent,
         Saved,
     ));
-    spawn_grid_pair(commands, NAME, DRAWING_FONT, art, text);
+    commands.spawn((
+        Name::new(format!("{NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
+            (Name::new(format!("{NAME} text")), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

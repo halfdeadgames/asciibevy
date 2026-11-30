@@ -9,12 +9,12 @@ use bevy::{
     prelude::*,
     window::CursorMoved,
 };
-use bevy_save_state::SaveStateAppExt;
+use bevy_save_state::{SaveStateAppExt, Saved};
 
-use super::{DemoError, label, spawn_grid};
+use super::{DemoError, DemoScreenContent, label};
 use crate::terminal::{
     Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridFont, GridPointer, GridWriter,
-    LineStyle, TextLine,
+    LineStyle, TerminalGrid, TextLine,
 };
 
 const MENU_FONT: GridFont = GridFont::SAIKSISTT_8X16;
@@ -676,7 +676,15 @@ fn spawn_menu(
     };
     let help_row = i32::try_from(height)? - 2;
     label(&mut canvas, IVec2::new(TEXT_COLUMN, help_row), help);
-    spawn_grid(&mut commands, "Demo menu", canvas, MENU_FONT, MENU_TOP_LEFT).insert(MenuGrid);
+    commands.spawn((
+        Name::new("Demo menu"),
+        TerminalGrid::from(canvas),
+        MENU_FONT,
+        Transform::from_translation(MENU_TOP_LEFT),
+        MenuGrid,
+        DemoScreenContent,
+        Saved,
+    ));
     Ok(())
 }
 
@@ -706,13 +714,14 @@ fn spawn_scene_header(mut commands: Commands, state: Res<State<DemoScreen>>) -> 
             CellPaint::new(HEADER_FOREGROUND, HEADER_BACKGROUND),
         );
     }
-    spawn_grid(
-        &mut commands,
-        "Scene header",
-        canvas,
+    commands.spawn((
+        Name::new("Scene header"),
+        TerminalGrid::from(canvas),
         MENU_FONT,
-        HEADER_TOP_LEFT,
-    );
+        Transform::from_translation(HEADER_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+    ));
     Ok(())
 }
 

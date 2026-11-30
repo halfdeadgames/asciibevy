@@ -1,8 +1,9 @@
 //! Terminal-style grids of glyphs, drawn with one mesh per grid.
 //!
-//! Build a grid with [`GridCanvas`], then spawn an entity with `TerminalGrid::from(canvas)`, a
-//! [`GridFont`], a `Transform` (the grid's top-left corner), a `Visibility`, and the `Saved`
-//! marker. The plugin gives it one drawing child and keeps it in sync with the cells. The child
+//! Build a grid with [`GridCanvas`], then spawn an entity with `TerminalGrid::from(canvas)` and a
+//! [`GridFont`]; the grid brings its own `Transform` and `Visibility`, so add a `Transform` only to
+//! move its top-left corner, and the `Saved` marker when savestates should keep it. The plugin
+//! gives it one drawing child and keeps it in sync with the cells. The child
 //! is a `Mesh2d` painted by a custom material: a cell data texture holds each cell's glyph spot
 //! and colors, and a font atlas holds the glyphs, many to each array layer, so fonts fit GPUs with
 //! only 256 texture layers and 2048-pixel textures (WebGL2, phones). An atlas starts with only
@@ -73,6 +74,11 @@
 //! `EntityCommands`; layers are named by their entity, and a [`LayerPosition`] says where one goes
 //! (`Index` counts grid layers only, 0 is the bottom). A bad layer or position gives a
 //! [`StackError`] through Bevy's error handler. To hide or show a layer, set its `Visibility`.
+//!
+//! Spawn a stack with Bevy's `children![]`, each layer holding a [`TerminalGrid`] and a
+//! [`GridFont`]. When the stack has `Saved`, its layers get `Saved` too, at the end of the frame
+//! they are spawned in, so a savestate taken earlier in that frame misses them. A [`TextOverlay`]
+//! builds the words layer for a drawing, in the drawing's cells.
 //!
 //! # Layer placement
 //!
@@ -185,6 +191,7 @@ mod shape;
 pub mod stack;
 mod subcell;
 mod text_layout;
+mod text_overlay;
 mod text_paint;
 mod true_type_font;
 // Public so `FloatTrack` and `SequenceBuilder` stay reachable by path without unused re-exports.
@@ -241,6 +248,7 @@ pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
     WrappedLine,
 };
+pub use text_overlay::TextOverlay;
 pub use text_paint::{GradientSpan, TextHighlight, TextPaint, TypewriterReveal};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]
 pub use text_paint::{TextForeground, TextPaintError};

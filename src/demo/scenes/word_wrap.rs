@@ -7,13 +7,14 @@
 use std::fmt;
 
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
-use bevy_save_state::SaveStateAppExt;
+use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
         BreakMode, Cell, CellPaint, DEFAULT_ELLIPSIS, DrawTarget, GlyphFonts, GridCanvas,
-        GridWriter, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules, WrappedLine,
+        GridStack, GridWriter, TerminalGrid, TextLine, TextOverlay, TextScroll, WrapAffinity,
+        WrapLayout, WrapRules, WrappedLine,
     },
 };
 
@@ -160,15 +161,24 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_word_wrap(
-    commands: Commands,
+    mut commands: Commands,
     fonts: Res<GlyphFonts>,
     mut state: ResMut<WordWrapState>,
 ) -> Result {
     *state = WordWrapState::default();
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = TextLayer::new(&overlay_font, ART_COLUMNS, ROWS);
     let art = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
-    spawn_grid_pair(commands, NAME, DRAWING_FONT, art, text);
+    let text = TextOverlay::new(&fonts, &DRAWING_FONT, ART_COLUMNS, ROWS)?;
+    commands.spawn((
+        Name::new(format!("{NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
+            (Name::new(TEXT_NAME), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

@@ -9,6 +9,7 @@ use bevy::{
     prelude::*,
     transform::TransformSystems,
 };
+use bevy_save_state::Saved;
 
 use super::{
     Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, StackCellFont, TerminalGrid,
@@ -33,6 +34,25 @@ const HIGHEST_DEPTH_LAYER: usize = 1023;
 /// Layers are placed again whenever the stack's `Children` change. Adding or removing a
 /// [`TerminalGrid`] on an existing child does not change them, so give a child its grid before
 /// attaching it.
+///
+/// Spawn a stack with Bevy's `children![]`; each layer needs a [`TerminalGrid`] and a
+/// [`GridFont`]. A layer without a font draws nothing and logs one warning.
+///
+/// ```ignore
+/// commands.spawn((
+///     GridStack,
+///     Saved,
+///     children![
+///         (TerminalGrid::from(drawing), GridFont::SAIKSISTT_16X16),
+///         (TerminalGrid::from(words), GridFont::SAIKSISTT_8X16),
+///     ],
+/// ));
+/// ```
+///
+/// When the stack has the `Saved` marker, each of its layers gets `Saved` too, so savestates keep
+/// the parent and child link without you listing the marker on every layer. Layers get it at the
+/// end of the frame they are spawned in (`PostUpdate`), so a savestate taken earlier in that same
+/// frame misses them; put `Saved` on a layer yourself if you save in the spawn frame.
 #[derive(Component, Reflect, Default, Debug)]
 #[reflect(Component)]
 #[require(Transform, Visibility)]
@@ -43,6 +63,10 @@ pub struct GridStack;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerPosition {
     /// Above every other layer.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
     Top,
     /// Below every other layer.
     #[cfg_attr(
@@ -127,9 +151,9 @@ impl std::error::Error for StackError {}
 /// Adds and rearranges the layers of a [`GridStack`] entity.
 ///
 /// Layers are named by their entity, and [`LayerPosition`] says where one goes. The bundle of a
-/// new layer must contain a [`TerminalGrid`] and a [`GridFont`](super::GridFont); a `Transform`
-/// and `Visibility` are added when it has none. Give the bundle the `Saved` marker when the stack
-/// is saved, so savestates keep the parent and child link.
+/// new layer must contain a [`TerminalGrid`] and a [`GridFont`](super::GridFont); the grid brings
+/// its own `Transform` and `Visibility`. A layer of a stack that has the `Saved` marker gets
+/// `Saved` automatically.
 ///
 /// A command that cannot do its work (for example a layer entity that is not a layer of this
 /// stack) changes nothing and reports a [`StackError`] through Bevy's default error handler at
@@ -140,6 +164,10 @@ impl std::error::Error for StackError {}
 pub trait GridStackCommands {
     /// Spawns `layer` as the top layer of the stack and returns its entity. Same as
     /// `insert_layer(LayerPosition::Top, layer)`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
     fn push_layer(&mut self, layer: impl Bundle) -> Entity;
 
     /// Spawns `layer` at `at` and returns its entity.
@@ -363,10 +391,7 @@ fn spawn_layer(
 ) -> Entity {
     let stack = stack_commands.id();
     let mut commands = stack_commands.commands();
-    let layer_entity = commands
-        .spawn(layer)
-        .insert_if_new((Transform::default(), Visibility::default()))
-        .id();
+    let layer_entity = commands.spawn(layer).id();
     commands.queue(move |world: &mut World| -> Result {
         attach_layer(world, stack, layer_entity, at).with_severity(Severity::Warning)
     });
@@ -556,11 +581,92 @@ pub(super) fn place_stack_layers(
     }
 }
 
-/// Registers the stack placement system.
+/// A saved stack whose layers changed, or that just became saved.
+type SavedStackToMarkFilter = (
+    With<GridStack>,
+    With<Saved>,
+    Or<(Changed<Children>, Added<Saved>)>,
+);
+
+/// A grid that has no font.
+type GridWithoutFontFilter = (With<TerminalGrid>, Without<GridFont>);
+
+/// Gives every grid layer of a `Saved` stack whose children changed the `Saved` marker, so a
+/// savestate keeps the layers without the caller listing the marker on each one. Only the layer
+/// entities get it, never their internal drawing children.
+///
+/// This runs in `PostUpdate`, so a layer gets `Saved` at the end of the frame it is spawned in. A
+/// savestate taken earlier in that same frame misses it; put `Saved` on the layer yourself when
+/// you save in the spawn frame.
+fn save_stack_layers(
+    stacks: Query<&Children, SavedStackToMarkFilter>,
+    layers: Query<Has<Saved>, With<TerminalGrid>>,
+    mut commands: Commands,
+) {
+    for children in &stacks {
+        for &child in children {
+            if matches!(layers.get(child), Ok(false)) {
+                commands.entity(child).insert(Saved);
+            }
+        }
+    }
+}
+
+/// Warns once per grid when it has no [`GridFont`], because it then draws nothing. A layer of a
+/// [`GridStack`] gets the stack named in the message.
+fn warn_grids_without_font(
+    grids: Query<(Entity, Option<&ChildOf>), GridWithoutFontFilter>,
+    stacks: Query<(), With<GridStack>>,
+    mut grids_warned: Local<EntityHashSet>,
+) {
+    let missing = grids.iter().map(|(grid, child_of)| {
+        let stack = child_of
+            .map(ChildOf::parent)
+            .filter(|&parent| stacks.contains(parent));
+        (grid, stack)
+    });
+    for (grid, stack) in grids_not_yet_warned(missing, &mut grids_warned) {
+        match stack {
+            Some(stack) => warn!(
+                "Grid layer {grid} of stack {stack} has no GridFont, so it draws nothing; add a \
+                 font to the layer"
+            ),
+            None => {
+                warn!("Grid {grid} has no GridFont, so it draws nothing; add a font to the grid")
+            }
+        }
+    }
+}
+
+/// The `(grid, stack)` pairs of `missing` that `warned` has not seen yet, which are then added to
+/// it; `stack` is the grid's stack, or `None` for a lone grid. A grid that is no longer in
+/// `missing` is forgotten, so it can warn again if it loses its font later.
+fn grids_not_yet_warned(
+    missing: impl IntoIterator<Item = (Entity, Option<Entity>)>,
+    warned: &mut EntityHashSet,
+) -> Vec<(Entity, Option<Entity>)> {
+    let missing: Vec<(Entity, Option<Entity>)> = missing.into_iter().collect();
+    warned.retain(|&grid| {
+        missing
+            .iter()
+            .any(|&(missing_grid, _)| missing_grid == grid)
+    });
+    missing
+        .into_iter()
+        .filter(|&(grid, _)| warned.insert(grid))
+        .collect()
+}
+
+/// Registers the stack placement, `Saved` propagation, and missing-font warning systems.
 pub(super) fn add_stack_systems(app: &mut App) {
     app.add_systems(
         PostUpdate,
-        place_stack_layers.before(TransformSystems::Propagate),
+        (
+            place_stack_layers,
+            save_stack_layers.after(place_stack_layers),
+            warn_grids_without_font,
+        )
+            .before(TransformSystems::Propagate),
     );
 }
 
@@ -613,6 +719,98 @@ mod tests {
         app.world()
             .get::<Children>(stack)
             .map_or_else(Vec::new, |children| children.iter().collect())
+    }
+
+    fn has_saved(app: &App, entity: Entity) -> bool {
+        app.world().get::<Saved>(entity).is_some()
+    }
+
+    #[test]
+    fn a_saved_stack_gives_each_grid_layer_saved_but_not_other_children() {
+        let (mut app, _) = test_app();
+        let stack = app
+            .world_mut()
+            .spawn((
+                GridStack,
+                Saved,
+                children![layer_bundle(), Name::new("plain"), layer_bundle()],
+            ))
+            .id();
+        app.update();
+        let children = order(&app, stack);
+        assert_eq!(children.len(), 3);
+        assert!(has_saved(&app, children[0]));
+        assert!(!has_saved(&app, children[1]));
+        assert!(has_saved(&app, children[2]));
+    }
+
+    #[test]
+    fn a_saved_stack_gives_a_pushed_layer_saved() {
+        let (mut app, _) = test_app();
+        let stack = app.world_mut().spawn((GridStack, Saved)).id();
+        let layer = push(&mut app, stack);
+        app.update();
+        assert!(has_saved(&app, layer));
+    }
+
+    #[test]
+    fn a_stack_that_gains_saved_later_gives_its_layers_saved() {
+        let (mut app, _) = test_app();
+        let stack = app
+            .world_mut()
+            .spawn((GridStack, children![layer_bundle(), layer_bundle()]))
+            .id();
+        app.update();
+        let layers = order(&app, stack);
+        assert!(layers.iter().all(|&layer| !has_saved(&app, layer)));
+        app.world_mut().entity_mut(stack).insert(Saved);
+        app.update();
+        assert!(layers.iter().all(|&layer| has_saved(&app, layer)));
+    }
+
+    #[test]
+    fn a_stack_without_saved_leaves_its_layers_unsaved() {
+        let (mut app, _) = test_app();
+        let stack = app
+            .world_mut()
+            .spawn((GridStack, children![layer_bundle(), layer_bundle()]))
+            .id();
+        app.update();
+        assert!(
+            order(&app, stack)
+                .iter()
+                .all(|&layer| !has_saved(&app, layer))
+        );
+    }
+
+    #[test]
+    fn a_layer_without_a_font_warns_once_until_it_gets_one() {
+        let mut world = World::new();
+        let stack = world.spawn_empty().id();
+        let layer = world.spawn_empty().id();
+        let mut warned = EntityHashSet::default();
+        let missing = [(layer, Some(stack))];
+        assert_eq!(
+            grids_not_yet_warned(missing, &mut warned),
+            [(layer, Some(stack))]
+        );
+        assert!(grids_not_yet_warned(missing, &mut warned).is_empty());
+        assert!(grids_not_yet_warned([], &mut warned).is_empty());
+        assert_eq!(
+            grids_not_yet_warned(missing, &mut warned),
+            [(layer, Some(stack))],
+            "a layer that gained and lost its font warns again"
+        );
+    }
+
+    #[test]
+    fn a_lone_grid_without_a_font_warns_once() {
+        let mut world = World::new();
+        let grid = world.spawn_empty().id();
+        let mut warned = EntityHashSet::default();
+        let missing = [(grid, None)];
+        assert_eq!(grids_not_yet_warned(missing, &mut warned), [(grid, None)]);
+        assert!(grids_not_yet_warned(missing, &mut warned).is_empty());
     }
 
     #[test]

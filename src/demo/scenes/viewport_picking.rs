@@ -15,15 +15,13 @@ use bevy::{
     prelude::*,
     window::PrimaryWindow,
 };
+use bevy_save_state::Saved;
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, SCENE_TOP_LEFT,
-        TextLayer, spawn_grid_pair,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer,
-        GridWriter, TextLine,
+        Cell, CellPaint, CellRectangle, DrawTarget, FontLookupError, GlyphFonts, GridCanvas,
+        GridPointer, GridStack, GridWriter, TerminalGrid, TextLine, TextOverlay,
     },
 };
 
@@ -100,15 +98,22 @@ fn spawn_viewport_picking_demo(
     fonts: Res<GlyphFonts>,
     windows: Query<&Window, With<PrimaryWindow>>,
 ) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = build_text_layer(&overlay_font);
-    spawn_grid_pair(
-        commands.reborrow(),
-        GRID_NAME,
-        DRAWING_FONT,
-        build_drawing(),
-        text,
-    );
+    let text = build_text_layer(&fonts)?;
+    commands.spawn((
+        Name::new(format!("{GRID_NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new(GRID_NAME),
+                TerminalGrid::from(build_drawing()),
+                DRAWING_FONT
+            ),
+            (Name::new(TEXT_NAME), text.into_layer()),
+        ],
+    ));
     let viewport = right_half_viewport(windows.single()?.physical_size());
     commands.spawn((
         Name::new(CAMERA_NAME),
@@ -142,14 +147,14 @@ fn build_drawing() -> GridCanvas {
     canvas
 }
 
-fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
-    let mut text = TextLayer::new(overlay_font, GRID_COLUMNS, GRID_ROWS);
+fn build_text_layer(fonts: &GlyphFonts) -> Result<TextOverlay, FontLookupError> {
+    let mut text = TextOverlay::new(fonts, &DRAWING_FONT, GRID_COLUMNS, GRID_ROWS)?;
     text.write(
         IVec2::ZERO,
         TITLE,
         CellPaint::new(TITLE_FOREGROUND, Color::NONE),
     );
-    let width = GRID_COLUMNS * overlay_font.column_scale();
+    let width = GRID_COLUMNS * text.columns_per_drawing_column();
     for (row, readout) in INITIAL_READOUT.into_iter().chain(HINT_ROWS) {
         text.write_line(
             IVec2::new(0, row),
@@ -158,7 +163,7 @@ fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
             CellPaint::new(Color::WHITE, Color::BLACK),
         );
     }
-    text
+    Ok(text)
 }
 
 /// The viewport that covers the right half of a window of `window_size` physical pixels. An odd

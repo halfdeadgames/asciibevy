@@ -3,14 +3,16 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use crate::{
     demo::{
-        BAR_EMPTY, BAR_FILLED, BOX_PAINT, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid,
+        BAR_EMPTY, BAR_FILLED, BOX_PAINT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
+        label,
     },
     terminal::{
         BarDirection, Cell, CellRectangle, DrawTarget, GlyphSheetAppExt, GlyphSheetSource,
-        GridCanvas, GridFont, LineStyle,
+        GridCanvas, GridFont, LineStyle, TerminalGrid,
     },
 };
 
@@ -35,13 +37,14 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_fallback_demo(mut commands: Commands) {
-    spawn_grid(
-        &mut commands,
-        "Fallback demo",
-        build_fallback_demo(),
+    commands.spawn((
+        Name::new("Fallback demo"),
+        TerminalGrid::from(build_fallback_demo()),
         FALLBACK_FONT,
-        SCENE_TOP_LEFT,
-    );
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+    ));
 }
 
 /// Shows the custom sheet: lines it has itself, lines it borrows from Saiksistt, and a character

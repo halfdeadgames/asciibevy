@@ -5,13 +5,16 @@ use bevy::{
     input::common_conditions::input_just_pressed,
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
+use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
     demo::{
-        BOX_FOREGROUND, DemoError, DemoScene, DemoScreen, SCENE_TOP_LEFT, put_cell, spawn_grid,
+        BOX_FOREGROUND, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
+        put_cell,
     },
-    terminal::{Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridFont, LineStyle},
+    terminal::{
+        Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridFont, LineStyle, TerminalGrid,
+    },
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FontCycle);
@@ -36,14 +39,15 @@ pub fn register(app: &mut App) {
 
 fn spawn_font_box(mut commands: Commands) -> Result {
     let canvas = build_box_grid()?;
-    spawn_grid(
-        &mut commands,
-        "Font box",
-        canvas,
+    commands.spawn((
+        Name::new("Font box"),
+        TerminalGrid::from(canvas),
         GridFont::SAIKSISTT_16X16,
-        SCENE_TOP_LEFT,
-    )
-    .insert(FontCycleGrid);
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        FontCycleGrid,
+    ));
     Ok(())
 }
 

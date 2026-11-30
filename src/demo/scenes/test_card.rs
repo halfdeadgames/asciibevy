@@ -7,11 +7,13 @@ use bevy::{
     input::common_conditions::input_just_pressed,
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
+use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{DemoError, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, put_cell, spawn_grid},
-    terminal::{Cell, CellPaint, GlyphFonts, GridCanvas, GridError, GridFont, GridWriter},
+    demo::{DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label, put_cell},
+    terminal::{
+        Cell, CellPaint, GlyphFonts, GridCanvas, GridError, GridFont, GridWriter, TerminalGrid,
+    },
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TestCard);
@@ -43,14 +45,15 @@ pub fn register(app: &mut App) {
 
 fn spawn_test_card(mut commands: Commands, glyph_fonts: Res<GlyphFonts>) -> Result {
     let canvas = build_test_card(glyph_fonts.loaded(&CARD_FONT)?.slots())?;
-    spawn_grid(
-        &mut commands,
-        "Test card",
-        canvas,
+    commands.spawn((
+        Name::new("Test card"),
+        TerminalGrid::from(canvas),
         CARD_FONT,
-        SCENE_TOP_LEFT,
-    )
-    .insert(TestCardGrid);
+        Transform::from_translation(SCENE_TOP_LEFT),
+        TestCardGrid,
+        DemoScreenContent,
+        Saved,
+    ));
     Ok(())
 }
 

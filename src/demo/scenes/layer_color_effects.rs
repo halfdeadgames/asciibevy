@@ -10,13 +10,13 @@ use std::fmt;
 use bevy::{
     ecs::reflect::ReflectResource, input::common_conditions::input_just_pressed, prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
+use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
         Cell, CellPaint, CellRectangle, ColorEffect, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridWriter, LayerEffect, ScreenEffect, TerminalGrid, TextLine,
+        GridWriter, LayerEffect, ScreenEffect, TerminalGrid, TextLine, TextOverlay,
     },
 };
 
@@ -118,14 +118,24 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_layer_color_effects(
-    commands: Commands,
+    mut commands: Commands,
     fonts: Res<GlyphFonts>,
     mut state: ResMut<LayerColorEffectsState>,
 ) -> Result {
     *state = LayerColorEffectsState::default();
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = TextLayer::new(&overlay_font, COLUMNS, TEXT_ROWS);
-    spawn_grid_pair(commands, ART_NAME, DRAWING_FONT, build_art(), text);
+    let text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, TEXT_ROWS)?;
+    let art = build_art();
+    commands.spawn((
+        Name::new(format!("{ART_NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (Name::new(ART_NAME), TerminalGrid::from(art), DRAWING_FONT),
+            (Name::new(TEXT_NAME), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

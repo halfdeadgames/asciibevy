@@ -15,13 +15,12 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, OverlayFont,
-        SCENE_TOP_LEFT, TextLayer, put_cell, spawn_grid, stack_layer,
+        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
         GridStackCommands, GridWriter, LayerPosition, LineStyle, PlacedAtCell, StackCellFont,
-        TerminalGrid, TextLine,
+        TerminalGrid, TextLine, TextOverlay,
     },
 };
 
@@ -122,44 +121,54 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut words = TextLayer::new(&overlay_font, STACK_COLUMNS, STACK_ROWS);
+    let mut words = TextOverlay::new(&fonts, &DRAWING_FONT, STACK_COLUMNS, STACK_ROWS)?;
     words.write(
         IVec2::new(WORDS_COLUMN, WORDS_ROW),
         WORDS_TEXT,
         CellPaint::new(WORDS_FOREGROUND, WORDS_BACKGROUND),
     );
-    let mut stack = commands.spawn((
-        Name::new("Layer stack"),
-        GridStack,
-        StackCellFont::new(DRAWING_FONT),
-        Transform::from_translation(SCENE_TOP_LEFT),
-        DemoScreenContent,
-        Saved,
-        LayerStackDemoState {
-            selected_layer_index: TOP_LAYER_INDEX,
-            added_layer_count: 0,
-        },
-    ));
-    let stack_entity = stack.id();
-    stack.push_layer(stack_layer("Layer stack sky", build_sky()?, DRAWING_FONT));
-    stack.push_layer(stack_layer("Layer stack box", build_box(), DRAWING_FONT));
-    stack.push_layer(stack_layer("Layer stack words", words.canvas, words.font));
+    let status_font = words.font().clone();
+    let stack = commands
+        .spawn((
+            Name::new("Layer stack"),
+            GridStack,
+            StackCellFont::new(DRAWING_FONT),
+            Transform::from_translation(SCENE_TOP_LEFT),
+            DemoScreenContent,
+            Saved,
+            LayerStackDemoState {
+                selected_layer_index: TOP_LAYER_INDEX,
+                added_layer_count: 0,
+            },
+            children![
+                (
+                    Name::new("Layer stack sky"),
+                    TerminalGrid::from(build_sky()?),
+                    DRAWING_FONT,
+                ),
+                (
+                    Name::new("Layer stack box"),
+                    TerminalGrid::from(build_box()),
+                    DRAWING_FONT,
+                ),
+                (Name::new("Layer stack words"), words.into_layer()),
+            ],
+        ))
+        .id();
     let status_canvas = GridCanvas::new(
         STATUS_COLUMNS,
         STATUS_ROWS,
         Cell::new(' ', Color::WHITE, Color::BLACK),
     );
-    spawn_grid(
-        &mut commands,
-        "Layer stack status",
-        status_canvas,
-        overlay_font.font().clone(),
-        SCENE_TOP_LEFT,
-    )
-    .insert((
+    commands.spawn((
+        Name::new("Layer stack status"),
+        TerminalGrid::from(status_canvas),
+        status_font,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
         LayerStackStatus,
-        PlacedAtCell::new(stack_entity, STATUS_CELL),
+        PlacedAtCell::new(stack, STATUS_CELL),
     ));
     Ok(())
 }
@@ -343,9 +352,9 @@ fn add_layer_above(
     let number = state.added_layer_count;
     commands.entity(stack).insert_layer(
         LayerPosition::Above(*below),
-        stack_layer(
-            format!("{LAYER_NAME_PREFIX}added {number}"),
-            build_added_layer(number),
+        (
+            Name::new(format!("{LAYER_NAME_PREFIX}added {number}")),
+            TerminalGrid::from(build_added_layer(number)),
             DRAWING_FONT,
         ),
     );

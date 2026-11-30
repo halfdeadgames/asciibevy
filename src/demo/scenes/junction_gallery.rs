@@ -3,13 +3,16 @@
 use std::num::TryFromIntError;
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use crate::{
     demo::{
-        BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer,
-        spawn_grid_pair,
+        BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT,
     },
-    terminal::{Cell, CellPaint, DrawTarget, GlyphFonts, GridCanvas, LineStyle},
+    terminal::{
+        Cell, CellPaint, DrawTarget, GlyphFonts, GridCanvas, GridStack, LineStyle, TerminalGrid,
+        TextOverlay,
+    },
 };
 
 const STANDARD_SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::StandardJunctions);
@@ -156,7 +159,7 @@ impl Section {
         Ok(self.band_count()? * SAMPLE_PITCH)
     }
 
-    fn draw(&self, grid: &mut GridCanvas, text: &mut TextLayer) {
+    fn draw(&self, grid: &mut GridCanvas, text: &mut TextOverlay) {
         text.label(IVec2::ZERO, self.title);
         let (per_row, pitch) = (SAMPLES_PER_ROW.cast_signed(), SAMPLE_PITCH.cast_signed());
         for (index, sample) in (0i32..).zip(&self.samples) {
@@ -215,14 +218,23 @@ fn spawn_section(
     name: &'static str,
     section: &Section,
 ) -> Result {
-    let overlay_font = OverlayFont::resolve(fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, section.row_count()?);
+    let mut text = TextOverlay::new(fonts, &DRAWING_FONT, COLUMNS, section.row_count()?)?;
     let drawing = build_section(section, &mut text)?;
-    spawn_grid_pair(commands.reborrow(), name, DRAWING_FONT, drawing, text);
+    commands.spawn((
+        Name::new(format!("{name} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (Name::new(name), TerminalGrid::from(drawing), DRAWING_FONT),
+            (Name::new(format!("{name} text")), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 
-fn build_section(section: &Section, text: &mut TextLayer) -> Result<GridCanvas, TryFromIntError> {
+fn build_section(section: &Section, text: &mut TextOverlay) -> Result<GridCanvas, TryFromIntError> {
     let mut grid = GridCanvas::new(COLUMNS, section.row_count()?, Cell::default());
     section.draw(&mut grid, text);
     Ok(grid)
@@ -243,13 +255,9 @@ mod tests {
 
     #[test]
     fn every_scene_fits_the_space_limits() {
-        let overlay_font = OverlayFont {
-            font: GridFont::SAIKSISTT_8X16,
-            column_scale: 2,
-        };
         for section in sections() {
             let rows = section.row_count().unwrap();
-            let mut text = TextLayer::new(&overlay_font, COLUMNS, rows);
+            let mut text = TextOverlay::from_text_font(GridFont::SAIKSISTT_8X16, 2, COLUMNS, rows);
             let grid = build_section(&section, &mut text).unwrap();
             assert!(grid.width() <= 79, "{} columns", grid.width());
             assert!(grid.height() <= 43, "{} rows", grid.height());

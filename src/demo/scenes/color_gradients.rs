@@ -2,12 +2,14 @@
 //! snapped to a palette.
 
 use bevy::{color::Mix, prelude::*};
+use bevy_save_state::Saved;
 
 use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
         Cell, CellColorPart, CellPaint, CellRectangle, ColorPalette, DrawTarget, GlyphFonts,
-        GradientDirection, GridCanvas, OklabGradient, PerceptualMix, oklch_in_srgb_gamut,
+        GradientDirection, GridCanvas, GridStack, OklabGradient, PerceptualMix, TerminalGrid,
+        TextOverlay, oklch_in_srgb_gamut,
     },
 };
 
@@ -39,20 +41,27 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_color_gradients(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     let drawing = build_color_gradients(&mut text);
-    spawn_grid_pair(
-        commands.reborrow(),
-        "Color gradients",
-        DRAWING_FONT,
-        drawing,
-        text,
-    );
+    commands.spawn((
+        Name::new("Color gradients stack"),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new("Color gradients"),
+                TerminalGrid::from(drawing),
+                DRAWING_FONT
+            ),
+            (Name::new("Color gradients text"), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 
-fn build_color_gradients(text: &mut TextLayer) -> GridCanvas {
+fn build_color_gradients(text: &mut TextOverlay) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
     text.label(
         IVec2::new(0, MIX_LABEL_ROW),

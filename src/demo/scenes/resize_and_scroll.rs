@@ -7,15 +7,15 @@
 use std::fmt;
 
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
+use bevy_save_state::Saved;
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, TextLayer, put_cell,
-        spawn_grid_pair,
+        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
     },
     terminal::{
         Cell, CellPaint, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridStackCommands,
-        GridWriter, TerminalGrid, TextLine,
+        GridWriter, TerminalGrid, TextLine, TextOverlay,
     },
 };
 
@@ -78,10 +78,23 @@ fn spawn_resize_and_scroll(commands: Commands, fonts: Res<GlyphFonts>) -> Result
     spawn_scene(commands, &fonts)
 }
 
-fn spawn_scene(commands: Commands, fonts: &GlyphFonts) -> Result {
-    let overlay_font = OverlayFont::resolve(fonts, &DRAWING_FONT)?;
-    let text = TextLayer::new(&overlay_font, START_COLUMNS, START_ROWS);
-    spawn_grid_pair(commands, NAME, DRAWING_FONT, build_pattern()?, text);
+fn spawn_scene(mut commands: Commands, fonts: &GlyphFonts) -> Result {
+    let text = TextOverlay::new(fonts, &DRAWING_FONT, START_COLUMNS, START_ROWS)?;
+    commands.spawn((
+        Name::new(format!("{NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new(NAME),
+                TerminalGrid::from(build_pattern()?),
+                DRAWING_FONT
+            ),
+            (Name::new(format!("{NAME} text")), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

@@ -6,13 +6,13 @@
 use std::fmt;
 
 use bevy::prelude::*;
-use bevy_save_state::SaveStateAppExt;
+use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
-        BreakMode, Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridWriter,
-        TextLine, WrapLayout, WrapRules,
+        BreakMode, Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
+        GridWriter, TerminalGrid, TextLine, TextOverlay, WrapLayout, WrapRules,
     },
 };
 
@@ -92,15 +92,24 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_hyphenation(
-    commands: Commands,
+    mut commands: Commands,
     fonts: Res<GlyphFonts>,
     mut state: ResMut<HyphenationState>,
 ) -> Result {
     *state = HyphenationState::default();
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = TextLayer::new(&overlay_font, ART_COLUMNS, ROWS);
+    let text = TextOverlay::new(&fonts, &DRAWING_FONT, ART_COLUMNS, ROWS)?;
     let art = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
-    spawn_grid_pair(commands, NAME, DRAWING_FONT, art, text);
+    commands.spawn((
+        Name::new(format!("{NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
+            (Name::new(TEXT_NAME), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

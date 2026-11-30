@@ -11,14 +11,11 @@ use bevy::{input::common_conditions::input_just_pressed, prelude::*};
 use bevy_save_state::{SaveStateAppExt, Saved};
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, OverlayFont, TextLayer,
-        spawn_grid_pair,
-    },
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
         Cell, CellColorPart, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GradientDirection,
-        GradientSpan, GridCanvas, GridWriter, OklabGradient, TextHighlight, TextLine, TextPaint,
-        TypewriterReveal, WrapLayout, WrapRules,
+        GradientSpan, GridCanvas, GridStack, GridWriter, OklabGradient, TerminalGrid,
+        TextHighlight, TextLine, TextOverlay, TextPaint, TypewriterReveal, WrapLayout, WrapRules,
     },
 };
 
@@ -124,8 +121,7 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_text_paint(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = TextLayer::new(&overlay_font, ART_COLUMNS, ROWS);
+    let text = TextOverlay::new(&fonts, &DRAWING_FONT, ART_COLUMNS, ROWS)?;
     let mut art = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
     let band = OklabGradient::new([
         (0.0, Color::srgb(0.1, 0.2, 0.6)),
@@ -143,7 +139,17 @@ fn spawn_text_paint(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
         DemoScreenContent,
         Saved,
     ));
-    spawn_grid_pair(commands, NAME, DRAWING_FONT, art, text);
+    commands.spawn((
+        Name::new(format!("{NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
+            (Name::new(format!("{NAME} text")), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

@@ -297,6 +297,31 @@ impl GlyphFonts {
         closest_cell_size(wanted, &sizes).map(|index| candidates[index].0)
     }
 
+    /// The font to write words in over a grid drawn in `drawing_font`: a loaded font with the same
+    /// cell height and half the cell width, so two text columns span one drawing column.
+    ///
+    /// A Saiksistt font wins over other matches, so fonts a scene registers (such as TrueType
+    /// ones) never take over the text of other scenes. Other ties go to the lowest name, so the
+    /// answer does not depend on load order. When no font matches, `drawing_font` itself is
+    /// returned and a warning is logged, so words still show, only wider.
+    ///
+    /// # Errors
+    /// Returns [`FontLookupError`] when `drawing_font` is not loaded.
+    pub fn text_font_for(&self, drawing_font: &GridFont) -> Result<GridFont, FontLookupError> {
+        let drawing_size = self.cell_size(drawing_font)?;
+        let candidates = self.iter().map(|(font, loaded)| (font, loaded.cell_size()));
+        Ok(match pick_half_width_font(drawing_size, candidates) {
+            Some(font) => font.clone(),
+            None => {
+                warn!(
+                    "no half-width text font for {}; labels use the drawing font and may be cut off",
+                    drawing_font.name()
+                );
+                drawing_font.clone()
+            }
+        })
+    }
+
     /// The loaded font, or the reason there is none.
     ///
     /// Use this when you need more than the cell size, such as the slot list.
@@ -1462,6 +1487,20 @@ fn parse_positive_whole_number(text: &str) -> Option<u32> {
     text.trim().parse::<u32>().ok().filter(|number| *number > 0)
 }
 
+/// The font among `candidates` with the drawing font's cell height and exactly half its width.
+/// A Saiksistt font wins over other matches. Other ties resolve to the lowest name, so the
+/// choice does not depend on map order.
+fn pick_half_width_font<'a>(
+    drawing_size: UVec2,
+    candidates: impl IntoIterator<Item = (&'a GridFont, UVec2)>,
+) -> Option<&'a GridFont> {
+    candidates
+        .into_iter()
+        .filter(|(_, size)| size.y == drawing_size.y && size.x * 2 == drawing_size.x)
+        .map(|(font, _)| font)
+        .min_by_key(|font| (!GridFont::SAIKSISTT_ALL.contains(font), font.name()))
+}
+
 /// Index of the candidate that best matches `target`: the closest cell aspect ratio (width over
 /// height) first, then the closest cell height, and at equal distance the taller one. So 8x8
 /// picks 8x8, 12x12 picks 16x16, and 10x20 picks 8x16 (aspect 0.5 beats 16x32 on height).
@@ -2168,6 +2207,94 @@ mod tests {
         ));
         assert!(fonts.load_error(&GridFont::SAIKSISTT_8X8).is_none());
         assert_eq!(fonts.load_errors().count(), 2);
+    }
+
+    fn saiksistt_sizes() -> Vec<(GridFont, UVec2)> {
+        vec![
+            (GridFont::SAIKSISTT_8X8, UVec2::new(8, 8)),
+            (GridFont::SAIKSISTT_8X16, UVec2::new(8, 16)),
+            (GridFont::SAIKSISTT_16X16, UVec2::new(16, 16)),
+            (GridFont::SAIKSISTT_16X32, UVec2::new(16, 32)),
+        ]
+    }
+
+    fn pick(drawing_size: UVec2, candidates: &[(GridFont, UVec2)]) -> Option<&GridFont> {
+        pick_half_width_font(
+            drawing_size,
+            candidates.iter().map(|(font, size)| (font, *size)),
+        )
+    }
+
+    #[test]
+    fn half_width_font_has_the_same_height_and_half_the_width() {
+        let candidates = saiksistt_sizes();
+        assert_eq!(
+            pick(UVec2::new(16, 16), &candidates),
+            Some(&GridFont::SAIKSISTT_8X16)
+        );
+        assert_eq!(
+            pick(UVec2::new(16, 32), &candidates),
+            None,
+            "no 8x32 font exists"
+        );
+    }
+
+    #[test]
+    fn saiksistt_wins_over_other_matches_with_a_lower_name() {
+        let mut candidates = saiksistt_sizes();
+        candidates.push((GridFont::named("Fira Mono hard"), UVec2::new(8, 16)));
+        candidates.reverse();
+        assert_eq!(
+            pick(UVec2::new(16, 16), &candidates),
+            Some(&GridFont::SAIKSISTT_8X16)
+        );
+    }
+
+    #[test]
+    fn several_other_matches_resolve_to_the_lowest_name() {
+        let candidates = vec![
+            (GridFont::named("bbb"), UVec2::new(8, 16)),
+            (GridFont::named("aaa"), UVec2::new(8, 16)),
+        ];
+        assert_eq!(
+            pick(UVec2::new(16, 16), &candidates).map(GridFont::name),
+            Some("aaa")
+        );
+    }
+
+    fn fonts_with(sizes: &[(GridFont, UVec2)]) -> GlyphFonts {
+        let mut fonts = GlyphFonts::default();
+        for (font, size) in sizes {
+            fonts.insert_for_test(font.clone(), *size);
+        }
+        fonts
+    }
+
+    #[test]
+    fn text_font_for_finds_the_half_width_font() {
+        let fonts = fonts_with(&saiksistt_sizes());
+        assert_eq!(
+            fonts.text_font_for(&GridFont::SAIKSISTT_16X16),
+            Ok(GridFont::SAIKSISTT_8X16)
+        );
+    }
+
+    #[test]
+    fn text_font_for_falls_back_to_the_drawing_font() {
+        let fonts = fonts_with(&saiksistt_sizes());
+        assert_eq!(
+            fonts.text_font_for(&GridFont::SAIKSISTT_16X32),
+            Ok(GridFont::SAIKSISTT_16X32)
+        );
+    }
+
+    #[test]
+    fn text_font_for_an_unloaded_drawing_font_is_an_error() {
+        let fonts = GlyphFonts::default();
+        assert_eq!(
+            fonts.text_font_for(&GridFont::SAIKSISTT_16X16),
+            Err(FontLookupError::NotLoaded(GridFont::SAIKSISTT_16X16))
+        );
     }
 
     #[test]

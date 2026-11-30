@@ -1,11 +1,12 @@
 //! Crosses and tees for every ordered pair of Single, Double, and Heavy lines.
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use super::{JUNCTION_STYLES, draw_scene_horizontal_line, draw_scene_vertical_line};
 use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
-    terminal::{Cell, GlyphFonts, GridCanvas, LineStyle},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
+    terminal::{Cell, GlyphFonts, GridCanvas, GridStack, LineStyle, TerminalGrid, TextOverlay},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::Crossings);
@@ -113,20 +114,27 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_crossings(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     let drawing = build_crossings(&mut text);
-    spawn_grid_pair(
-        commands.reborrow(),
-        "Crossings",
-        DRAWING_FONT,
-        drawing,
-        text,
-    );
+    commands.spawn((
+        Name::new("Crossings stack"),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new("Crossings"),
+                TerminalGrid::from(drawing),
+                DRAWING_FONT
+            ),
+            (Name::new("Crossings text"), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 
-fn build_crossings(text: &mut TextLayer) -> GridCanvas {
+fn build_crossings(text: &mut TextOverlay) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
     text.label(IVec2::ZERO, TITLE);
     draw_headers(text);
@@ -149,7 +157,7 @@ fn build_crossings(text: &mut TextLayer) -> GridCanvas {
     grid
 }
 
-fn draw_headers(text: &mut TextLayer) {
+fn draw_headers(text: &mut TextOverlay) {
     for (column, junction) in sample_columns().zip(Junction::ALL) {
         text.label(IVec2::new(column, HEADER_ROW), junction.header());
     }

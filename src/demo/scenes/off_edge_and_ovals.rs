@@ -4,12 +4,14 @@
 //! shows only the part that lies on the grid.
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use crate::{
-    demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
+    demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
         Cell, CellPaint, CellRectangle, CellShape, CenteredShape, DistanceMeasure, DrawTarget,
-        FittedShape, GlyphFonts, GridCanvas, LineStyle, ShapeFill,
+        FittedShape, GlyphFonts, GridCanvas, GridStack, LineStyle, ShapeFill, TerminalGrid,
+        TextOverlay,
     },
 };
 
@@ -36,18 +38,25 @@ pub fn register(app: &mut App) {
 
 fn spawn_off_edge_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
     let aspect = fonts.cell_aspect(&DRAWING_FONT)?;
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     for (column, row, words) in [OFF_EDGE_LABEL, OVALS_LABEL, SMALL_SHAPES_LABEL] {
         text.label(IVec2::new(column, row), words);
     }
-    spawn_grid_pair(
-        commands.reborrow(),
-        "Off-edge demo",
-        DRAWING_FONT,
-        build_off_edge_demo(aspect),
-        text,
-    );
+    commands.spawn((
+        Name::new("Off-edge demo stack"),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new("Off-edge demo"),
+                TerminalGrid::from(build_off_edge_demo(aspect)),
+                DRAWING_FONT,
+            ),
+            (Name::new("Off-edge demo text"), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

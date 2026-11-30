@@ -27,11 +27,11 @@ use bevy_save_state::{SaveStateAppExt, Saved};
 use crate::{
     demo::{
         BOX_FOREGROUND, DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent,
-        OverlayFont, SCENE_TOP_LEFT, TextLayer, label, put_cell, stack_layer,
+        SCENE_TOP_LEFT, label, put_cell,
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridCellSize,
-        GridStack, GridStackCommands, GridWriter, LayerPlacement, LineStyle, TextLine,
+        GridStack, GridWriter, LayerPlacement, LineStyle, TerminalGrid, TextLine, TextOverlay,
     },
 };
 
@@ -175,8 +175,7 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_layer_placement(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     text.label(
         IVec2::new(1, 0),
         "Arrows: camera   Q and E: rotate   Z and X: zoom   N: whole-number zoom   \
@@ -193,40 +192,50 @@ fn spawn_layer_placement(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
     // `follow_pivot_marker`, and starts at the same value here.
     let cell_size = fonts.cell_size(&DRAWING_FONT)?.as_vec2();
     let start_pivot = START_PIVOT_CELL.as_vec2() * cell_size;
-    let mut stack = commands.spawn((
+    let background = build_background()?;
+    let marker = GridCanvas::new(1, 1, Cell::new('+', MARKER_FOREGROUND, Color::NONE));
+    commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
         Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
-    ));
-    stack.push_layer((
-        stack_layer(NAME, build_background()?, DRAWING_FONT),
-        LayerPlacement::new()
-            .with_offset_in_cells(IVec2::splat(-BACKGROUND_MARGIN_CELLS.cast_signed()))
-            .with_parallax(Vec2::splat(BACKGROUND_PARALLAX), CAMERA_NAME),
-    ));
-    stack.push_layer((
-        stack_layer(SUBJECT_NAME, build_subject(), DRAWING_FONT),
-        PlacementSubject,
-        LayerPlacement::new()
-            .with_offset_in_cells(SUBJECT_CELL)
-            .with_pivot(start_pivot),
-    ));
-    let marker = GridCanvas::new(1, 1, Cell::new('+', MARKER_FOREGROUND, Color::NONE));
-    stack.push_layer((
-        stack_layer(MARKER_NAME, marker, DRAWING_FONT),
-        PlacementPivotMarker,
-        LayerPlacement::new()
-            .with_offset_in_cells(SUBJECT_CELL)
-            .with_pixel_offset(start_pivot - cell_size / 2.0),
-        Pickable::IGNORE,
-    ));
-    stack.push_layer((
-        stack_layer(TEXT_NAME, text.canvas, text.font),
-        PlacementText,
-        LayerPlacement::new().with_parallax(Vec2::ZERO, CAMERA_NAME),
-        Pickable::IGNORE,
+        children![
+            (
+                Name::new(NAME),
+                TerminalGrid::from(background),
+                DRAWING_FONT,
+                LayerPlacement::new()
+                    .with_offset_in_cells(IVec2::splat(-BACKGROUND_MARGIN_CELLS.cast_signed()))
+                    .with_parallax(Vec2::splat(BACKGROUND_PARALLAX), CAMERA_NAME),
+            ),
+            (
+                Name::new(SUBJECT_NAME),
+                TerminalGrid::from(build_subject()),
+                DRAWING_FONT,
+                PlacementSubject,
+                LayerPlacement::new()
+                    .with_offset_in_cells(SUBJECT_CELL)
+                    .with_pivot(start_pivot),
+            ),
+            (
+                Name::new(MARKER_NAME),
+                TerminalGrid::from(marker),
+                DRAWING_FONT,
+                PlacementPivotMarker,
+                LayerPlacement::new()
+                    .with_offset_in_cells(SUBJECT_CELL)
+                    .with_pixel_offset(start_pivot - cell_size / 2.0),
+                Pickable::IGNORE,
+            ),
+            (
+                Name::new(TEXT_NAME),
+                text.into_layer(),
+                PlacementText,
+                LayerPlacement::new().with_parallax(Vec2::ZERO, CAMERA_NAME),
+                Pickable::IGNORE,
+            ),
+        ],
     ));
     Ok(())
 }

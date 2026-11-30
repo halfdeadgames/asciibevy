@@ -6,17 +6,16 @@ mod generators;
 use std::fmt;
 
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
-use bevy_save_state::SaveStateAppExt;
+use bevy_save_state::{SaveStateAppExt, Saved};
 use generators::{CodePointBoxGenerator, FIRST_GENERATED_CODE_POINT, NoiseGenerator};
 
 use crate::{
     demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, TextLayer, put_cell,
-        spawn_grid_pair,
+        DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, put_cell,
     },
     terminal::{
         Cell, CellPaint, DrawTarget, FontAtlases, FontLookupError, GlyphFonts, GlyphSheetAppExt,
-        GridCanvas, GridFont, GridWriter, TextLine,
+        GridCanvas, GridFont, GridStack, GridWriter, TerminalGrid, TextLine, TextOverlay,
     },
 };
 
@@ -191,17 +190,30 @@ fn fill_requested(keys: Res<ButtonInput<KeyCode>>, armed: Res<FastFillArmed>) ->
 }
 
 fn spawn_atlas_stress(
-    commands: Commands,
+    mut commands: Commands,
     fonts: Res<GlyphFonts>,
     mut state: ResMut<AtlasStressState>,
     mut armed: ResMut<FastFillArmed>,
 ) -> Result {
     *state = AtlasStressState::default();
     armed.0 = false;
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let text = TextLayer::new(&overlay_font, COLUMNS, OVERLAY_ROWS);
+    let text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, OVERLAY_ROWS)?;
     let art = build_art(&state.advance())?;
-    spawn_grid_pair(commands, ART_NAME, state.look.font(), art, text);
+    commands.spawn((
+        Name::new(format!("{ART_NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new(ART_NAME),
+                TerminalGrid::from(art),
+                state.look.font()
+            ),
+            (Name::new(TEXT_NAME), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

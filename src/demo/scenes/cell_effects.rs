@@ -16,13 +16,11 @@ use bevy::{input::common_conditions::input_just_pressed, prelude::*};
 use bevy_save_state::Saved;
 
 use crate::{
-    demo::{
-        DRAWING_FONT, DemoError, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair,
-    },
+    demo::{DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
     terminal::{
         Cell, CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellPaint,
-        CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridWriter, MapView,
-        TerminalGrid, TextLine, TweenClock, ZoneShape,
+        CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridStack, GridWriter,
+        MapView, TerminalGrid, TextLine, TextOverlay, TweenClock, ZoneShape,
     },
 };
 
@@ -216,13 +214,23 @@ pub fn register(app: &mut App) {
     );
 }
 
-fn spawn_scene(commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+fn spawn_scene(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     for (column, row, words) in LABELS {
         text.label(IVec2::new(column, row), words);
     }
-    spawn_grid_pair(commands, NAME, DRAWING_FONT, build_art()?, text);
+    let art = build_art()?;
+    commands.spawn((
+        Name::new(format!("{NAME} stack")),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
+            (Name::new(TEXT_NAME), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 

@@ -178,9 +178,13 @@ impl Default for Cell {
 ///
 /// The cell count always equals `width * height` for a grid built from a [`GridCanvas`]. Loading a
 /// savestate bypasses that, so the drawing code checks [`TerminalGrid::is_consistent`].
+///
+/// A grid requires a `Transform` and a `Visibility`, so spawning one with a
+/// [`GridFont`](super::GridFont) is enough to show it. Its `Transform` is the grid's top-left
+/// corner in world pixels, with y pointing up; add your own `Transform` to put the grid somewhere.
 #[derive(Component, Debug, Reflect)]
 #[reflect(Component)]
-#[require(DirtyCells, GridCellSize)]
+#[require(DirtyCells, GridCellSize, Transform, Visibility)]
 pub struct TerminalGrid {
     width: u32,
     height: u32,

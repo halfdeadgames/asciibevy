@@ -1,15 +1,17 @@
 //! Boxes whose lines meet in different styles.
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use super::{
     JUNCTION_STYLES, draw_scene_box, draw_scene_horizontal_line, draw_scene_vertical_line,
 };
 use crate::{
-    demo::{
-        BOX_PAINT, DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair,
+    demo::{BOX_PAINT, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT},
+    terminal::{
+        Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack, LineStyle,
+        TerminalGrid, TextOverlay,
     },
-    terminal::{Cell, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, LineStyle},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::MixedBorders);
@@ -46,20 +48,27 @@ pub fn register(app: &mut App) {
 }
 
 fn spawn_mixed_borders(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
-    let overlay_font = OverlayFont::resolve(&fonts, &DRAWING_FONT)?;
-    let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+    let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     let drawing = build_mixed_borders(&mut text);
-    spawn_grid_pair(
-        commands.reborrow(),
-        "Mixed borders",
-        DRAWING_FONT,
-        drawing,
-        text,
-    );
+    commands.spawn((
+        Name::new("Mixed borders stack"),
+        GridStack,
+        Transform::from_translation(SCENE_TOP_LEFT),
+        DemoScreenContent,
+        Saved,
+        children![
+            (
+                Name::new("Mixed borders"),
+                TerminalGrid::from(drawing),
+                DRAWING_FONT
+            ),
+            (Name::new("Mixed borders text"), text.into_layer()),
+        ],
+    ));
     Ok(())
 }
 
-fn build_mixed_borders(text: &mut TextLayer) -> GridCanvas {
+fn build_mixed_borders(text: &mut TextOverlay) -> GridCanvas {
     let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
     draw_frame_and_divider_table(&mut grid, text);
     draw_custom_joins(&mut grid, text);
@@ -67,7 +76,7 @@ fn build_mixed_borders(text: &mut TextLayer) -> GridCanvas {
     grid
 }
 
-fn draw_frame_and_divider_table(grid: &mut GridCanvas, text: &mut TextLayer) {
+fn draw_frame_and_divider_table(grid: &mut GridCanvas, text: &mut TextOverlay) {
     text.label(IVec2::ZERO, "Frame and divider");
     for (column_index, (name, _)) in (0i32..).zip(JUNCTION_STYLES) {
         let x = TABLE_LABEL_WIDTH + column_index * TABLE_COLUMN_PITCH;
@@ -116,7 +125,7 @@ fn draw_divided_box(
 
 /// A double box split by heavy lines, so heavy meets double at four tees that only the fonts'
 /// custom junction glyphs can draw.
-fn draw_custom_joins(grid: &mut GridCanvas, text: &mut TextLayer) {
+fn draw_custom_joins(grid: &mut GridCanvas, text: &mut TextOverlay) {
     text.label(IVec2::new(CUSTOM_JOINS_COLUMN, 0), "Custom joins");
     let frame = CellRectangle::new(CUSTOM_JOINS_COLUMN, 1, CUSTOM_JOINS_WIDTH, 7);
     draw_scene_box(grid, frame, LineStyle::Double);
@@ -135,7 +144,7 @@ fn draw_custom_joins(grid: &mut GridCanvas, text: &mut TextLayer) {
     }
 }
 
-fn draw_mixed_corners(grid: &mut GridCanvas, text: &mut TextLayer) {
+fn draw_mixed_corners(grid: &mut GridCanvas, text: &mut TextOverlay) {
     text.label(IVec2::new(0, CORNERS_LABEL_ROW), "Mixed corners");
     for (name, rectangle, top_and_bottom, sides) in mixed_corner_boxes() {
         draw_mixed_corner_box(grid, rectangle, top_and_bottom, sides);
@@ -210,11 +219,7 @@ mod tests {
     #[test]
     fn every_mixed_corner_is_a_corner_glyph() {
         let mut grid = GridCanvas::new(COLUMNS, ROWS, Cell::default());
-        let overlay_font = OverlayFont {
-            font: GridFont::SAIKSISTT_8X16,
-            column_scale: 2,
-        };
-        let mut text = TextLayer::new(&overlay_font, COLUMNS, ROWS);
+        let mut text = TextOverlay::from_text_font(GridFont::SAIKSISTT_8X16, 2, COLUMNS, ROWS);
         draw_mixed_corners(&mut grid, &mut text);
         let boxes: Vec<_> = mixed_corner_boxes().collect();
         assert_eq!(boxes.len(), 6);

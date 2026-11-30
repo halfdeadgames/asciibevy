@@ -6,10 +6,13 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
+use bevy_save_state::Saved;
 
 use crate::{
-    demo::{DemoScene, DemoScreen, SCENE_TOP_LEFT, label, spawn_grid},
-    terminal::{Cell, GlyphSheetAppExt, GlyphSheetSource, GlyphTint, GridCanvas, GridFont},
+    demo::{DemoScene, DemoScreen, DemoScreenContent, SCENE_TOP_LEFT, label},
+    terminal::{
+        Cell, GlyphSheetAppExt, GlyphSheetSource, GlyphTint, GridCanvas, GridFont, TerminalGrid,
+    },
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ColorKeyedSheets);
@@ -99,38 +102,51 @@ fn below(top_left: Vec3, pixels: f32) -> Vec3 {
     top_left - Vec3::new(0.0, pixels, 0.0)
 }
 
+/// One grid of this scene: owned by the screen, saved, with its top-left corner at `top_left`.
+fn sheet_grid(
+    name: &'static str,
+    canvas: GridCanvas,
+    font: GridFont,
+    top_left: Vec3,
+) -> impl Bundle {
+    (
+        Name::new(name),
+        TerminalGrid::from(canvas),
+        font,
+        Transform::from_translation(top_left),
+        DemoScreenContent,
+        Saved,
+    )
+}
+
 fn spawn_color_keyed_demo(mut commands: Commands) {
-    spawn_grid(
-        &mut commands,
+    commands.spawn(sheet_grid(
         "Keyed sheet label",
         label_canvas("Keyed sheet, white glyphs tinted:"),
         TEXT_FONT,
         SCENE_TOP_LEFT,
-    );
+    ));
     let keyed_top = below(SCENE_TOP_LEFT, LABEL_HEIGHT);
-    spawn_grid(
-        &mut commands,
+    commands.spawn(sheet_grid(
         "Keyed sheet demo",
         build_keyed_demo(),
         KEYED_FONT,
         keyed_top,
-    );
+    ));
     let mut block_top = below(keyed_top, KEYED_HEIGHT + BLOCK_GAP);
     for sample in &COLORS_SAMPLES {
-        spawn_grid(
-            &mut commands,
+        commands.spawn(sheet_grid(
             sample.label_name,
             label_canvas(sample.title),
             TEXT_FONT,
             block_top,
-        );
-        spawn_grid(
-            &mut commands,
+        ));
+        commands.spawn(sheet_grid(
             sample.sample_name,
             build_sample(sample.foreground, sample.background, sample.tint),
             COLORS_FONT,
             below(block_top, LABEL_HEIGHT),
-        );
+        ));
         block_top = below(block_top, LABEL_HEIGHT + SAMPLE_HEIGHT + BLOCK_GAP);
     }
 }
