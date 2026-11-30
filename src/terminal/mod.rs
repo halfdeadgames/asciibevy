@@ -10,6 +10,7 @@ mod cell_effects;
 mod cell_layout;
 mod character_list;
 mod color;
+mod css_color_names;
 mod dot_glyphs;
 mod draw;
 mod effects;
@@ -33,6 +34,7 @@ mod shape;
 mod stack;
 mod subcell;
 mod text_layout;
+mod text_markup;
 mod text_overlay;
 mod text_paint;
 mod true_type_font;
@@ -84,6 +86,7 @@ pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
     WrappedLine,
 };
+pub use text_markup::{MarkupProblem, MarkupProblemKind, StyledText, TextStyles};
 pub use text_overlay::TextOverlay;
 pub use text_paint::{
     GradientSpan, TextForeground, TextHighlight, TextPaint, TextPaintError, TypewriterReveal,
@@ -135,6 +138,7 @@ impl Plugin for TerminalPlugin {
             .init_resource::<font::GlyphAtlasSettings>()
             .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
             .init_resource::<glyph_generator::GeneratedFontRegistrations>()
+            .init_resource::<TextStyles>()
             .register_saved_component::<TerminalGrid>()
             .register_rebuilt_component::<DirtyCells>()
             .register_saved_component::<GridFont>()

@@ -143,6 +143,14 @@ impl From<&CellPaint> for TextPaint {
     }
 }
 
+impl From<Color> for TextPaint {
+    /// A plain color is the foreground color; the background stays as it is. The same as
+    /// `TextPaint::from(CellPaint::foreground(color))`.
+    fn from(color: Color) -> Self {
+        Self::solid(color)
+    }
+}
+
 impl From<&Self> for TextPaint {
     /// A copy of `paint`, so a paint that is kept can be passed by reference.
     fn from(paint: &Self) -> Self {
@@ -442,16 +450,19 @@ struct PauseRule {
     seconds: f32,
 }
 
-/// A typewriter timing: a steady speed, plus extra pauses after chosen characters.
+/// A typewriter timing: a steady speed, plus extra pauses after chosen characters or at chosen
+/// places in the text.
 ///
 /// Character `k` (counting from 0) shows `(k + 1) / characters_per_second` seconds after the
-/// start, plus every pause owed for the characters before it.
+/// start, plus every pause owed for the characters before it and every
+/// [`with_pause_at`](Self::with_pause_at) pause placed at `k` or earlier.
 /// [`visible_characters_at`](Self::visible_characters_at) is a pure function of the time, so any
 /// time can be asked in any order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypewriterReveal {
     characters_per_second: f32,
     pauses: Vec<PauseRule>,
+    placed_pauses: Vec<(usize, f32)>,
 }
 
 impl TypewriterReveal {
@@ -464,6 +475,7 @@ impl TypewriterReveal {
             Ok(Self {
                 characters_per_second,
                 pauses: Vec::new(),
+                placed_pauses: Vec::new(),
             })
         } else {
             Err(TextPaintError::InvalidSpeed {
@@ -492,6 +504,29 @@ impl TypewriterReveal {
         Ok(self)
     }
 
+    /// The same reveal that waits `seconds` more once `character_index` characters are shown, so
+    /// the character with that index (counting from 0) appears `seconds` later. Pauses at the same
+    /// place add up, and a place at or past the end of the text has no effect.
+    ///
+    /// # Errors
+    /// Returns [`TextPaintError::InvalidPause`] when `seconds` is negative or not finite.
+    pub fn with_pause_at(
+        mut self,
+        character_index: usize,
+        seconds: f32,
+    ) -> Result<Self, TextPaintError> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(TextPaintError::InvalidPause { seconds });
+        }
+        self.push_pause_at(character_index, seconds);
+        Ok(self)
+    }
+
+    /// Adds a placed pause that the caller has already checked.
+    pub(super) fn push_pause_at(&mut self, character_index: usize, seconds: f32) {
+        self.placed_pauses.push((character_index, seconds));
+    }
+
     /// The speed in characters per second, without pauses.
     pub fn characters_per_second(&self) -> f32 {
         self.characters_per_second
@@ -509,6 +544,7 @@ impl TypewriterReveal {
         let mut pause_total = 0.0;
         let mut revealed = 0;
         for (index, character) in text.chars().enumerate() {
+            pause_total += self.pause_placed_at(index);
             let appears_at = (index + 1) as f64 / speed + pause_total;
             if appears_at > seconds {
                 break;
@@ -517,6 +553,14 @@ impl TypewriterReveal {
             pause_total += self.pause_after(character);
         }
         revealed
+    }
+
+    fn pause_placed_at(&self, character_index: usize) -> f64 {
+        self.placed_pauses
+            .iter()
+            .filter(|(index, _)| *index == character_index)
+            .map(|(_, seconds)| f64::from(*seconds))
+            .sum()
     }
 
     fn pause_after(&self, character: char) -> f64 {
@@ -677,6 +721,18 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_color_converts_to_a_foreground_that_keeps_the_background() {
+        let paint = TextPaint::from(RED);
+        assert_eq!(paint, TextPaint::from(CellPaint::foreground(RED)));
+        assert_eq!(paint.foreground(), Some(&TextForeground::Solid(RED)));
+        assert_eq!(paint.background(), None);
+        let mut target = canvas();
+        target.write_text(IVec2::ZERO, "a", RED);
+        assert_eq!(cell(&target, 0, 0).foreground, RED);
+        assert_eq!(cell(&target, 0, 0).background, Color::BLACK);
+    }
+
+    #[test]
     fn a_reference_to_a_cell_paint_converts_like_the_paint() {
         let paint = CellPaint::new(RED, BLUE).inverted();
         assert_eq!(TextPaint::from(&paint), TextPaint::from(paint));
@@ -824,6 +880,43 @@ mod tests {
         assert_eq!(reveal.visible_characters_at("a,bc", 2.0), 2);
         assert_eq!(reveal.visible_characters_at("a,bc", 2.5), 3);
         assert_eq!(reveal.visible_characters_at("a,bc", 3.0), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_pause_at_an_index_delays_the_character_with_that_index() -> Result<(), TextPaintError> {
+        let reveal = TypewriterReveal::new(2.0)?.with_pause_at(2, 1.0)?;
+        assert_eq!(reveal.visible_characters_at("abcd", 1.0), 2);
+        assert_eq!(reveal.visible_characters_at("abcd", 1.5), 2);
+        assert_eq!(reveal.visible_characters_at("abcd", 2.0), 2);
+        assert_eq!(reveal.visible_characters_at("abcd", 2.5), 3);
+        assert_eq!(reveal.visible_characters_at("abcd", 3.0), 4);
+        let doubled = reveal.with_pause_at(2, 1.0)?;
+        assert_eq!(doubled.visible_characters_at("abcd", 3.0), 2);
+        assert_eq!(doubled.visible_characters_at("abcd", 3.5), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_pause_at_the_start_or_past_the_end_behaves() -> Result<(), TextPaintError> {
+        let first = TypewriterReveal::new(2.0)?.with_pause_at(0, 1.0)?;
+        assert_eq!(first.visible_characters_at("ab", 1.0), 0);
+        assert_eq!(first.visible_characters_at("ab", 1.5), 1);
+        let late = TypewriterReveal::new(2.0)?.with_pause_at(9, 5.0)?;
+        assert_eq!(late.visible_characters_at("ab", 1.0), 2);
+        assert!(matches!(
+            TypewriterReveal::new(2.0)?.with_pause_at(1, f32::NAN),
+            Err(TextPaintError::InvalidPause { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn placed_and_character_pauses_add_up() -> Result<(), TextPaintError> {
+        let reveal = reveal()?.with_pause_at(2, 1.0)?;
+        // "a," shows at 0.5 and 1.0; the comma owes 1.0 and the placed pause 1.0 more.
+        assert_eq!(reveal.visible_characters_at("a,bc", 2.5), 2);
+        assert_eq!(reveal.visible_characters_at("a,bc", 3.5), 3);
         Ok(())
     }
 

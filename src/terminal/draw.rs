@@ -26,6 +26,7 @@ use super::{
     paint::CellPaint,
     shape::{CellShape, ShapeFill, shape_cells_within},
     text_layout::{DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules},
+    text_markup::StyledText,
     text_paint::{PlacedCharacter, TextPaint, number_placements},
 };
 
@@ -731,6 +732,34 @@ pub trait DrawTarget: sealed::Sealed {
         paint: impl Into<TextPaint>,
     ) {
         write_laid_out_text(self, position, layout, &paint.into(), None);
+    }
+
+    /// Wraps the plain text of `text` by `rules` and draws it at `position` (the top-left cell of
+    /// the block) in `paint` plus the colors of the text's tags, like
+    /// [`write_wrapped_text`](Self::write_wrapped_text). The tag colors win over `paint`'s own
+    /// colors where they are set.
+    ///
+    /// This lays the text out on every call. A text that is drawn every frame should keep its
+    /// own [`WrapLayout`] instead.
+    ///
+    /// For a typewriter reveal, lay out the plain text once and draw the revealed part:
+    ///
+    /// ```ignore
+    /// layout.lay_out(text.plain_text(), &rules);
+    /// let reveal = text.typewriter(TypewriterReveal::new(30.0)?);
+    /// let visible = reveal.visible_characters_at(text.plain_text(), seconds);
+    /// grid.write_revealed_wrapped_text(position, &layout, text.paint(base), visible);
+    /// ```
+    fn write_styled_wrapped_text(
+        &mut self,
+        position: IVec2,
+        text: &StyledText,
+        rules: WrapRules,
+        paint: impl Into<TextPaint>,
+    ) {
+        let mut layout = WrapLayout::default();
+        layout.lay_out(text.plain_text(), &rules);
+        self.write_wrapped_text(position, &layout, text.paint(paint));
     }
 
     /// Draws a wrapped text like [`write_wrapped_text`](Self::write_wrapped_text), showing only

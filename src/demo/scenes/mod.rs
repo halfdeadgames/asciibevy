@@ -28,6 +28,7 @@ mod shapes;
 mod subcell_drawing;
 mod test_card;
 mod text_paint;
+mod text_tags;
 mod true_type_font;
 mod tween_timeline;
 mod viewport_picking;
@@ -93,5 +94,6 @@ impl Plugin for ScenesPlugin {
         camera_framing::register(app);
         subcell_drawing::register(app);
         layer_panels::register(app);
+        text_tags::register(app);
     }
 }

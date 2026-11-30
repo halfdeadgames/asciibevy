@@ -1,0 +1,26 @@
+{"command":"wait_until_drawn"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":6,"column":1,"length":11},"equals":"> Text tags"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":20}
+{"command":"screenshot","path":"screenshots/text_tags/01-partial-reveal.png"}
+{"command":"wait_frames","frames":250}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text tags text","row":1,"column":20,"length":4},"equals":"Mira"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text tags text","row":2,"column":20,"length":11},"equals":"The lantern"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text tags text","row":16,"column":27,"length":19},"equals":"[colr=red]oops[/col"}
+{"command":"screenshot","path":"screenshots/text_tags/02-full.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

@@ -148,10 +148,12 @@ pub enum DemoScene {
     SubCellDrawing,
     /// Layers clipped to named panels of a stack, with a panel that the arrow keys move.
     LayerPanels,
+    /// Colored, highlighted, and paused text from tags in one string.
+    TextTags,
 }
 
 impl DemoScene {
-    const ALL: [Self; 32] = [
+    const ALL: [Self; 33] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -184,6 +186,7 @@ impl DemoScene {
         Self::CameraFraming,
         Self::SubCellDrawing,
         Self::LayerPanels,
+        Self::TextTags,
     ];
 }
 
@@ -412,6 +415,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Word wrap", DemoScene::WordWrap),
                 scene("Hyphenation", DemoScene::Hyphenation),
                 scene("Text paint", DemoScene::TextPaint),
+                scene("Text tags", DemoScene::TextTags),
             ],
         },
         MenuNode {

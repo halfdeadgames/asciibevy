@@ -166,6 +166,31 @@
 //! a zoom, rotation, or parallax in the target's own `LayerPlacement` is ignored. Pixels are only
 //! for sub-cell amounts, and their names say so.
 //!
+//! # Styled text tags
+//!
+//! A [`StyledText`] turns tags in a string into plain text, color ranges, and typewriter pauses:
+//! `StyledText::new("[red]Goblin[/red] takes [yellow]12[/yellow] damage")`. Draw it with
+//! [`DrawTarget::write_styled_wrapped_text`], or take its [`StyledText::paint`] and
+//! [`StyledText::typewriter`] for the revealed writers. A [`TextStyles`] resource adds your own
+//! style and color names: `styles.parse("The [highlight]lantern[/highlight]")`.
+//!
+//! | Tag | Meaning |
+//! | --- | --- |
+//! | `[color=VALUE]...[/color]` | glyph color |
+//! | `[background=VALUE]...[/background]` | color behind the glyphs |
+//! | `[NAME]...[/NAME]` | a named style, else a color name (glyph color) |
+//! | `[wait=SECONDS]` | a typewriter pause at that spot |
+//! | `[/]` | closes the most recently opened tag |
+//! | `[[` | a literal `[` |
+//!
+//! A `VALUE` is a CSS color name or hex `#rgb`, `#rrggbb`, or `#rrggbbaa`; names ignore case,
+//! spaces, underscores, and hyphens. A tag that is not understood stays in the text as written
+//! and is listed in [`StyledText::problems`] as a [`MarkupProblem`]; parsing never panics.
+//!
+//! Game text that may hold a `[` (a player named "[Bob]") goes through [`StyledText::escape`], so
+//! it shows exactly as written:
+//! `StyledText::new(&format!("[red]{}[/red] hits you", StyledText::escape(&name)))`.
+//!
 //! # Perceptual colors
 //!
 //! `Color::mix` blends in the space of the color it is called on, so two `Srgba` colors blend
@@ -254,8 +279,8 @@ pub mod prelude {
 
     // Text
     pub use crate::{
-        GradientSpan, TextForeground, TextHighlight, TextLine, TextOverlay, TextPaint,
-        TypewriterReveal, WrapLayout, WrapRules,
+        GradientSpan, StyledText, TextForeground, TextHighlight, TextLine, TextOverlay, TextPaint,
+        TextStyles, TypewriterReveal, WrapLayout, WrapRules,
     };
 
     // Map view
