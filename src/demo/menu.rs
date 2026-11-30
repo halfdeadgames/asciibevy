@@ -150,10 +150,12 @@ pub enum DemoScene {
     LayerPanels,
     /// Colored, highlighted, and paused text from tags in one string.
     TextTags,
+    /// Popups with drop shadows on a finer layer, whose sides, corners, and one popup the keys change.
+    DropShadows,
 }
 
 impl DemoScene {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 34] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -187,6 +189,7 @@ impl DemoScene {
         Self::SubCellDrawing,
         Self::LayerPanels,
         Self::TextTags,
+        Self::DropShadows,
     ];
 }
 
@@ -398,6 +401,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Color mixing and gradients", DemoScene::ColorGradients),
                 scene("Layer color effects", DemoScene::LayerColorEffects),
                 scene("Sub-cell drawing", DemoScene::SubCellDrawing),
+                scene("Drop shadows", DemoScene::DropShadows),
             ],
         },
         MenuNode {

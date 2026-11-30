@@ -1,0 +1,36 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Drawing"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":13,"column":1,"length":14},"equals":"> Drop shadows"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Drop shadows text","row":17,"column":1,"length":41},"equals":"O: result popup sides (right and bottom, "}
+{"command":"screenshot","path":"screenshots/drop_shadows/01-notched-right-bottom.png"}
+{"command":"key_tap","key":"KeyO"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/drop_shadows/02-halo.png"}
+{"command":"key_tap","key":"KeyC"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/drop_shadows/03-halo-flush.png"}
+{"command":"key_tap","key":"KeyM"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/drop_shadows/04-popup-moved.png"}
+{"command":"key_tap","key":"KeyG"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/drop_shadows/05-dither-glyph.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

@@ -24,6 +24,7 @@ use super::{
     grid::{Cell, GridCanvas, GridError, GridWriterItem},
     line::{LineSteps, line_cells},
     paint::CellPaint,
+    shadow::CellSizeMismatch,
     shape::{CellShape, ShapeFill, shape_cells_within},
     text_layout::{DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules},
     text_markup::StyledText,
@@ -192,6 +193,61 @@ impl CellRectangle {
             return None;
         }
         usize::try_from(i64::from(position.y) - i64::from(self.y)).ok()
+    }
+
+    /// The rectangle moved by `by` cells: a positive `x` moves it right, a positive `y` down. The
+    /// size stays, and the corner stops at the `i32` limits.
+    #[must_use]
+    pub fn shifted(self, by: IVec2) -> Self {
+        Self::new(
+            clamp_to_i32(i64::from(self.x) + i64::from(by.x)),
+            clamp_to_i32(i64::from(self.y) + i64::from(by.y)),
+            self.width,
+            self.height,
+        )
+    }
+
+    /// The rectangle grown by `cells` on all four sides, the opposite of [`inset`](Self::inset):
+    /// the corner moves out by `cells` (it stops at the `i32` limits), and the width and height
+    /// each gain twice `cells` (they stop at `u32::MAX`).
+    #[must_use]
+    pub fn outset(self, cells: u32) -> Self {
+        Self::new(
+            clamp_to_i32(i64::from(self.x) - i64::from(cells)),
+            clamp_to_i32(i64::from(self.y) - i64::from(cells)),
+            self.width.saturating_add(cells.saturating_mul(2)),
+            self.height.saturating_add(cells.saturating_mul(2)),
+        )
+    }
+
+    /// The same area counted in finer cells: the corner and the size are multiplied by how many
+    /// `fine_cell_size` cells fit in one `main_cell_size` cell, separately for x and y. A 3 by 2
+    /// rectangle at 4, 5 in 16 by 16 pixel cells becomes a 6 by 4 rectangle at 8, 10 in 8 by 8
+    /// pixel cells. The sizes can be in any common unit, such as pixels. Corners and sizes stop
+    /// at the `i32` and `u32` limits.
+    ///
+    /// # Errors
+    /// Returns [`CellSizeMismatch`] when a size is 0 in either axis, or when the main cell is not
+    /// a whole multiple of the fine cell in either axis.
+    pub fn in_finer_cells(
+        self,
+        main_cell_size: UVec2,
+        fine_cell_size: UVec2,
+    ) -> Result<Self, CellSizeMismatch> {
+        let has_zero = main_cell_size.min_element() == 0 || fine_cell_size.min_element() == 0;
+        if has_zero
+            || !main_cell_size.x.is_multiple_of(fine_cell_size.x)
+            || !main_cell_size.y.is_multiple_of(fine_cell_size.y)
+        {
+            return Err(CellSizeMismatch::new(main_cell_size, fine_cell_size));
+        }
+        let scale = main_cell_size / fine_cell_size;
+        Ok(Self::new(
+            clamp_to_i32(i64::from(self.x) * i64::from(scale.x)),
+            clamp_to_i32(i64::from(self.y) * i64::from(scale.y)),
+            self.width.saturating_mul(scale.x),
+            self.height.saturating_mul(scale.y),
+        ))
     }
 }
 

@@ -101,7 +101,7 @@ fn set_cell_size_on_font_insert(
 }
 
 /// Brings every cell size up to date after fonts loaded, a font changed, or a size was added.
-fn refresh_grid_cell_sizes(
+pub(super) fn refresh_grid_cell_sizes(
     fonts: Res<GlyphFonts>,
     mut grids: Query<(Ref<GridFont>, &mut GridCellSize)>,
 ) {

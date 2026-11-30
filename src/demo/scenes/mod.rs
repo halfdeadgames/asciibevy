@@ -7,6 +7,7 @@ mod cell_effects;
 mod color_gradients;
 mod color_keyed_sheets;
 mod crossings;
+mod drop_shadows;
 mod eighth_block_bars;
 mod fallback_sheet;
 mod fill_and_dim;
@@ -95,5 +96,6 @@ impl Plugin for ScenesPlugin {
         subcell_drawing::register(app);
         layer_panels::register(app);
         text_tags::register(app);
+        drop_shadows::register(app);
     }
 }

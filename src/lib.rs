@@ -267,8 +267,8 @@ pub mod prelude {
 
     // Drawing
     pub use crate::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridError, GridWriter,
-        GridWriterItem, LineStyle, TerminalGrid,
+        Cell, CellPaint, CellRectangle, DrawTarget, DropShadowLayer, DropShadowWriter, GridCanvas,
+        GridError, GridWriter, GridWriterItem, LineStyle, TerminalGrid,
     };
 
     // Layout

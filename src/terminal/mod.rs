@@ -30,6 +30,7 @@ mod map_view;
 mod paint;
 mod picking;
 mod pixel_fit;
+mod shadow;
 mod shape;
 mod stack;
 mod subcell;
@@ -79,6 +80,10 @@ pub use map_view::{
 pub use paint::CellPaint;
 pub use picking::{GridPointer, LayerHit, cell_at_layer_point, layer_point_from_world};
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
+pub use shadow::{
+    CellSizeMismatch, DropShadowCorners, DropShadowLayer, DropShadowSides, DropShadowStyle,
+    DropShadowWriter, DropShadowWriterItem,
+};
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeCells, ShapeFill, shape_cells};
 pub use stack::{GridStack, GridStackCommands, LAYER_DEPTH_STEP, LayerPosition, StackError};
 pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
@@ -176,6 +181,7 @@ impl Plugin for TerminalPlugin {
         effects::add_effect_systems(app);
         cell_effects::add_cell_effect_systems(app);
         map_view::add_map_view_support(app);
+        shadow::add_shadow_systems(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.
