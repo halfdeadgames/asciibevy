@@ -252,9 +252,10 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 43 names: what most programs need to set up the plugin, draw into grids (with the
-/// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), lay
-/// out layers, write and paint text, scroll a map, pick cells, and run effects. Rarer items live at the crate root, flat, with
+/// It holds 50 names: what most programs need to set up the plugin, draw into grids (with the
+/// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
+/// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
+/// pick cells, and run effects. Rarer items live at the crate root, flat, with
 /// no submodule path: tweens, font and glyph sheet details, shapes, colors, hyphenation, true type
 /// fonts, and the pixel fit and camera helpers. Write `use asciibevy::WholeScaleFit;` for those.
 ///
