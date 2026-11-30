@@ -1,6 +1,8 @@
 //! The demo menu: the menu tree, the screen state, the menu grid, the scene header, and the keyboard
 //! and mouse input that moves between screens.
 
+use std::num::TryFromIntError;
+
 use bevy::{
     ecs::{reflect::ReflectComponent, schedule::SystemCondition as _, system::SystemParam},
     input::common_conditions::input_just_pressed,
@@ -12,7 +14,7 @@ use bevy_save_state::SaveStateAppExt;
 use super::{DemoError, label, spawn_grid};
 use crate::terminal::{
     Cell, CellPaint, CellRectangle, DrawTarget, GridCanvas, GridFont, GridPointer, GridWriter,
-    LineStyle,
+    LineStyle, TextLine,
 };
 
 const MENU_FONT: GridFont = GridFont::SAIKSISTT_8X16;
@@ -20,7 +22,8 @@ const MENU_FONT: GridFont = GridFont::SAIKSISTT_8X16;
 const MENU_TOP_LEFT: Vec3 = Vec3::new(-264.0, 340.0, 0.0);
 const MENU_COLUMNS: u32 = 66;
 /// Columns between the frame's left and right lines.
-const ENTRY_WIDTH: usize = 64;
+const ENTRY_WIDTH_CELLS: u32 = 64;
+const ENTRY_WIDTH: usize = ENTRY_WIDTH_CELLS as usize;
 const TEXT_COLUMN: i32 = 2;
 const ENTRY_COLUMN: i32 = 1;
 const TITLE_ROW: i32 = 1;
@@ -469,40 +472,40 @@ fn entry_row_text(title: &str, is_submenu: bool, is_selected: bool) -> String {
 }
 
 struct EntryRow {
-    y: i32,
+    line: TextLine,
     text: String,
-    foreground: Color,
-    background: Color,
-}
-
-impl EntryRow {
-    /// The grid position of the row's first character.
-    fn position(&self) -> IVec2 {
-        IVec2::new(ENTRY_COLUMN, self.y)
-    }
+    paint: CellPaint,
 }
 
 /// Every row of `node` with the colors of a menu whose entry `selected` is highlighted: the
 /// selected row swaps foreground and background.
-fn entry_rows(node: &MenuNode<DemoMenu, DemoScene>, selected: usize) -> Vec<EntryRow> {
-    (FIRST_ENTRY_ROW..)
+fn entry_rows(
+    node: &MenuNode<DemoMenu, DemoScene>,
+    selected: usize,
+) -> Result<Vec<EntryRow>, TryFromIntError> {
+    let entry_area = CellRectangle::new(
+        ENTRY_COLUMN,
+        FIRST_ENTRY_ROW,
+        ENTRY_WIDTH_CELLS,
+        u32::try_from(node.entries.len())?,
+    );
+    Ok((0..)
         .zip(node.entries.iter().enumerate())
-        .map(|(y, (index, entry))| {
+        .map(|(row, (index, entry))| {
             let is_selected = index == selected;
             let is_submenu = matches!(entry.target, MenuTarget::Menu(_));
-            let (foreground, background) = if is_selected {
-                (Color::BLACK, Color::WHITE)
+            let paint = if is_selected {
+                CellPaint::new(Color::BLACK, Color::WHITE)
             } else {
-                (Color::WHITE, Color::BLACK)
+                CellPaint::new(Color::WHITE, Color::BLACK)
             };
             EntryRow {
-                y,
+                line: TextLine::in_row(entry_area, row),
                 text: entry_row_text(entry.title, is_submenu, is_selected),
-                foreground,
-                background,
+                paint,
             }
         })
-        .collect()
+        .collect())
 }
 
 /// Marks the menu grid.
@@ -663,8 +666,8 @@ fn spawn_menu(
         IVec2::new(TEXT_COLUMN, TITLE_ROW),
         &breadcrumb_text(MenuTarget::Menu(menu))?,
     );
-    for row in entry_rows(node, selections.get(menu)) {
-        canvas.write_text(row.position(), &row.text, row.foreground, row.background);
+    for row in entry_rows(node, selections.get(menu))? {
+        canvas.write_truncated_text(row.line, &row.text, row.paint);
     }
     let help = if DEMO_TREE.parent_of(MenuTarget::Menu(menu)).is_some() {
         HELP_TEXT_WITH_ESCAPE
@@ -697,7 +700,11 @@ fn spawn_scene_header(mut commands: Commands, state: Res<State<DemoScreen>>) -> 
     );
     for (column, text) in [(1, breadcrumb_text(target)?), (hint_column, hint)] {
         let position = IVec2::new(column, 0);
-        canvas.write_text(position, &text, HEADER_FOREGROUND, HEADER_BACKGROUND);
+        canvas.write_text(
+            position,
+            &text,
+            CellPaint::new(HEADER_FOREGROUND, HEADER_BACKGROUND),
+        );
     }
     spawn_grid(
         &mut commands,
@@ -850,8 +857,8 @@ fn redraw_menu_rows(
 ) -> Result {
     let menu = current_menu(&state)?;
     let mut grid = grids.single_mut()?;
-    for row in entry_rows(current_node(menu)?, selections.get(menu)) {
-        grid.write_text(row.position(), &row.text, row.foreground, row.background);
+    for row in entry_rows(current_node(menu)?, selections.get(menu))? {
+        grid.write_truncated_text(row.line, &row.text, row.paint);
     }
     Ok(())
 }

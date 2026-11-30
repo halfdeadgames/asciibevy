@@ -18,7 +18,7 @@ use crate::{
     terminal::{
         Cell, CellColorPart, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GradientDirection,
         GradientSpan, GridCanvas, GridWriter, OklabGradient, TextHighlight, TextLine, TextPaint,
-        TextStyle, TypewriterReveal, WrapLayout, WrapRules,
+        TypewriterReveal, WrapLayout, WrapRules,
     },
 };
 
@@ -28,7 +28,7 @@ const TEXT_NAME: &str = "Text paint text";
 const ART_COLUMNS: u32 = 40;
 const ROWS: u32 = 16;
 const ART_FILL: Cell = Cell::new(' ', Color::WHITE, Color::srgb(0.07, 0.07, 0.12));
-const STYLE: TextStyle = TextStyle::new(Color::WHITE, Color::BLACK);
+const LABEL_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
 
 const LEFT_START: i32 = 1;
 const RIGHT_START: i32 = 41;
@@ -66,6 +66,8 @@ const PARAGRAPH: &str = "Painted text spreads one gradient over every line in re
 const HIGHLIGHT_TEXT: &str = "Foreground only, then background only";
 const KEEP_TEXT: &str = "Keeps the colors behind";
 const OVERWRITE_TEXT: &str = "Overwrites the colors";
+/// The width of `OVERWRITE_TEXT`, which is ASCII, so bytes and cells agree.
+const OVERWRITE_WIDTH: u32 = OVERWRITE_TEXT.len() as u32;
 const TYPEWRITER_TEXT: &str = "Hello, typewriter. Commas wait, and so do full stops.";
 const HELP_TEXT: &str = "Left and Right seek 0.5 s, R restarts";
 
@@ -184,13 +186,9 @@ fn draw_text(
     Ok(())
 }
 
-fn label(target: &mut impl DrawTarget, x: i32, y: i32, text: &str) {
-    let line = TextLine {
-        x,
-        y,
-        width_cells: LABEL_WIDTH,
-    };
-    target.write_truncated_text(line, text, STYLE);
+fn label(target: &mut impl DrawTarget, position: IVec2, text: &str) {
+    let line = TextLine::new(position, LABEL_WIDTH);
+    target.write_truncated_text(line, text, LABEL_PAINT);
 }
 
 fn rainbow() -> OklabGradient {
@@ -201,22 +199,18 @@ fn rainbow() -> OklabGradient {
     ])
 }
 
-fn column_rules(start: i32) -> WrapRules {
-    WrapRules::between(start, start + COLUMN_WIDTH.cast_signed() - 1)
+fn column_rules() -> WrapRules {
+    WrapRules::width(COLUMN_WIDTH)
 }
 
 fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, seconds: f32) -> Result {
     // Both texts are constants and never empty, so no lines means not laid out yet. Doing it here
     // also rebuilds them after a savestate load, which does not restore this local.
     if layouts.paragraph.line_count() == 0 {
-        layouts
-            .paragraph
-            .lay_out(PARAGRAPH, &column_rules(LEFT_START));
+        layouts.paragraph.lay_out(PARAGRAPH, &column_rules());
     }
     if layouts.typewriter.line_count() == 0 {
-        layouts
-            .typewriter
-            .lay_out(TYPEWRITER_TEXT, &column_rules(RIGHT_START));
+        layouts.typewriter.lay_out(TYPEWRITER_TEXT, &column_rules());
     }
     let empty = CellPaint::new(Color::WHITE, Color::NONE);
     let grid_width = target.width();
@@ -232,55 +226,50 @@ fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, seconds:
         );
     }
 
-    label(target, LEFT_START, WHOLE_LABEL_ROW, "Whole-text gradient");
+    let left = |row| IVec2::new(LEFT_START, row);
+    let right = |row| IVec2::new(RIGHT_START, row);
+    label(target, left(WHOLE_LABEL_ROW), "Whole-text gradient");
     let whole = TextPaint::gradient(rainbow(), GradientSpan::WholeText);
-    target.write_painted_wrapped_text(WHOLE_ROW, &layouts.paragraph, &whole, None);
-    label(target, LEFT_START, EACH_LABEL_ROW, "Each-line gradient");
+    target.write_wrapped_text(left(WHOLE_ROW), &layouts.paragraph, &whole);
+    label(target, left(EACH_LABEL_ROW), "Each-line gradient");
     let each = TextPaint::gradient(rainbow(), GradientSpan::EachLine);
-    target.write_painted_wrapped_text(EACH_ROW, &layouts.paragraph, &each, None);
+    target.write_wrapped_text(left(EACH_ROW), &layouts.paragraph, &each);
 
-    label(target, RIGHT_START, HIGHLIGHT_LABEL_ROW, "Highlights");
+    label(target, right(HIGHLIGHT_LABEL_ROW), "Highlights");
     let highlights = TextPaint::solid(Color::WHITE)
         .with_highlight(TextHighlight::new(0..15).with_foreground(HIGHLIGHT_FOREGROUND))
         .with_highlight(TextHighlight::new(22..37).with_background(HIGHLIGHT_BACKGROUND));
-    let highlight_line = TextLine {
-        x: RIGHT_START,
-        y: HIGHLIGHT_ROW,
-        width_cells: COLUMN_WIDTH,
-    };
-    target.write_painted_text(highlight_line, HIGHLIGHT_TEXT, &highlights, None);
+    let highlight_line = TextLine::new(right(HIGHLIGHT_ROW), COLUMN_WIDTH);
+    target.write_truncated_text(highlight_line, HIGHLIGHT_TEXT, &highlights);
 
     label(
         target,
-        RIGHT_START,
-        KEEP_LABEL_ROW,
+        right(KEEP_LABEL_ROW),
         "Keep or overwrite the background",
     );
-    let keep_line = |y| TextLine {
-        x: RIGHT_START,
-        y,
-        width_cells: COLUMN_WIDTH,
-    };
     let keep = TextPaint::solid(Color::WHITE);
-    target.write_painted_text(keep_line(KEEP_ROW), KEEP_TEXT, &keep, None);
+    let keep_line = TextLine::new(right(KEEP_ROW), COLUMN_WIDTH);
+    target.write_truncated_text(keep_line, KEEP_TEXT, keep);
+    // The window is as wide as the text, so the band behind the row shows past its background.
     let overwrite = TextPaint::solid(Color::WHITE).with_background(OVERWRITE_BACKGROUND);
-    target.write_painted_text(keep_line(OVERWRITE_ROW), OVERWRITE_TEXT, &overwrite, None);
+    let overwrite_line = TextLine::new(right(OVERWRITE_ROW), OVERWRITE_WIDTH);
+    target.write_truncated_text(overwrite_line, OVERWRITE_TEXT, overwrite);
 
-    label(target, RIGHT_START, TYPEWRITER_LABEL_ROW, "Typewriter");
+    label(target, right(TYPEWRITER_LABEL_ROW), "Typewriter");
     let reveal = TypewriterReveal::new(CHARACTERS_PER_SECOND)?
         .with_pause_after(PAUSE_CHARACTERS, PAUSE_SECONDS)?;
     let visible = reveal.visible_characters_at(TYPEWRITER_TEXT, seconds);
     let typewriter = TextPaint::gradient(rainbow(), GradientSpan::EachLine);
-    target.write_painted_wrapped_text(
-        TYPEWRITER_ROW,
+    target.write_revealed_wrapped_text(
+        right(TYPEWRITER_ROW),
         &layouts.typewriter,
         &typewriter,
-        Some(visible),
+        visible,
     );
     let total = TYPEWRITER_TEXT.chars().count();
     let status = format!("Time {seconds:.1} s, {visible} of {total} characters");
-    label(target, RIGHT_START, STATUS_ROW, &status);
-    label(target, RIGHT_START, HELP_ROW, HELP_TEXT);
+    label(target, right(STATUS_ROW), &status);
+    label(target, right(HELP_ROW), HELP_TEXT);
     Ok(())
 }
 

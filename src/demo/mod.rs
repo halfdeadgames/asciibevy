@@ -16,7 +16,7 @@ use menu::{DemoScene, DemoScreen, MenuPlugin};
 
 use crate::terminal::{
     Cell, CellPaint, CellRectangle, DrawTarget, FontLookupError, GlyphFonts, GridCanvas, GridError,
-    GridFont, GridStack, GridStackCommands, TerminalGrid,
+    GridFont, GridStack, GridStackCommands, TerminalGrid, TextLine,
 };
 
 /// Top-left corner of a scene's own grids: just below the scene header.
@@ -187,18 +187,29 @@ impl TextLayer {
     /// Writes white text on black starting at the text column that lies over the drawing cell
     /// `position`.
     pub fn label(&mut self, position: IVec2, text: &str) {
-        self.write(position, text, Color::WHITE, Color::BLACK);
+        self.write(position, text, CellPaint::new(Color::WHITE, Color::BLACK));
     }
 
-    /// Writes text with its own colors starting at the text column over the drawing cell
-    /// `position`. A background of `Color::NONE` lets the art behind the text show.
-    pub fn write(&mut self, position: IVec2, text: &str, foreground: Color, background: Color) {
+    /// Writes text in `paint` starting at the text column over the drawing cell `position`. A
+    /// background of `Color::NONE` lets the art behind the text show.
+    pub fn write(&mut self, position: IVec2, text: &str, paint: CellPaint) {
+        let text_position = IVec2::new(
+            position.x.saturating_mul(self.column_scale.cast_signed()),
+            position.y,
+        );
+        self.canvas.write_text(text_position, text, paint);
+    }
+
+    /// Writes `text` in `paint` into a window of `width_cells` text columns that starts at the text
+    /// column over the drawing cell `position`. The rest of the window is cleared with spaces in
+    /// the same paint, so a readout always covers the one before it.
+    pub fn write_line(&mut self, position: IVec2, width_cells: u32, text: &str, paint: CellPaint) {
         let text_position = IVec2::new(
             position.x.saturating_mul(self.column_scale.cast_signed()),
             position.y,
         );
         self.canvas
-            .write_text(text_position, text, foreground, background);
+            .write_truncated_text(TextLine::new(text_position, width_cells), text, paint);
     }
 
     /// Darkens the text cells over `drawing_rectangle` (in drawing-grid cells) by `amount`, so
@@ -277,7 +288,7 @@ pub fn put_cell(grid: &mut GridCanvas, position: IVec2, cell: Cell) -> Result<()
 
 /// Writes white text on black at `position`.
 pub fn label(grid: &mut GridCanvas, position: IVec2, text: &str) {
-    grid.write_text(position, text, Color::WHITE, Color::BLACK);
+    grid.write_text(position, text, CellPaint::new(Color::WHITE, Color::BLACK));
 }
 
 #[cfg(test)]
@@ -358,7 +369,11 @@ mod tests {
             column_scale: 2,
         };
         let mut layer = TextLayer::new(&overlay_font, 4, 1);
-        layer.write(IVec2::ZERO, "abcdefgh", Color::WHITE, Color::NONE);
+        layer.write(
+            IVec2::ZERO,
+            "abcdefgh",
+            CellPaint::new(Color::WHITE, Color::NONE),
+        );
         layer.dim_rectangle(CellRectangle::new(1, 0, 2, 1), 0.5);
         let foreground_at = |column| {
             layer
@@ -384,7 +399,11 @@ mod tests {
             column_scale: 2,
         };
         let mut layer = TextLayer::new(&overlay_font, 4, 1);
-        layer.write(IVec2::ZERO, "abcdefgh", Color::WHITE, Color::NONE);
+        layer.write(
+            IVec2::ZERO,
+            "abcdefgh",
+            CellPaint::new(Color::WHITE, Color::NONE),
+        );
         layer.dim_rectangle(CellRectangle::new(-5, 0, 3_000_000_000, 1), 0.5);
         let foreground_at = |column| {
             layer

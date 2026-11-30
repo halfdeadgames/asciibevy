@@ -15,7 +15,7 @@ use crate::{
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridStackCommands, GridWriter, LayerPosition, LineStyle, TerminalGrid,
+        GridStackCommands, GridWriter, LayerPosition, LineStyle, TerminalGrid, TextLine,
     },
 };
 
@@ -125,8 +125,7 @@ fn spawn_layer_stack_demo(mut commands: Commands, fonts: Res<GlyphFonts>) -> Res
     words.write(
         IVec2::new(WORDS_COLUMN, WORDS_ROW),
         WORDS_TEXT,
-        WORDS_FOREGROUND,
-        WORDS_BACKGROUND,
+        CellPaint::new(WORDS_FOREGROUND, WORDS_BACKGROUND),
     );
     let mut stack = commands.spawn((
         Name::new("Layer stack"),
@@ -197,7 +196,11 @@ fn build_box() -> GridCanvas {
         LineStyle::Single,
         CellPaint::new(BOX_BORDER, BOX_BACKGROUND),
     );
-    canvas.write_text(IVec2::new(11, 10), "Box", Color::WHITE, BOX_BACKGROUND);
+    canvas.write_text(
+        IVec2::new(11, 10),
+        "Box",
+        CellPaint::new(Color::WHITE, BOX_BACKGROUND),
+    );
     canvas
 }
 
@@ -420,14 +423,14 @@ fn refresh_status(
     let selected = clamped_selection(state, entries.len());
     let lines = status_lines(&entries, selected);
     let mut grid = status.single_mut()?;
-    for row in 0..STATUS_ROWS.cast_signed() {
-        let text = usize::try_from(row)
-            .ok()
-            .and_then(|index| lines.get(index))
-            .map_or("", String::as_str);
-        let padded = format!("{text:<width$}", width = STATUS_COLUMNS as usize);
-        let position = IVec2::new(0, row);
-        grid.write_text(position, &padded, Color::WHITE, Color::BLACK);
+    let status_area = CellRectangle::new(0, 0, STATUS_COLUMNS, STATUS_ROWS);
+    for row in 0..STATUS_ROWS {
+        let text = lines.get(row as usize).map_or("", String::as_str);
+        grid.write_truncated_text(
+            TextLine::in_row(status_area, row),
+            text,
+            CellPaint::new(Color::WHITE, Color::BLACK),
+        );
     }
     Ok(())
 }

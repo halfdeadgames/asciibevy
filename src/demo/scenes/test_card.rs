@@ -11,7 +11,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use crate::{
     demo::{DemoError, DemoScene, DemoScreen, SCENE_TOP_LEFT, label, put_cell, spawn_grid},
-    terminal::{Cell, GlyphFonts, GridCanvas, GridError, GridFont, GridWriter},
+    terminal::{Cell, CellPaint, GlyphFonts, GridCanvas, GridError, GridFont, GridWriter},
 };
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TestCard);
@@ -134,8 +134,7 @@ fn draw_swap_panel(grid: &mut GridCanvas) -> Result<(), DemoError> {
         grid.write_text(
             IVec2::new(1, first_row + row_offset),
             line,
-            PANEL_FOREGROUND,
-            PANEL_BACKGROUND,
+            CellPaint::new(PANEL_FOREGROUND, PANEL_BACKGROUND),
         );
     }
     Ok(())

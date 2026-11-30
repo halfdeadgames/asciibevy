@@ -22,7 +22,7 @@ use crate::{
     },
     terminal::{
         Cell, CellPaint, CellRectangle, ColorTrack, DrawTarget, GlyphFonts, GridCanvas, GridError,
-        GridWriter, StaggeredTrack, TextLine, TextStyle, Timeline, Tween, TweenClock, TweenError,
+        GridWriter, StaggeredTrack, TextLine, Timeline, Tween, TweenClock, TweenError,
         TweenSequence,
     },
 };
@@ -35,7 +35,7 @@ const ROWS: u32 = 16;
 const ART_BACKGROUND: Color = Color::srgb(0.07, 0.07, 0.12);
 const ART_FILL: Cell = Cell::new(' ', Color::WHITE, ART_BACKGROUND);
 const ART_PAINT: CellPaint = CellPaint::new(Color::WHITE, ART_BACKGROUND);
-const STYLE: TextStyle = TextStyle::new(Color::WHITE, Color::BLACK);
+const TEXT_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
 const LINE_COLUMN: i32 = 1;
 const LINE_WIDTH: u32 = 78;
 
@@ -379,15 +379,10 @@ fn draw_pulse_row(target: &mut impl DrawTarget, pulse: f32) -> Result<(), GridEr
     Ok(())
 }
 
-/// Writes one line of the text layer, padded so it covers what the last frame wrote there.
+/// Writes one line of the text layer, covering what the last frame wrote there.
 fn write_line(target: &mut impl DrawTarget, y: i32, text: &str) {
-    let padded = format!("{text:<width$}", width = LINE_WIDTH as usize);
-    let line = TextLine {
-        x: LINE_COLUMN,
-        y,
-        width_cells: LINE_WIDTH,
-    };
-    target.write_truncated_text(line, &padded, STYLE);
+    let line = TextLine::new(IVec2::new(LINE_COLUMN, y), LINE_WIDTH);
+    target.write_truncated_text(line, text, TEXT_PAINT);
 }
 
 fn draw_text(

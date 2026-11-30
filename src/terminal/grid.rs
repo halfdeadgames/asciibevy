@@ -13,7 +13,10 @@ use bevy::{
     prelude::*,
 };
 
-use super::paint::CellPaint;
+use super::{
+    paint::CellPaint,
+    text_paint::{PlacedCharacter, TextPaint},
+};
 
 /// One character position of a terminal grid.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
@@ -301,24 +304,26 @@ impl TerminalGrid {
         }
     }
 
-    /// Writes `text` starting at `position`, showing only the part that is inside the grid.
+    /// Writes `text` starting at `position` in `paint`, showing only the part that is inside the
+    /// grid.
     ///
     /// Returns how many cells were written.
     pub(super) fn write_text(
         &mut self,
         position: IVec2,
         text: &str,
-        foreground: Color,
-        background: Color,
+        paint: impl Into<TextPaint>,
     ) -> usize {
         let size = UVec2::new(self.width, self.height);
         write_text_with(
             size,
             position,
             text,
-            foreground,
-            background,
-            |cell_position, cell| self.set(cell_position, cell),
+            &paint.into(),
+            |cell_position, repaint| {
+                let existing = self.get(cell_position).copied();
+                existing.is_some_and(|existing| self.set(cell_position, repaint(existing)))
+            },
         )
     }
 
@@ -393,19 +398,23 @@ fn shifted(coordinate: u32, shift: i32) -> u32 {
 /// The one text-writing loop, shared by every type that edits cells.
 ///
 /// Characters left of the grid are skipped, writing stops at the right edge, and a row outside the
-/// grid writes nothing. Column math runs in `i64`, so no start position overflows.
+/// grid writes nothing. Column math runs in `i64`, so no start position overflows. A gradient
+/// spreads over the whole text, clipped characters included, so clipping does not shift colors.
+///
+/// `edit_cell` receives a position and a function that turns the cell there into the cell to
+/// write, and returns whether the cell was written.
 fn write_text_with(
     size: UVec2,
     position: IVec2,
     text: &str,
-    foreground: Color,
-    background: Color,
-    mut set_cell: impl FnMut(IVec2, Cell) -> bool,
+    paint: &TextPaint,
+    mut edit_cell: impl FnMut(IVec2, &dyn Fn(Cell) -> Cell) -> bool,
 ) -> usize {
     let row_inside = u32::try_from(position.y).is_ok_and(|row| row < size.y);
     if !row_inside {
         return 0;
     }
+    let total = text.chars().count();
     let mut written = 0;
     for (offset, glyph) in (0i64..).zip(text.chars()) {
         let column = i64::from(position.x) + offset;
@@ -415,11 +424,14 @@ fn write_text_with(
         if column >= i64::from(size.x) {
             break;
         }
-        let Ok(column) = i32::try_from(column) else {
+        let Ok(column_position) = i32::try_from(column) else {
             break;
         };
-        let cell = Cell::new(glyph, foreground, background);
-        if !set_cell(IVec2::new(column, position.y), cell) {
+        let index = usize::try_from(offset).unwrap_or(usize::MAX);
+        let placed =
+            PlacedCharacter::in_single_line(glyph, column, i64::from(position.y), index, total);
+        let repaint = |existing: Cell| paint.painted_cell(&placed, total, existing);
+        if !edit_cell(IVec2::new(column_position, position.y), &repaint) {
             break;
         }
         written += 1;
@@ -478,19 +490,23 @@ impl GridCanvas {
         }
     }
 
-    /// Writes `text` starting at `position`, showing only the part that is inside the canvas: text
-    /// that starts left of the canvas loses its first characters, and it is clipped at the right
-    /// edge. A row outside the canvas writes nothing.
+    /// Writes `text` starting at `position` in `paint`, showing only the part that is inside the
+    /// canvas: text that starts left of the canvas loses its first characters, and it is clipped
+    /// at the right edge. A row outside the canvas writes nothing. Nothing is cleared: cells
+    /// that the text does not cover keep their content. Use
+    /// [`write_truncated_text`](super::DrawTarget::write_truncated_text) to clear a window.
+    ///
+    /// `paint` is a [`CellPaint`] for plain colors (one without a background keeps each cell's
+    /// background), or a [`TextPaint`] for gradients and highlights.
     ///
     /// Returns how many cells were written.
     pub fn write_text(
         &mut self,
         position: IVec2,
         text: &str,
-        foreground: Color,
-        background: Color,
+        paint: impl Into<TextPaint>,
     ) -> usize {
-        self.grid.write_text(position, text, foreground, background)
+        self.grid.write_text(position, text, paint)
     }
 
     #[cfg_attr(
@@ -667,26 +683,36 @@ impl GridWriterItem<'_, '_> {
         }
     }
 
-    /// Writes `text` starting at `position`, showing only the part that is inside the grid: text
-    /// that starts left of the grid loses its first characters, and it is clipped at the right
-    /// edge. A row outside the grid writes nothing.
+    /// Writes `text` starting at `position` in `paint`, showing only the part that is inside the
+    /// grid: text that starts left of the grid loses its first characters, and it is clipped at
+    /// the right edge. A row outside the grid writes nothing. Nothing is cleared: cells that the
+    /// text does not cover keep their content. Use
+    /// [`write_truncated_text`](super::DrawTarget::write_truncated_text) to clear a window.
+    ///
+    /// `paint` is a [`CellPaint`] for plain colors (one without a background keeps each cell's
+    /// background), or a [`TextPaint`] for gradients and highlights.
     ///
     /// Returns how many cells were written.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
     pub fn write_text(
         &mut self,
         position: IVec2,
         text: &str,
-        foreground: Color,
-        background: Color,
+        paint: impl Into<TextPaint>,
     ) -> usize {
         let size = UVec2::new(self.grid.width(), self.grid.height());
         write_text_with(
             size,
             position,
             text,
-            foreground,
-            background,
-            |cell_position, cell| self.set(cell_position, cell),
+            &paint.into(),
+            |cell_position, repaint| {
+                let existing = self.get(cell_position).copied();
+                existing.is_some_and(|existing| self.set(cell_position, repaint(existing)))
+            },
         )
     }
 
@@ -759,11 +785,15 @@ mod tests {
         marked_cell(FILL_GLYPH)
     }
 
+    fn white_on_black() -> CellPaint {
+        CellPaint::new(Color::WHITE, Color::BLACK)
+    }
+
     /// A 3 by 2 canvas holding `abc` over `def`.
     fn letter_canvas() -> GridCanvas {
         let mut canvas = GridCanvas::new(3, 2, Cell::default());
-        canvas.write_text(IVec2::ZERO, "abc", Color::WHITE, Color::BLACK);
-        canvas.write_text(IVec2::new(0, 1), "def", Color::WHITE, Color::BLACK);
+        canvas.write_text(IVec2::ZERO, "abc", white_on_black());
+        canvas.write_text(IVec2::new(0, 1), "def", white_on_black());
         canvas
     }
 
@@ -913,7 +943,7 @@ mod tests {
     #[test]
     fn write_text_clips_at_right_edge() {
         let mut grid = TerminalGrid::new(4, 2, Cell::default());
-        let written = grid.write_text(IVec2::new(2, 0), "abcd", Color::WHITE, Color::BLACK);
+        let written = grid.write_text(IVec2::new(2, 0), "abcd", white_on_black());
         assert_eq!(written, 2);
         assert_eq!(grid.get(IVec2::new(2, 0)).map(|cell| cell.glyph), Some('a'));
         assert_eq!(grid.get(IVec2::new(3, 0)).map(|cell| cell.glyph), Some('b'));
@@ -923,20 +953,20 @@ mod tests {
     #[test]
     fn write_text_below_the_grid_writes_nothing() {
         let mut grid = TerminalGrid::new(4, 2, Cell::default());
-        let written = grid.write_text(IVec2::new(0, 2), "abc", Color::WHITE, Color::BLACK);
+        let written = grid.write_text(IVec2::new(0, 2), "abc", white_on_black());
         assert_eq!(written, 0);
-        let written = grid.write_text(IVec2::new(0, -1), "abc", Color::WHITE, Color::BLACK);
+        let written = grid.write_text(IVec2::new(0, -1), "abc", white_on_black());
         assert_eq!(written, 0);
     }
 
     #[test]
     fn write_text_starting_left_of_the_grid_shows_the_tail() {
         let mut grid = TerminalGrid::new(4, 2, Cell::default());
-        let written = grid.write_text(IVec2::new(-2, 1), "abcdef", Color::WHITE, Color::BLACK);
+        let written = grid.write_text(IVec2::new(-2, 1), "abcdef", white_on_black());
         assert_eq!(written, 4);
         let row: String = grid.cells()[4..].iter().map(|cell| cell.glyph).collect();
         assert_eq!(row, "cdef");
-        let written = grid.write_text(IVec2::new(-3, 0), "abcd", Color::WHITE, Color::BLACK);
+        let written = grid.write_text(IVec2::new(-3, 0), "abcd", white_on_black());
         assert_eq!(written, 1);
         assert_eq!(grid.cells()[0].glyph, 'd');
     }
@@ -952,10 +982,59 @@ mod tests {
             IVec2::MIN,
             IVec2::MAX,
         ] {
-            let written = grid.write_text(position, "abc", Color::WHITE, Color::BLACK);
+            let written = grid.write_text(position, "abc", white_on_black());
             assert_eq!(written, 0, "{position}");
         }
         assert!(grid.cells().iter().all(|cell| cell.glyph == ' '));
+    }
+
+    #[test]
+    fn write_text_keeps_the_colors_a_paint_does_not_set() {
+        let red = Color::srgb(1.0, 0.0, 0.0);
+        let blue = Color::srgb(0.0, 0.0, 1.0);
+        let owned = Cell::new('.', Color::WHITE, blue).with_tint(GlyphTint::OwnColors);
+        let mut grid = TerminalGrid::new(4, 1, owned);
+        grid.write_text(IVec2::new(1, 0), "ab", CellPaint::foreground(red));
+        let written = grid.get(IVec2::new(1, 0)).copied();
+        assert_eq!(written, Some(Cell::new('a', red, blue)));
+        assert_eq!(grid.get(IVec2::new(0, 0)).copied(), Some(owned));
+    }
+
+    #[test]
+    fn write_text_takes_a_cell_paint_a_text_paint_or_a_reference_to_one() {
+        let red = Color::srgb(1.0, 0.0, 0.0);
+        let mut grid = TerminalGrid::new(6, 1, Cell::default());
+        let text_paint = TextPaint::solid(red);
+        grid.write_text(IVec2::ZERO, "a", CellPaint::foreground(red));
+        grid.write_text(IVec2::new(1, 0), "b", &text_paint);
+        grid.write_text(IVec2::new(2, 0), "c", text_paint);
+        let foregrounds: Vec<Color> = (0..3)
+            .map(|x| {
+                grid.get(IVec2::new(x, 0))
+                    .map_or(Color::NONE, |cell| cell.foreground)
+            })
+            .collect();
+        assert_eq!(foregrounds, [red, red, red]);
+    }
+
+    #[test]
+    fn write_text_with_a_foreground_less_paint_keeps_each_foreground() {
+        let blue = Color::srgb(0.0, 0.0, 1.0);
+        let mut grid = TerminalGrid::new(3, 1, Cell::new('.', Color::WHITE, Color::BLACK));
+        grid.write_text(IVec2::ZERO, "ab", CellPaint::background(blue));
+        let kept = grid.get(IVec2::ZERO).copied();
+        assert_eq!(kept, Some(Cell::new('a', Color::WHITE, blue)));
+    }
+
+    #[test]
+    fn write_text_inverts_last() {
+        let (red, blue) = (Color::srgb(1.0, 0.0, 0.0), Color::srgb(0.0, 0.0, 1.0));
+        let mut grid = TerminalGrid::new(2, 1, Cell::default());
+        grid.write_text(IVec2::ZERO, "a", CellPaint::new(red, blue).inverted());
+        assert_eq!(
+            grid.get(IVec2::ZERO).copied(),
+            Some(Cell::new('a', blue, red))
+        );
     }
 
     #[test]
@@ -964,12 +1043,12 @@ mod tests {
         assert!(canvas.set(IVec2::new(0, 1), marked_cell('z')));
         assert!(!canvas.set(IVec2::new(4, 0), marked_cell('q')));
         assert_eq!(
-            canvas.write_text(IVec2::new(2, 0), "abcd", Color::WHITE, Color::BLACK),
+            canvas.write_text(IVec2::new(2, 0), "abcd", white_on_black()),
             2
         );
         let mut expected = TerminalGrid::new(4, 2, Cell::default());
         expected.set(IVec2::new(0, 1), marked_cell('z'));
-        expected.write_text(IVec2::new(2, 0), "abcd", Color::WHITE, Color::BLACK);
+        expected.write_text(IVec2::new(2, 0), "abcd", white_on_black());
         assert_eq!((canvas.width(), canvas.height()), (4, 2));
         assert_eq!(
             canvas.get(IVec2::new(2, 0)).map(|cell| cell.glyph),
@@ -1125,7 +1204,7 @@ mod tests {
                     assert!(!writer.set(IVec2::new(3, 0), marked_cell('x')));
                     assert!(!writer.set(IVec2::new(-1, 0), marked_cell('x')));
                     assert_eq!(
-                        writer.write_text(IVec2::new(0, 2), "abc", Color::WHITE, Color::BLACK),
+                        writer.write_text(IVec2::new(0, 2), "abc", white_on_black()),
                         0
                     );
                 }
@@ -1145,7 +1224,7 @@ mod tests {
             .run_system_once(|mut writers: Query<GridWriter>| {
                 for mut writer in &mut writers {
                     assert_eq!(
-                        writer.write_text(IVec2::new(4, 0), "abc", Color::WHITE, Color::BLACK),
+                        writer.write_text(IVec2::new(4, 0), "abc", white_on_black()),
                         2
                     );
                     assert_eq!(writer.width(), 6);

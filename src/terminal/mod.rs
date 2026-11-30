@@ -218,8 +218,8 @@ pub use stack::StackError;
 pub use stack::{GridStack, GridStackCommands, LayerPosition};
 pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
 pub use text_layout::{
-    BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, TextStyle, WrapAffinity, WrapLayout,
-    WrapRules, WrappedLine,
+    BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
+    WrappedLine,
 };
 pub use text_paint::{GradientSpan, TextHighlight, TextPaint, TypewriterReveal};
 #[expect(unused_imports, reason = "public API that no game code uses yet")]

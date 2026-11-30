@@ -12,8 +12,8 @@ use bevy_save_state::SaveStateAppExt;
 use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
     terminal::{
-        BreakMode, Cell, DEFAULT_ELLIPSIS, DrawTarget, GlyphFonts, GridCanvas, GridWriter,
-        TextLine, TextScroll, TextStyle, WrapAffinity, WrapLayout, WrapRules, WrappedLine,
+        BreakMode, Cell, CellPaint, DEFAULT_ELLIPSIS, DrawTarget, GlyphFonts, GridCanvas,
+        GridWriter, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules, WrappedLine,
     },
 };
 
@@ -24,14 +24,13 @@ const ART_COLUMNS: u32 = 40;
 const ROWS: u32 = 26;
 const ART_FILL: Cell = Cell::new(' ', Color::WHITE, Color::srgb(0.07, 0.07, 0.12));
 const PANEL_BACKGROUND: Color = Color::BLACK;
-const STYLE: TextStyle = TextStyle::new(Color::WHITE, PANEL_BACKGROUND);
+const TEXT_PAINT: CellPaint = CellPaint::new(Color::WHITE, PANEL_BACKGROUND);
 
 const LEFT_START: i32 = 1;
-const LEFT_END: i32 = 28;
 const RIGHT_START: i32 = 41;
-const RIGHT_END: i32 = 68;
-const HANGING_START: i32 = 45;
-const CARET_END: i32 = 24;
+const COLUMN_WIDTH: u32 = 28;
+const HANGING_INDENT: u32 = 4;
+const CARET_WIDTH: u32 = 24;
 const LABEL_WIDTH: u32 = 38;
 const SCROLL_WIDTH: u32 = 40;
 const STATUS_WIDTH: u32 = 70;
@@ -120,25 +119,25 @@ struct SceneLayouts {
 }
 
 fn word_rules() -> WrapRules {
-    WrapRules::between(LEFT_START, LEFT_END)
+    WrapRules::width(COLUMN_WIDTH)
 }
 
 fn character_rules() -> WrapRules {
-    WrapRules::between(RIGHT_START, RIGHT_END).with_break_mode(BreakMode::Character)
+    WrapRules::width(COLUMN_WIDTH).with_break_mode(BreakMode::Character)
 }
 
 fn limited_rules() -> WrapRules {
-    WrapRules::between(LEFT_START, LEFT_END)
+    WrapRules::width(COLUMN_WIDTH)
         .with_maximum_lines(LIMIT_LINES)
         .with_ellipsis(DEFAULT_ELLIPSIS)
 }
 
 fn hanging_rules() -> WrapRules {
-    WrapRules::between(RIGHT_START, RIGHT_END).with_wrapped_line_columns(HANGING_START, RIGHT_END)
+    WrapRules::width(COLUMN_WIDTH).with_wrapped_line_indent(HANGING_INDENT)
 }
 
 fn caret_rules() -> WrapRules {
-    WrapRules::between(LEFT_START, CARET_END)
+    WrapRules::width(CARET_WIDTH)
 }
 
 /// Registers the word wrap scene.
@@ -275,8 +274,8 @@ fn draw_text(
     Ok(())
 }
 
-fn label(target: &mut impl DrawTarget, x: i32, y: i32, width_cells: u32, text: &str) {
-    target.write_truncated_text(TextLine { x, y, width_cells }, text, STYLE);
+fn label(target: &mut impl DrawTarget, position: IVec2, width_cells: u32, text: &str) {
+    target.write_truncated_text(TextLine::new(position, width_cells), text, TEXT_PAINT);
 }
 
 fn draw_scene(
@@ -290,17 +289,12 @@ fn draw_scene(
     layouts.hanging.lay_out(WORD_TEXT, &hanging_rules());
     layouts.caret.lay_out(CARET_TEXT, &caret_rules());
 
-    label(target, LEFT_START, MODE_LABEL_ROW, LABEL_WIDTH, "Word mode");
-    label(
-        target,
-        RIGHT_START,
-        MODE_LABEL_ROW,
-        LABEL_WIDTH,
-        "Character mode",
-    );
-    let (foreground, background) = (STYLE.foreground, STYLE.background);
-    target.write_wrapped_text(MODE_TOP_ROW, &layouts.word, foreground, background);
-    target.write_wrapped_text(MODE_TOP_ROW, &layouts.character, foreground, background);
+    let left = |row| IVec2::new(LEFT_START, row);
+    let right = |row| IVec2::new(RIGHT_START, row);
+    label(target, left(MODE_LABEL_ROW), LABEL_WIDTH, "Word mode");
+    label(target, right(MODE_LABEL_ROW), LABEL_WIDTH, "Character mode");
+    target.write_wrapped_text(left(MODE_TOP_ROW), &layouts.word, TEXT_PAINT);
+    target.write_wrapped_text(right(MODE_TOP_ROW), &layouts.character, TEXT_PAINT);
 
     let cut_off = if layouts.limited.is_truncated() {
         "yes"
@@ -308,22 +302,15 @@ fn draw_scene(
         "no"
     };
     let limit_label = format!("Two lines at most, cut off: {cut_off}");
+    label(target, left(LIMIT_LABEL_ROW), LABEL_WIDTH, &limit_label);
     label(
         target,
-        LEFT_START,
-        LIMIT_LABEL_ROW,
-        LABEL_WIDTH,
-        &limit_label,
-    );
-    label(
-        target,
-        RIGHT_START,
-        LIMIT_LABEL_ROW,
+        right(LIMIT_LABEL_ROW),
         LABEL_WIDTH,
         "Hanging indent",
     );
-    target.write_wrapped_text(LIMIT_TOP_ROW, &layouts.limited, foreground, background);
-    target.write_wrapped_text(LIMIT_TOP_ROW, &layouts.hanging, foreground, background);
+    target.write_wrapped_text(left(LIMIT_TOP_ROW), &layouts.limited, TEXT_PAINT);
+    target.write_wrapped_text(right(LIMIT_TOP_ROW), &layouts.hanging, TEXT_PAINT);
 
     draw_scrolling_lines(target, state.elapsed_seconds);
     draw_caret_paragraph(target, layouts, state)
@@ -336,37 +323,24 @@ fn draw_scrolling_lines(target: &mut impl DrawTarget, elapsed_seconds: f32) {
         SCROLL_PAUSE_SECONDS,
         LOOP_GAP_CELLS,
     );
-    label(
-        target,
-        LEFT_START,
-        BACK_LABEL_ROW,
-        LABEL_WIDTH,
-        "Back and forth",
-    );
-    label(target, LEFT_START, LOOP_LABEL_ROW, LABEL_WIDTH, "Looping");
-    let back_line = TextLine {
-        x: LEFT_START,
-        y: BACK_ROW,
-        width_cells: SCROLL_WIDTH,
-    };
-    let loop_line = TextLine {
-        y: LOOP_ROW,
-        ..back_line
-    };
+    let left = |row| IVec2::new(LEFT_START, row);
+    label(target, left(BACK_LABEL_ROW), LABEL_WIDTH, "Back and forth");
+    label(target, left(LOOP_LABEL_ROW), LABEL_WIDTH, "Looping");
+    let back_line = TextLine::new(left(BACK_ROW), SCROLL_WIDTH);
+    let loop_line = TextLine::new(left(LOOP_ROW), SCROLL_WIDTH).with_ellipsis(LOOP_ELLIPSIS);
     target.write_scrolling_text(
         back_line,
         SCROLL_TEXT,
         &back_and_forth,
         elapsed_seconds,
-        STYLE,
+        TEXT_PAINT,
     );
-    let loop_style = STYLE.with_ellipsis(LOOP_ELLIPSIS);
     target.write_scrolling_text(
         loop_line,
         SCROLL_TEXT,
         &looping,
         elapsed_seconds,
-        loop_style,
+        TEXT_PAINT,
     );
 }
 
@@ -375,19 +349,15 @@ fn draw_caret_paragraph(
     layouts: &SceneLayouts,
     state: &WordWrapState,
 ) -> Result<(), WordWrapError> {
+    let left = |row| IVec2::new(LEFT_START, row);
     label(
         target,
-        LEFT_START,
-        CARET_LABEL_ROW,
+        left(CARET_LABEL_ROW),
         STATUS_WIDTH,
         "Caret in a wrapped paragraph",
     );
-    target.write_wrapped_text(
-        CARET_TOP_ROW,
-        &layouts.caret,
-        STYLE.foreground,
-        STYLE.background,
-    );
+    let paragraph_position = left(CARET_TOP_ROW);
+    target.write_wrapped_text(paragraph_position, &layouts.caret, TEXT_PAINT);
     let line = layouts
         .caret
         .line_of_index(state.caret_index, state.affinity)
@@ -396,13 +366,15 @@ fn draw_caret_paragraph(
         .caret
         .column_of_index(state.caret_index, state.affinity)
         .ok_or(WordWrapError::CaretOutsideText)?;
+    // Layout columns count from the paragraph's left edge, so the grid column adds its position.
+    let grid_column = paragraph_position.x.saturating_add(column);
     let row = i32::try_from(line).map_or(i32::MAX, |line| CARET_TOP_ROW.saturating_add(line));
-    invert_cell(target, IVec2::new(column, row));
+    invert_cell(target, IVec2::new(grid_column, row));
     let status = format!(
-        "Caret byte {}, line {line}, column {column}, affinity {:?}",
+        "Caret byte {}, line {line}, column {grid_column}, affinity {:?}",
         state.caret_index, state.affinity
     );
-    label(target, LEFT_START, STATUS_ROW, STATUS_WIDTH, &status);
+    label(target, left(STATUS_ROW), STATUS_WIDTH, &status);
     let WrappedLine {
         start,
         end,
@@ -413,10 +385,15 @@ fn draw_caret_paragraph(
         .caret
         .line(line)
         .ok_or(WordWrapError::CaretOutsideText)?;
-    let line_text =
-        format!("Caret line: bytes {start} to {end}, columns {start_column} to {end_column}");
-    label(target, LEFT_START, LINE_ROW, STATUS_WIDTH, &line_text);
-    label(target, LEFT_START, HELP_ROW, STATUS_WIDTH, HELP_TEXT);
+    let (first_grid_column, last_grid_column) = (
+        paragraph_position.x.saturating_add(start_column),
+        paragraph_position.x.saturating_add(end_column),
+    );
+    let line_text = format!(
+        "Caret line: bytes {start} to {end}, columns {first_grid_column} to {last_grid_column}"
+    );
+    label(target, left(LINE_ROW), STATUS_WIDTH, &line_text);
+    label(target, left(HELP_ROW), STATUS_WIDTH, HELP_TEXT);
     Ok(())
 }
 

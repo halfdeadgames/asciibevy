@@ -22,7 +22,8 @@ use crate::{
         TextLayer, spawn_grid_pair,
     },
     terminal::{
-        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridWriter,
+        Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer,
+        GridWriter, TextLine,
     },
 };
 
@@ -143,22 +144,18 @@ fn build_drawing() -> GridCanvas {
 
 fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
     let mut text = TextLayer::new(overlay_font, GRID_COLUMNS, GRID_ROWS);
-    text.write(IVec2::ZERO, TITLE, TITLE_FOREGROUND, Color::NONE);
+    text.write(
+        IVec2::ZERO,
+        TITLE,
+        CellPaint::new(TITLE_FOREGROUND, Color::NONE),
+    );
     let width = GRID_COLUMNS * overlay_font.column_scale();
-    for (row, readout) in INITIAL_READOUT {
-        text.write(
+    for (row, readout) in INITIAL_READOUT.into_iter().chain(HINT_ROWS) {
+        text.write_line(
             IVec2::new(0, row),
-            &readout_line(readout, width),
-            Color::WHITE,
-            Color::BLACK,
-        );
-    }
-    for (row, hint) in HINT_ROWS {
-        text.write(
-            IVec2::new(0, row),
-            &readout_line(hint, width),
-            Color::WHITE,
-            Color::BLACK,
+            width,
+            readout,
+            CellPaint::new(Color::WHITE, Color::BLACK),
         );
     }
     text
@@ -191,11 +188,6 @@ fn fit_viewport(
         }
     }
     Ok(())
-}
-
-/// `text` padded with spaces to `width` columns, so a readout row always covers the old one.
-fn readout_line(text: &str, width: u32) -> String {
-    format!("{text:<width$}", width = width as usize)
 }
 
 fn layer_label(layer_name: &str) -> &str {
@@ -259,9 +251,12 @@ fn write_readout_rows(mut rows: MessageReader<ReadoutRow>, mut grids: Query<(&Na
         return;
     };
     for readout in rows.read() {
-        let line = readout_line(&readout.text, text_layer.width());
-        let position = IVec2::new(0, readout.row);
-        text_layer.write_text(position, &line, Color::WHITE, Color::BLACK);
+        let line = TextLine::new(IVec2::new(0, readout.row), text_layer.width());
+        text_layer.write_truncated_text(
+            line,
+            &readout.text,
+            CellPaint::new(Color::WHITE, Color::BLACK),
+        );
     }
 }
 

@@ -79,24 +79,14 @@ fn build_box_grid() -> Result<GridCanvas, DemoError> {
         LineStyle::Single,
         CellPaint::new(BOX_FOREGROUND, BOX_BACKGROUND),
     );
+    let body_paint = CellPaint::new(BOX_FOREGROUND, BOX_BACKGROUND);
     grid.write_text(
         IVec2::new(2, 0),
         " Font cycle ",
-        Color::WHITE,
-        BOX_BACKGROUND,
+        CellPaint::new(Color::WHITE, BOX_BACKGROUND),
     );
-    grid.write_text(
-        IVec2::new(2, 2),
-        "Press Tab to",
-        BOX_FOREGROUND,
-        BOX_BACKGROUND,
-    );
-    grid.write_text(
-        IVec2::new(2, 3),
-        "change the font",
-        BOX_FOREGROUND,
-        BOX_BACKGROUND,
-    );
+    grid.write_text(IVec2::new(2, 2), "Press Tab to", body_paint);
+    grid.write_text(IVec2::new(2, 3), "change the font", body_paint);
     draw_box_swatches(&mut grid)?;
     Ok(grid)
 }

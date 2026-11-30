@@ -26,7 +26,7 @@ use crate::{
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
         GridStackCommands, GridWriter, LayerOffset, LayerPlacement, LineStyle, MapAlignment,
-        MapFraming, MapView, MapViewWriter, PendingFill, snap_to_pixels,
+        MapFraming, MapView, MapViewWriter, PendingFill, TextLine, snap_to_pixels,
     },
 };
 
@@ -477,11 +477,6 @@ fn refresh_cells(
     Ok(())
 }
 
-/// `text` padded with spaces to `width` columns, so a readout row always covers the old one.
-fn padded(text: &str, width: u32) -> String {
-    format!("{text:<width$}", width = width as usize)
-}
-
 fn map_text(mode: FramingMode, framing: &MapFraming) -> String {
     let cells = mode.map_cells();
     format!(
@@ -521,8 +516,11 @@ fn write_readout(
         (MAP_ROW, map_text(demo.mode, &demo.framing(cell_size))),
     ];
     for (row, line) in lines {
-        let position = IVec2::new(0, row);
-        text_layer.write_text(position, &padded(&line, width), Color::WHITE, Color::BLACK);
+        text_layer.write_truncated_text(
+            TextLine::new(IVec2::new(0, row), width),
+            &line,
+            CellPaint::new(Color::WHITE, Color::BLACK),
+        );
     }
     Ok(())
 }
@@ -571,7 +569,6 @@ mod tests {
     #[test]
     fn readout_rows_fit_the_text_layer() {
         const { assert!(HELP_ROW < TEXT_ROWS.cast_signed()) };
-        assert_eq!(padded("ab", 4), "ab  ");
         let demo = CameraFramingDemo::default();
         assert_eq!(
             map_text(demo.mode, &demo.framing(UVec2::splat(16))),

@@ -22,7 +22,7 @@ use crate::{
     terminal::{
         Cell, CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellPaint,
         CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridError, GridWriter, MapView,
-        TerminalGrid, TextLine, TextStyle, TweenClock, ZoneShape,
+        TerminalGrid, TextLine, TweenClock, ZoneShape,
     },
 };
 
@@ -38,7 +38,7 @@ const BASE_PAINT: CellPaint = CellPaint::new(Color::srgb(0.35, 0.35, 0.42), ART_
 const DOT_GLYPH: char = '.';
 const DOT_PAINT: CellPaint = CellPaint::new(Color::srgb(0.8, 0.8, 0.9), ART_BACKGROUND);
 const MAP_FOREGROUND: Color = Color::srgb(0.45, 0.6, 0.5);
-const STYLE: TextStyle = TextStyle::new(Color::WHITE, Color::BLACK);
+const TEXT_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
 const LINE_COLUMN: i32 = 1;
 const LINE_WIDTH: u32 = 78;
 
@@ -364,15 +364,10 @@ fn redraw_map_block(mut grids: Query<(&MapView, GridWriter), Changed<MapView>>) 
     Ok(())
 }
 
-/// Writes one line of the text layer, padded so it covers what the last frame wrote there.
+/// Writes one line of the text layer, covering what the last frame wrote there.
 fn write_line(target: &mut impl DrawTarget, y: i32, text: &str) {
-    let padded = format!("{text:<width$}", width = LINE_WIDTH as usize);
-    let line = TextLine {
-        x: LINE_COLUMN,
-        y,
-        width_cells: LINE_WIDTH,
-    };
-    target.write_truncated_text(line, &padded, STYLE);
+    let line = TextLine::new(IVec2::new(LINE_COLUMN, y), LINE_WIDTH);
+    target.write_truncated_text(line, text, TEXT_PAINT);
 }
 
 fn draw_status(

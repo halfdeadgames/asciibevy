@@ -1,11 +1,17 @@
 //! Text layout for grids: wrapping text into lines of cells, and the types that describe one-line
 //! text that is cut off or scrolls.
 //!
-//! [`WrapRules`] say where lines go (columns, line limit, break mode, ellipsis). A reusable
-//! [`WrapLayout`] lays a text out under those rules and maps text positions to cells and back, for
-//! example to place a caret. [`TextScroll`] says how a line that is wider than its window moves
-//! over time. Drawing lives in [`DrawTarget`](super::DrawTarget): `write_truncated_text`,
-//! `write_scrolling_text`, and `write_wrapped_text`.
+//! [`WrapRules`] say how wide a block of text is (indents, line limit, break mode, ellipsis). A
+//! reusable [`WrapLayout`] lays a text out under those rules and maps text positions to cells and
+//! back, for example to place a caret. [`TextLine`] is the window of one-line text, and
+//! [`TextScroll`] says how a line that is wider than its window moves over time. Drawing lives in
+//! [`DrawTarget`](super::DrawTarget): `write_truncated_text`, `write_scrolling_text`,
+//! `write_wrapped_text`, and the typewriter writers `write_revealed_text` and
+//! `write_revealed_wrapped_text`.
+//!
+//! Columns in a laid-out [`WrapLayout`] count from the left edge of the text block (0 is the
+//! block's first cell), never from the grid. The writer adds its position, so a layout draws
+//! the same shape anywhere.
 //!
 //! Every character takes one cell. Text positions are byte offsets into the `&str` that was laid
 //! out, always on character boundaries; a mapping method returns `None` for an offset that is out
@@ -13,9 +19,9 @@
 
 use bevy::prelude::*;
 
-use super::hyphenation::Hyphenator;
+use super::{draw::CellRectangle, hyphenation::Hyphenator};
 
-/// The character drawn where text is cut off, unless the rules or the style name another one.
+/// The character drawn where text is cut off, unless the rules or the line name another one.
 pub const DEFAULT_ELLIPSIS: char = '…';
 
 /// The hyphen that hyphenation inserts, and the character that already counts as one in the text.
@@ -53,22 +59,27 @@ pub enum WrapAffinity {
 
 /// The settings that tell a [`WrapLayout`] how to wrap text.
 ///
-/// Columns are grid columns and the end column is included: start 4 and end 20 mean columns 4
-/// through 20, a width of 17 cells. Columns may lie outside the grid; drawing clips them.
+/// The rules say how wide the text block is, not where it goes: the writer's position (see
+/// [`write_wrapped_text`](super::DrawTarget::write_wrapped_text)) is the block's top-left cell, so
+/// one laid-out layout draws the same shape at any position. Every line ends at the same right
+/// edge, `width_cells - 1` cells right of the block's left edge. An indent moves the start of a line
+/// right, so the line holds fewer cells. A line is always at least one cell wide: an indent that
+/// reaches the right edge leaves the line its last cell.
 ///
-/// Defaults: wrapped lines use the same columns as the first line, there is no line limit, the
-/// break mode is [`BreakMode::Word`], the ellipsis is [`DEFAULT_ELLIPSIS`], and
-/// [`BreakMode::Hyphenate`] uses [`Hyphenator::english_us`].
+/// Defaults: no indents, no line limit, the break mode is [`BreakMode::Word`], the ellipsis is
+/// [`DEFAULT_ELLIPSIS`], and [`BreakMode::Hyphenate`] uses [`Hyphenator::english_us`].
 ///
 /// ```ignore
-/// let rules = WrapRules::between(2, 31).with_maximum_lines(4);
+/// // A 30-cell block with a 2-cell hanging indent, at most 4 lines.
+/// let rules = WrapRules::width(30).with_wrapped_line_indent(2).with_maximum_lines(4);
+/// layout.lay_out(text, &rules);
+/// grid.write_wrapped_text(IVec2::new(2, 5), &layout, CellPaint::new(WHITE, BLACK));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrapRules {
-    first_line_start_column: i32,
-    first_line_end_column: i32,
-    wrapped_line_start_column: i32,
-    wrapped_line_end_column: i32,
+    width_cells: u32,
+    first_line_indent: u32,
+    wrapped_line_indent: u32,
     maximum_lines: usize,
     break_mode: BreakMode,
     ellipsis: char,
@@ -76,17 +87,12 @@ pub struct WrapRules {
 }
 
 impl WrapRules {
-    /// Rules for lines that span the columns `start_column` to `end_column`, both included.
-    ///
-    /// An end column before the start column is raised to the start column, so a line is always at
-    /// least one cell wide.
-    pub fn between(start_column: i32, end_column: i32) -> Self {
-        let end_column = end_column.max(start_column);
+    /// Rules for a block `width_cells` cells wide. A width of 0 counts as 1.
+    pub fn width(width_cells: u32) -> Self {
         Self {
-            first_line_start_column: start_column,
-            first_line_end_column: end_column,
-            wrapped_line_start_column: start_column,
-            wrapped_line_end_column: end_column,
+            width_cells: width_cells.max(1),
+            first_line_indent: 0,
+            wrapped_line_indent: 0,
             maximum_lines: usize::MAX,
             break_mode: BreakMode::default(),
             ellipsis: DEFAULT_ELLIPSIS,
@@ -94,14 +100,26 @@ impl WrapRules {
         }
     }
 
-    /// A copy that gives every line except the very first the columns `start_column` to
-    /// `end_column`, both included. This includes lines that start after a newline, so it makes a
-    /// hanging indent. An end column before the start column is raised to the start column.
+    /// A copy that starts the very first line `cells` cells right of the block's left edge, for a
+    /// paragraph indent.
     #[must_use]
-    pub fn with_wrapped_line_columns(self, start_column: i32, end_column: i32) -> Self {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn with_first_line_indent(self, cells: u32) -> Self {
         Self {
-            wrapped_line_start_column: start_column,
-            wrapped_line_end_column: end_column.max(start_column),
+            first_line_indent: cells,
+            ..self
+        }
+    }
+
+    /// A copy that starts every line except the very first `cells` cells right of the block's
+    /// left edge. This includes lines that start after a newline, so it makes a hanging indent.
+    #[must_use]
+    pub fn with_wrapped_line_indent(self, cells: u32) -> Self {
+        Self {
+            wrapped_line_indent: cells,
             ..self
         }
     }
@@ -144,6 +162,18 @@ impl WrapRules {
 
     pub(super) fn ellipsis(&self) -> char {
         self.ellipsis
+    }
+
+    /// The first and last column of a line, counted from the block's left edge, last one included.
+    fn line_columns(&self, is_first_line: bool) -> (i32, i32) {
+        let indent = if is_first_line {
+            self.first_line_indent
+        } else {
+            self.wrapped_line_indent
+        };
+        let start_column = i32::try_from(indent).unwrap_or(i32::MAX);
+        let last_column = i32::try_from(self.width_cells - 1).unwrap_or(i32::MAX);
+        (start_column, last_column.max(start_column))
     }
 }
 
@@ -237,9 +267,10 @@ pub struct WrappedLine {
     /// Byte offset after the last character of the content. Dropped spaces and the newline are
     /// not part of the content.
     pub end: usize,
-    /// First column of the line's area.
+    /// First column of the line's area, counted from the left edge of the text block (0 is the
+    /// block's first cell, not the grid's).
     pub start_column: i32,
-    /// Last column of the line's area, included.
+    /// Last column of the line's area, included, counted from the left edge of the text block.
     pub end_column: i32,
     /// Whether the line ends in a hyphen that hyphenation inserted. Drawing puts the hyphen in
     /// the cell right after the content, which always lies inside the line's columns. A split
@@ -253,8 +284,10 @@ pub struct WrappedLine {
 /// change, and draw it with [`write_wrapped_text`](super::DrawTarget::write_wrapped_text).
 ///
 /// Wrapping rules:
-/// - Only the very first line of the whole text uses the first-line columns of the rules. Every
-///   other line, including a line that starts after a newline, uses the wrapped-line columns.
+/// - Only the very first line of the whole text uses the first-line indent of the rules. Every
+///   other line, including a line that starts after a newline, uses the wrapped-line indent.
+///   All columns count from the left edge of the text block, so the layout does not depend on
+///   where it is drawn.
 /// - `'\n'` ends a line and is not drawn; `"\r\n"` counts as one newline. Spaces after a newline
 ///   are kept, so paragraph indents survive. Consecutive newlines give empty lines. A newline at
 ///   the very end adds no extra line. Empty text gives no lines.
@@ -358,12 +391,13 @@ impl WrapLayout {
             .then(|| self.line_for(index, affinity))
     }
 
-    /// The grid column of the cell where a caret at a text position is drawn: the start column of
-    /// its line (see [`line_of_index`](Self::line_of_index)) plus the number of characters between
-    /// the line start and the position. A position at or past the end of a line's content gets
-    /// the column right after the content, which is one past the line's end column for a full
-    /// line. Empty text gives the first-line start column of the rules. Callers who do not care
-    /// about soft wraps pass [`WrapAffinity::default`].
+    /// The column, counted from the left edge of the text block, of the cell where a caret at a
+    /// text position is drawn: the start column of its line (see
+    /// [`line_of_index`](Self::line_of_index)) plus the number of characters between the line
+    /// start and the position. Add the writer's x position to get the grid column. A position at
+    /// or past the end of a line's content gets the column right after the content, which is one
+    /// past the line's end column for a full line. Empty text gives the first-line indent of the
+    /// rules. Callers who do not care about soft wraps pass [`WrapAffinity::default`].
     ///
     /// Returns `None` in the cases where `line_of_index` is `None`.
     pub fn column_of_index(&self, index: usize, affinity: WrapAffinity) -> Option<i32> {
@@ -372,7 +406,7 @@ impl WrapLayout {
             return None;
         }
         if self.lines.is_empty() {
-            return Some(rules.first_line_start_column);
+            return Some(rules.line_columns(true).0);
         }
         let line = self.lines.get(self.line_for(index, affinity))?;
         let clamped = index.clamp(line.start, line.end);
@@ -380,7 +414,8 @@ impl WrapLayout {
         Some(column_after(line.start_column, cells))
     }
 
-    /// The text position at a line and column: the byte offset of the character drawn at that
+    /// The text position at a line and column, counted from the left edge of the text block (the
+    /// grid column minus the writer's x position): the byte offset of the character drawn at that
     /// column, held to the line's content. A column left of the line's start column gives the
     /// line's start, and a column at or past the end of the content gives the line's end.
     ///
@@ -469,14 +504,7 @@ impl WrapLayout {
         start: usize,
         word_cache: &mut Option<WordBreaks>,
     ) -> usize {
-        let (start_column, end_column) = if self.lines.is_empty() {
-            (rules.first_line_start_column, rules.first_line_end_column)
-        } else {
-            (
-                rules.wrapped_line_start_column,
-                rules.wrapped_line_end_column,
-            )
-        };
+        let (start_column, end_column) = rules.line_columns(self.lines.is_empty());
         let width = column_width(start_column, end_column);
         let mut cells = 0;
         let mut last_space_break = None;
@@ -921,43 +949,72 @@ fn loop_offset(strip: f64, speed: f64, pause: f64, seconds: f64) -> usize {
     cells_from(traveled.min(strip - 1.0))
 }
 
-/// Where one line of text goes: the column and row of its first cell, and how many cells wide its
-/// window is. The column may lie left of the grid and the row off it; drawing clips.
+/// Where one line of text goes: the window of cells the writer may use, and the character that
+/// marks where text is cut off or hidden.
+///
+/// The position is the window's first cell (x counts right, y counts down, both from the grid's
+/// top-left cell). It may lie left of or above the grid; drawing clips.
+///
+/// ```rust
+/// // A 12-cell window at column 3, row 5, with a custom cut-off mark.
+/// let window = TextLine::new(IVec2::new(3, 5), 12).with_ellipsis('~');
+/// // The third row of a list rectangle, as wide as the rectangle.
+/// let row = TextLine::in_row(list_area, 2);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextLine {
-    /// Column of the first cell.
-    pub x: i32,
-    /// Row of the line.
-    pub y: i32,
-    /// Width of the window in cells.
-    pub width_cells: u32,
+    position: IVec2,
+    width_cells: u32,
+    ellipsis: char,
 }
 
-/// The colors and ellipsis for one-line text.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TextStyle {
-    /// Color of the glyphs.
-    pub foreground: Color,
-    /// Color behind the glyphs.
-    pub background: Color,
-    /// Character that marks where text is cut off or hidden.
-    pub ellipsis: char,
-}
-
-impl TextStyle {
-    /// A style with the given colors and the [`DEFAULT_ELLIPSIS`].
-    pub const fn new(foreground: Color, background: Color) -> Self {
+impl TextLine {
+    /// A window of `width_cells` cells whose first cell is at `position`, with the
+    /// [`DEFAULT_ELLIPSIS`].
+    #[must_use]
+    pub const fn new(position: IVec2, width_cells: u32) -> Self {
         Self {
-            foreground,
-            background,
+            position,
+            width_cells,
             ellipsis: DEFAULT_ELLIPSIS,
         }
     }
 
-    /// A copy with another ellipsis character.
+    /// The one-line window of row `row` of `rectangle` (0 is the top row), as wide as the
+    /// rectangle. A row at or past the rectangle's height gives a window of width 0 at that row,
+    /// which draws nothing, the same rule as [`CellRectangle::row`].
+    #[must_use]
+    pub fn in_row(rectangle: CellRectangle, row: u32) -> Self {
+        let row_rectangle = rectangle.row(row as usize);
+        Self::new(
+            IVec2::new(row_rectangle.x, row_rectangle.y),
+            row_rectangle.width * row_rectangle.height,
+        )
+    }
+
+    /// A copy that marks cut-off or hidden text with `ellipsis` instead of the
+    /// [`DEFAULT_ELLIPSIS`]. It takes one cell.
     #[must_use]
     pub const fn with_ellipsis(self, ellipsis: char) -> Self {
         Self { ellipsis, ..self }
+    }
+
+    /// The position of the window's first cell.
+    #[must_use]
+    pub const fn position(&self) -> IVec2 {
+        self.position
+    }
+
+    /// The width of the window in cells.
+    #[must_use]
+    pub const fn width_cells(&self) -> u32 {
+        self.width_cells
+    }
+
+    /// The character that marks where text is cut off or hidden.
+    #[must_use]
+    pub const fn ellipsis(&self) -> char {
+        self.ellipsis
     }
 }
 
@@ -1021,7 +1078,7 @@ mod tests {
     #[test]
     fn words_wrap_at_spaces() {
         assert_eq!(
-            wrap("the quick brown fox", &WrapRules::between(0, 9)),
+            wrap("the quick brown fox", &WrapRules::width(10)),
             ["the quick", "brown fox"]
         );
     }
@@ -1029,20 +1086,20 @@ mod tests {
     #[test]
     fn a_long_word_is_split_and_fills_the_line() {
         assert_eq!(
-            wrap("abcdefghij", &WrapRules::between(0, 3)),
+            wrap("abcdefghij", &WrapRules::width(4)),
             ["abcd", "efgh", "ij"]
         );
     }
 
     #[test]
     fn character_mode_fills_each_line() {
-        let rules = WrapRules::between(0, 3).with_break_mode(BreakMode::Character);
+        let rules = WrapRules::width(4).with_break_mode(BreakMode::Character);
         assert_eq!(wrap("ab cd ef", &rules), ["ab c", "d ef"]);
     }
 
     #[test]
     fn spaces_at_the_wrap_point_are_dropped() {
-        let rules = WrapRules::between(0, 3);
+        let rules = WrapRules::width(4);
         assert_eq!(wrap("aaaa  bbbb", &rules), ["aaaa", "bbbb"]);
         assert_eq!(wrap("ab   cd", &rules), ["ab", "cd"]);
         assert_eq!(wrap("aaaa  \nbbbb", &rules), ["aaaa", "bbbb"]);
@@ -1050,37 +1107,37 @@ mod tests {
 
     #[test]
     fn a_paragraph_indent_after_a_newline_is_kept() {
-        assert_eq!(wrap("ab\n  cd", &WrapRules::between(0, 9)), ["ab", "  cd"]);
+        assert_eq!(wrap("ab\n  cd", &WrapRules::width(10)), ["ab", "  cd"]);
     }
 
     #[test]
     fn newline_and_carriage_return_line_feed_both_break() {
         assert_eq!(
-            wrap("ab\ncd\r\nef", &WrapRules::between(0, 9)),
+            wrap("ab\ncd\r\nef", &WrapRules::width(10)),
             ["ab", "cd", "ef"]
         );
     }
 
     #[test]
     fn consecutive_newlines_give_empty_lines() {
-        assert_eq!(wrap("a\n\nb", &WrapRules::between(0, 9)), ["a", "", "b"]);
+        assert_eq!(wrap("a\n\nb", &WrapRules::width(10)), ["a", "", "b"]);
     }
 
     #[test]
     fn a_trailing_newline_adds_no_line() {
-        let rules = WrapRules::between(0, 9);
+        let rules = WrapRules::width(10);
         assert_eq!(wrap("a\n", &rules), ["a"]);
         assert_eq!(wrap("a\r\n", &rules), ["a"]);
     }
 
     #[test]
     fn empty_text_gives_no_lines() {
-        assert!(wrap("", &WrapRules::between(0, 9)).is_empty());
+        assert!(wrap("", &WrapRules::width(10)).is_empty());
     }
 
     #[test]
-    fn only_the_very_first_line_uses_the_first_line_columns() {
-        let rules = WrapRules::between(5, 9).with_wrapped_line_columns(0, 9);
+    fn only_the_very_first_line_uses_the_first_line_indent() {
+        let rules = WrapRules::width(10).with_first_line_indent(5);
         let text = "abcde fghij\nklm";
         let layout = laid_out(text, &rules);
         assert_eq!(line_texts(&layout, text), ["abcde", "fghij", "klm"]);
@@ -1097,7 +1154,7 @@ mod tests {
     #[test]
     fn the_line_limit_cuts_text_and_marks_the_layout_truncated() {
         let text = "one two three four";
-        let layout = laid_out(text, &WrapRules::between(0, 7).with_maximum_lines(2));
+        let layout = laid_out(text, &WrapRules::width(8).with_maximum_lines(2));
         assert_eq!(line_texts(&layout, text), ["one two", "three"]);
         assert!(layout.is_truncated());
     }
@@ -1105,7 +1162,7 @@ mod tests {
     #[test]
     fn the_last_line_leaves_room_for_the_ellipsis_and_trims_trailing_spaces() {
         let text = "abcd efgh";
-        let rules = WrapRules::between(0, 5)
+        let rules = WrapRules::width(6)
             .with_maximum_lines(1)
             .with_break_mode(BreakMode::Character);
         let layout = laid_out(text, &rules);
@@ -1116,7 +1173,7 @@ mod tests {
     #[test]
     fn remaining_spaces_and_newlines_do_not_truncate() {
         let text = "ab\n  \n";
-        let layout = laid_out(text, &WrapRules::between(0, 9).with_maximum_lines(1));
+        let layout = laid_out(text, &WrapRules::width(10).with_maximum_lines(1));
         assert_eq!(line_texts(&layout, text), ["ab"]);
         assert!(!layout.is_truncated());
     }
@@ -1124,7 +1181,7 @@ mod tests {
     #[test]
     fn a_width_one_line_keeps_only_the_ellipsis() {
         let text = "abc";
-        let layout = laid_out(text, &WrapRules::between(0, 0).with_maximum_lines(1));
+        let layout = laid_out(text, &WrapRules::width(1).with_maximum_lines(1));
         assert_eq!(line_texts(&layout, text), [""]);
         assert!(layout.is_truncated());
     }
@@ -1132,14 +1189,9 @@ mod tests {
     #[test]
     fn a_line_limit_of_zero_counts_as_one() {
         let text = "ab cd";
-        let layout = laid_out(text, &WrapRules::between(0, 1).with_maximum_lines(0));
+        let layout = laid_out(text, &WrapRules::width(2).with_maximum_lines(0));
         assert_eq!(layout.line_count(), 1);
         assert!(layout.is_truncated());
-    }
-
-    #[test]
-    fn an_end_column_before_the_start_column_gives_a_one_cell_line() {
-        assert_eq!(wrap("abc", &WrapRules::between(4, 2)), ["a", "b", "c"]);
     }
 
     #[test]
@@ -1147,9 +1199,9 @@ mod tests {
         let mut layout = WrapLayout::default();
         layout.lay_out(
             "one two three four",
-            &WrapRules::between(0, 2).with_maximum_lines(2),
+            &WrapRules::width(3).with_maximum_lines(2),
         );
-        layout.lay_out("ab", &WrapRules::between(0, 9));
+        layout.lay_out("ab", &WrapRules::width(10));
         assert_eq!(line_texts(&layout, "ab"), ["ab"]);
         assert!(!layout.is_truncated());
     }
@@ -1157,7 +1209,7 @@ mod tests {
     #[test]
     fn many_lines_are_all_kept() {
         let text = format!("{}b", "a\n".repeat(100));
-        let layout = laid_out(&text, &WrapRules::between(0, 9));
+        let layout = laid_out(&text, &WrapRules::width(10));
         assert_eq!(layout.line_count(), 101);
         assert_eq!(
             layout.line(100).map(|line| line.start),
@@ -1168,14 +1220,14 @@ mod tests {
     #[test]
     fn multibyte_characters_take_one_cell_and_offsets_are_bytes() {
         let text = "😀😁😂";
-        let layout = laid_out(text, &WrapRules::between(0, 1));
+        let layout = laid_out(text, &WrapRules::width(2));
         assert_eq!(line_texts(&layout, text), ["😀😁", "😂"]);
         assert_eq!(layout.line(0).map(|line| line.end), Some(8));
     }
 
     #[test]
     fn a_bad_line_gives_none() {
-        let layout = laid_out("ab", &WrapRules::between(0, 9));
+        let layout = laid_out("ab", &WrapRules::width(10));
         assert_eq!(layout.line(1), None);
         assert_eq!(
             layout.line(0),
@@ -1191,7 +1243,7 @@ mod tests {
 
     #[test]
     fn a_soft_wrap_defaults_to_the_next_line_start() {
-        let layout = laid_out("hello world", &WrapRules::between(0, 4));
+        let layout = laid_out("hello world", &WrapRules::width(5));
         let next = WrapAffinity::NextLineStart;
         assert_position(&layout, 0, next, 0, 0);
         assert_position(&layout, 4, next, 0, 4);
@@ -1204,7 +1256,7 @@ mod tests {
 
     #[test]
     fn line_end_affinity_keeps_a_soft_wrap_on_the_earlier_line() {
-        let layout = laid_out("hello world", &WrapRules::between(0, 4));
+        let layout = laid_out("hello world", &WrapRules::width(5));
         let end = WrapAffinity::LineEnd;
         assert_position(&layout, 5, end, 0, 5);
         assert_position(&layout, 6, end, 0, 5);
@@ -1213,7 +1265,7 @@ mod tests {
 
     #[test]
     fn a_character_wrap_without_dropped_spaces_follows_the_affinity() {
-        let rules = WrapRules::between(0, 2).with_break_mode(BreakMode::Character);
+        let rules = WrapRules::width(3).with_break_mode(BreakMode::Character);
         let layout = laid_out("abcdef", &rules);
         assert_position(&layout, 3, WrapAffinity::NextLineStart, 1, 0);
         assert_position(&layout, 3, WrapAffinity::LineEnd, 0, 3);
@@ -1221,7 +1273,7 @@ mod tests {
 
     #[test]
     fn a_hard_newline_stays_on_its_line_whatever_the_affinity() {
-        let layout = laid_out("ab\ncd", &WrapRules::between(0, 9));
+        let layout = laid_out("ab\ncd", &WrapRules::width(10));
         for affinity in [WrapAffinity::NextLineStart, WrapAffinity::LineEnd] {
             assert_position(&layout, 2, affinity, 0, 2);
             assert_position(&layout, 3, affinity, 1, 0);
@@ -1230,7 +1282,7 @@ mod tests {
 
     #[test]
     fn a_hard_newline_after_dropped_spaces_stays_on_its_line() {
-        let layout = laid_out("abc  \nd", &WrapRules::between(0, 2));
+        let layout = laid_out("abc  \nd", &WrapRules::width(3));
         assert_position(&layout, 4, WrapAffinity::NextLineStart, 0, 3);
         assert_position(&layout, 6, WrapAffinity::NextLineStart, 1, 0);
         assert_position(&layout, 6, WrapAffinity::LineEnd, 1, 0);
@@ -1238,13 +1290,13 @@ mod tests {
 
     #[test]
     fn a_trailing_newline_maps_to_the_last_line_end() {
-        let layout = laid_out("ab\n", &WrapRules::between(0, 9));
+        let layout = laid_out("ab\n", &WrapRules::width(10));
         assert_position(&layout, 3, WrapAffinity::NextLineStart, 0, 2);
     }
 
     #[test]
     fn a_multibyte_character_counts_as_one_column() {
-        let layout = laid_out("a😀b", &WrapRules::between(0, 9));
+        let layout = laid_out("a😀b", &WrapRules::width(10));
         let next = WrapAffinity::NextLineStart;
         assert_position(&layout, 1, next, 0, 1);
         assert_position(&layout, 5, next, 0, 2);
@@ -1256,24 +1308,76 @@ mod tests {
 
     #[test]
     fn a_truncated_layout_maps_cut_text_to_the_last_line_end() {
-        let layout = laid_out(
-            "hello world",
-            &WrapRules::between(0, 4).with_maximum_lines(1),
-        );
+        let layout = laid_out("hello world", &WrapRules::width(5).with_maximum_lines(1));
         assert_position(&layout, 8, WrapAffinity::NextLineStart, 0, 4);
         assert_position(&layout, 11, WrapAffinity::NextLineStart, 0, 4);
     }
 
     #[test]
-    fn a_column_counts_from_the_line_start_column() {
-        let layout = laid_out("hello world", &WrapRules::between(3, 7));
+    fn a_column_counts_from_the_left_edge_of_the_text_block() {
+        let layout = laid_out("hello world", &WrapRules::width(5));
+        assert_position(&layout, 2, WrapAffinity::NextLineStart, 0, 2);
+        assert_position(&layout, 8, WrapAffinity::NextLineStart, 1, 2);
+    }
+
+    #[test]
+    fn indents_move_the_columns_of_the_lines_they_apply_to() {
+        let rules = WrapRules::width(8)
+            .with_first_line_indent(3)
+            .with_wrapped_line_indent(1);
+        let text = "hello big world";
+        let layout = laid_out(text, &rules);
+        assert_eq!(line_texts(&layout, text), ["hello", "big", "world"]);
+        let columns = |line: usize| {
+            layout
+                .line(line)
+                .map(|laid_out| (laid_out.start_column, laid_out.end_column))
+        };
+        // Every line ends at the same right edge: the width minus one.
+        assert_eq!(columns(0), Some((3, 7)));
+        assert_eq!(columns(1), Some((1, 7)));
+        assert_eq!(columns(2), Some((1, 7)));
         assert_position(&layout, 2, WrapAffinity::NextLineStart, 0, 5);
-        assert_position(&layout, 8, WrapAffinity::NextLineStart, 1, 5);
+        assert_position(&layout, 8, WrapAffinity::NextLineStart, 1, 3);
+    }
+
+    #[test]
+    fn a_hanging_indent_applies_to_lines_after_a_newline_too() {
+        let rules = WrapRules::width(8).with_wrapped_line_indent(2);
+        let text = "ab\ncd";
+        let layout = laid_out(text, &rules);
+        let columns = |line: usize| layout.line(line).map(|laid_out| laid_out.start_column);
+        assert_eq!(columns(0), Some(0));
+        assert_eq!(columns(1), Some(2));
+    }
+
+    #[test]
+    fn an_indent_past_the_right_edge_leaves_one_cell() {
+        let layout = laid_out("abc", &WrapRules::width(4).with_first_line_indent(9));
+        assert_eq!(layout.line(0).map(|line| line.start_column), Some(9));
+        assert_eq!(layout.line(0).map(|line| line.end_column), Some(9));
+        // The one cell holds "a"; the wrapped lines have no indent, so "bc" fills the next line.
+        assert_eq!(line_texts(&layout, "abc"), ["a", "bc"]);
+    }
+
+    #[test]
+    fn rules_of_width_zero_count_as_width_one() {
+        assert_eq!(wrap("abc", &WrapRules::width(0)), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_layout_stores_columns_from_the_block_edge_whatever_the_indents() {
+        let text = "ab cd ef gh";
+        let layout = laid_out(text, &WrapRules::width(5).with_wrapped_line_indent(1));
+        let starts: Vec<i32> = (0..layout.line_count())
+            .filter_map(|line| layout.line(line).map(|laid_out| laid_out.start_column))
+            .collect();
+        assert_eq!(starts, [0, 1, 1]);
     }
 
     #[test]
     fn index_at_holds_the_column_to_the_line() {
-        let layout = laid_out("hello world", &WrapRules::between(0, 4));
+        let layout = laid_out("hello world", &WrapRules::width(5));
         assert_eq!(layout.index_at(1, 2), Some(8));
         assert_eq!(layout.index_at(0, -3), Some(0));
         assert_eq!(layout.index_at(0, 99), Some(5));
@@ -1286,7 +1390,7 @@ mod tests {
 
     #[test]
     fn empty_text_has_a_virtual_line_zero() {
-        let layout = laid_out("", &WrapRules::between(2, 9));
+        let layout = laid_out("", &WrapRules::width(10).with_first_line_indent(2));
         assert_position(&layout, 0, WrapAffinity::NextLineStart, 0, 2);
         assert_eq!(layout.index_at(0, 5), Some(0));
         assert_eq!(layout.index_at(1, 0), None);
@@ -1294,7 +1398,7 @@ mod tests {
 
     #[test]
     fn an_index_past_the_text_gives_none() {
-        let layout = laid_out("ab", &WrapRules::between(0, 9));
+        let layout = laid_out("ab", &WrapRules::width(10));
         let default = WrapAffinity::default();
         assert_eq!(layout.line_of_index(3, default), None);
         assert_eq!(layout.column_of_index(3, default), None);
@@ -1303,9 +1407,55 @@ mod tests {
 
     #[test]
     fn a_custom_ellipsis_is_kept_in_the_rules() {
-        let rules = WrapRules::between(0, 3).with_ellipsis('~');
+        let rules = WrapRules::width(4).with_ellipsis('~');
         assert_eq!(rules.ellipsis(), '~');
-        assert_eq!(WrapRules::between(0, 3).ellipsis(), DEFAULT_ELLIPSIS);
+        assert_eq!(WrapRules::width(4).ellipsis(), DEFAULT_ELLIPSIS);
+    }
+
+    #[test]
+    fn a_text_line_keeps_its_position_width_and_ellipsis() {
+        let line = TextLine::new(IVec2::new(-3, 7), 12);
+        assert_eq!(line.position(), IVec2::new(-3, 7));
+        assert_eq!(line.width_cells(), 12);
+        assert_eq!(line.ellipsis(), DEFAULT_ELLIPSIS);
+        let tilde = line.with_ellipsis('~');
+        assert_eq!(tilde.ellipsis(), '~');
+        assert_eq!(tilde.position(), line.position());
+        assert_eq!(tilde.width_cells(), line.width_cells());
+    }
+
+    #[test]
+    fn in_row_gives_the_one_line_window_of_a_row_of_the_rectangle() {
+        let list = CellRectangle::new(4, 10, 20, 3);
+        assert_eq!(
+            TextLine::in_row(list, 0),
+            TextLine::new(IVec2::new(4, 10), 20)
+        );
+        assert_eq!(
+            TextLine::in_row(list, 2),
+            TextLine::new(IVec2::new(4, 12), 20)
+        );
+    }
+
+    #[test]
+    fn in_row_past_the_height_gives_a_window_of_width_zero_at_that_row() {
+        let list = CellRectangle::new(4, 10, 20, 3);
+        assert_eq!(
+            TextLine::in_row(list, 3),
+            TextLine::new(IVec2::new(4, 13), 0)
+        );
+        assert_eq!(TextLine::in_row(list, u32::MAX).width_cells(), 0);
+    }
+
+    #[test]
+    fn in_row_of_a_zero_size_rectangle_has_no_cells() {
+        for rectangle in [
+            CellRectangle::new(2, 3, 0, 5),
+            CellRectangle::new(2, 3, 5, 0),
+            CellRectangle::new(2, 3, 0, 0),
+        ] {
+            assert_eq!(TextLine::in_row(rectangle, 0).width_cells(), 0);
+        }
     }
 
     /// Breaks before the letters b to f, so the breaks of a word are easy to predict.
@@ -1318,7 +1468,7 @@ mod tests {
     }
 
     fn hyphenating(end_column: i32) -> WrapRules {
-        WrapRules::between(0, end_column)
+        WrapRules::width(end_column.cast_unsigned() + 1)
             .with_break_mode(BreakMode::Hyphenate)
             .with_hyphenator(simple_hyphenator())
     }
@@ -1371,7 +1521,7 @@ mod tests {
 
     #[test]
     fn the_english_patterns_are_the_default_hyphenator() {
-        let rules = WrapRules::between(0, 7).with_break_mode(BreakMode::Hyphenate);
+        let rules = WrapRules::width(8).with_break_mode(BreakMode::Hyphenate);
         assert_eq!(displayed("hyphenation", &rules), ["hyphen-", "ation"]);
     }
 

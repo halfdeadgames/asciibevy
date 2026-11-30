@@ -15,8 +15,8 @@ use crate::{
         spawn_grid_pair,
     },
     terminal::{
-        Cell, FontAtlases, FontLookupError, GlyphFonts, GlyphSheetAppExt, GridCanvas, GridFont,
-        GridWriter,
+        Cell, CellPaint, DrawTarget, FontAtlases, FontLookupError, GlyphFonts, GlyphSheetAppExt,
+        GridCanvas, GridFont, GridWriter, TextLine,
     },
 };
 
@@ -290,14 +290,12 @@ fn update_overlay(
         .iter_mut()
         .find(|(name, _)| name.as_str() == TEXT_NAME)
         .ok_or(AtlasStressError::GridMissing(TEXT_NAME))?;
-    let width = writer.width() as usize;
+    let width = writer.width();
     for (row, line) in (0..).zip(lines) {
-        // Padding overwrites the longer text of an earlier frame.
-        writer.write_text(
-            IVec2::new(0, row),
-            &format!("{line:<width$}"),
-            Color::WHITE,
-            Color::BLACK,
+        writer.write_truncated_text(
+            TextLine::new(IVec2::new(0, row), width),
+            &line,
+            CellPaint::new(Color::WHITE, Color::BLACK),
         );
     }
     Ok(())

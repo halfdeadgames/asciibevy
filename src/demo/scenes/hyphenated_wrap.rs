@@ -12,7 +12,7 @@ use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
     terminal::{
         BreakMode, Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridWriter,
-        TextLine, TextStyle, WrapLayout, WrapRules,
+        TextLine, WrapLayout, WrapRules,
     },
 };
 
@@ -22,7 +22,7 @@ const TEXT_NAME: &str = "Hyphenation text";
 const ART_COLUMNS: u32 = 40;
 const ROWS: u32 = 24;
 const ART_FILL: Cell = Cell::new(' ', Color::WHITE, Color::srgb(0.07, 0.07, 0.12));
-const STYLE: TextStyle = TextStyle::new(Color::WHITE, Color::BLACK);
+const TEXT_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
 
 const LEFT_START: i32 = 1;
 const RIGHT_START: i32 = 41;
@@ -129,8 +129,8 @@ fn draw_text(
     Ok(())
 }
 
-fn label(target: &mut impl DrawTarget, x: i32, y: i32, width_cells: u32, text: &str) {
-    target.write_truncated_text(TextLine { x, y, width_cells }, text, STYLE);
+fn label(target: &mut impl DrawTarget, position: IVec2, width_cells: u32, text: &str) {
+    target.write_truncated_text(TextLine::new(position, width_cells), text, TEXT_PAINT);
 }
 
 fn hyphenated_line_count(layout: &WrapLayout) -> usize {
@@ -142,10 +142,8 @@ fn hyphenated_line_count(layout: &WrapLayout) -> usize {
 
 fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, width_cells: u32) {
     let width = width_cells.clamp(MINIMUM_WIDTH_CELLS, MAXIMUM_WIDTH_CELLS);
-    let last_offset = width.cast_signed() - 1;
-    let plain_rules = WrapRules::between(LEFT_START, LEFT_START + last_offset);
-    let hyphenated_rules = WrapRules::between(RIGHT_START, RIGHT_START + last_offset)
-        .with_break_mode(BreakMode::Hyphenate);
+    let plain_rules = WrapRules::width(width);
+    let hyphenated_rules = WrapRules::width(width).with_break_mode(BreakMode::Hyphenate);
     layouts.plain.lay_out(PARAGRAPH, &plain_rules);
     layouts.hyphenated.lay_out(PARAGRAPH, &hyphenated_rules);
 
@@ -156,30 +154,29 @@ fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, width_ce
         ' ',
         empty,
     );
-    label(
-        target,
-        LEFT_START,
-        LABEL_ROW,
-        LABEL_WIDTH,
-        "Without hyphenation",
+    let left_label = IVec2::new(LEFT_START, LABEL_ROW);
+    let right_label = IVec2::new(RIGHT_START, LABEL_ROW);
+    label(target, left_label, LABEL_WIDTH, "Without hyphenation");
+    label(target, right_label, LABEL_WIDTH, "With hyphenation");
+    target.write_wrapped_text(IVec2::new(LEFT_START, TEXT_ROW), &layouts.plain, TEXT_PAINT);
+    target.write_wrapped_text(
+        IVec2::new(RIGHT_START, TEXT_ROW),
+        &layouts.hyphenated,
+        TEXT_PAINT,
     );
-    label(
-        target,
-        RIGHT_START,
-        LABEL_ROW,
-        LABEL_WIDTH,
-        "With hyphenation",
-    );
-    let (foreground, background) = (STYLE.foreground, STYLE.background);
-    target.write_wrapped_text(TEXT_ROW, &layouts.plain, foreground, background);
-    target.write_wrapped_text(TEXT_ROW, &layouts.hyphenated, foreground, background);
 
     let status = format!(
         "Width {width} cells, hyphenated lines: {}",
         hyphenated_line_count(&layouts.hyphenated)
     );
-    label(target, LEFT_START, STATUS_ROW, STATUS_WIDTH, &status);
-    label(target, LEFT_START, HELP_ROW, STATUS_WIDTH, HELP_TEXT);
+    let status_position = IVec2::new(LEFT_START, STATUS_ROW);
+    label(target, status_position, STATUS_WIDTH, &status);
+    label(
+        target,
+        IVec2::new(LEFT_START, HELP_ROW),
+        STATUS_WIDTH,
+        HELP_TEXT,
+    );
 }
 
 #[cfg(test)]

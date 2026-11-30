@@ -22,6 +22,7 @@ use crate::{
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
         GridStackCommands, GridWriter, LayerOffset, LineStyle, MapView, MapViewWriter, PendingFill,
+        TextLine,
     },
 };
 
@@ -284,11 +285,6 @@ fn pointer_text(map_cell: Option<IVec2>) -> String {
     }
 }
 
-/// `text` padded with spaces to `width` columns, so a readout row always covers the old one.
-fn padded(text: &str, width: u32) -> String {
-    format!("{text:<width$}", width = width as usize)
-}
-
 fn write_readout(
     mut cells: MessageReader<PointerMapCell>,
     views: Query<(&MapView, &LayerOffset), With<MapWindowGrid>>,
@@ -305,13 +301,18 @@ fn write_readout(
         Err(QuerySingleError::NoEntities(_)) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let origin_line = padded(&origin_text(view.origin(), offset.pixels()), width);
-    let origin_position = IVec2::new(0, ORIGIN_ROW);
-    text_layer.write_text(origin_position, &origin_line, Color::WHITE, Color::BLACK);
+    let readout_paint = CellPaint::new(Color::WHITE, Color::BLACK);
+    text_layer.write_truncated_text(
+        TextLine::new(IVec2::new(0, ORIGIN_ROW), width),
+        &origin_text(view.origin(), offset.pixels()),
+        readout_paint,
+    );
     if let Some(PointerMapCell(map_cell)) = cells.read().last() {
-        let pointer_line = padded(&pointer_text(*map_cell), width);
-        let pointer_position = IVec2::new(0, POINTER_ROW);
-        text_layer.write_text(pointer_position, &pointer_line, Color::WHITE, Color::BLACK);
+        text_layer.write_truncated_text(
+            TextLine::new(IVec2::new(0, POINTER_ROW), width),
+            &pointer_text(*map_cell),
+            readout_paint,
+        );
     }
     Ok(())
 }
@@ -353,9 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn readout_rows_are_padded_and_fit_the_text_layer() {
-        assert_eq!(padded("ab", 4), "ab  ");
-        assert_eq!(padded("too long", 3), "too long");
+    fn readout_rows_fit_the_text_layer() {
         const { assert!(POINTER_ROW < VIEW_ROWS.cast_signed()) };
         assert_eq!(
             origin_text(IVec2::new(9, -9), Vec2::new(-12.5, -3.0)),

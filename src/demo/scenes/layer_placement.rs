@@ -25,7 +25,7 @@ use crate::{
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridStackCommands, GridWriter, LayerPlacement, LineStyle,
+        GridStackCommands, GridWriter, LayerPlacement, LineStyle, TextLine,
     },
 };
 
@@ -254,7 +254,11 @@ fn build_subject() -> GridCanvas {
         (2, 8, "v BOTTOM"),
     ] {
         let position = IVec2::new(column, row);
-        canvas.write_text(position, text, Color::WHITE, SUBJECT_BACKGROUND);
+        canvas.write_text(
+            position,
+            text,
+            CellPaint::new(Color::WHITE, SUBJECT_BACKGROUND),
+        );
     }
     canvas
 }
@@ -470,11 +474,6 @@ fn pivot_text(placement: &LayerPlacement) -> String {
     )
 }
 
-/// `text` padded with spaces to `width` columns, so a readout row always covers the old one.
-fn padded(text: &str, width: u32) -> String {
-    format!("{text:<width$}", width = width as usize)
-}
-
 fn write_readout(
     demo: Res<LayerPlacementDemo>,
     subjects: Query<&LayerPlacement, With<PlacementSubject>>,
@@ -492,11 +491,10 @@ fn write_readout(
         (ZOOM_ROW, zoom_text(subject)),
         (PIVOT_ROW, pivot_text(subject)),
     ] {
-        text_layer.write_text(
-            IVec2::new(READOUT_COLUMN, row),
-            &padded(&line, READOUT_WIDTH),
-            Color::WHITE,
-            Color::BLACK,
+        text_layer.write_truncated_text(
+            TextLine::new(IVec2::new(READOUT_COLUMN, row), READOUT_WIDTH),
+            &line,
+            CellPaint::new(Color::WHITE, Color::BLACK),
         );
     }
     Ok(())
@@ -530,7 +528,6 @@ mod tests {
             "Zoom 1.50, drawn 2.00, whole-number zoom on"
         );
         assert!(pivot_text(&placement).starts_with("Pivot 176, 80 px"));
-        assert_eq!(padded("ab", 4), "ab  ");
     }
 
     #[test]

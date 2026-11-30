@@ -25,9 +25,7 @@ use super::{
     line::{LineSteps, line_cells},
     paint::CellPaint,
     shape::{CellShape, ShapeFill, shape_cells_within},
-    text_layout::{
-        DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, TextStyle, WrapLayout, WrapRules,
-    },
+    text_layout::{DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules},
     text_paint::{PlacedCharacter, TextPaint, number_placements},
 };
 
@@ -205,10 +203,6 @@ impl CellRectangle {
     /// with the same left column and width. An `index` at or past the height gives a rectangle of
     /// height 0 at that row, so it contains no cell.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub fn row(self, index: usize) -> Self {
         // An index beyond i64 only matters as "far away", and the sum is clamped anyway.
         let offset = i64::try_from(index).unwrap_or(i64::MAX);
@@ -625,243 +619,188 @@ pub trait DrawTarget {
         }
     }
 
-    /// Writes one line of text into a window of `line.width_cells` cells, one character per cell.
+    /// Writes `text` on one line into the window `line`, one character per cell, in `paint`.
     ///
-    /// Text that fits is written and the rest of the window is filled with spaces. Text that does
-    /// not fit shows its first `width - 1` characters and the style's ellipsis in the last cell;
-    /// a window of width 1 shows only the ellipsis, and one of width 0 draws nothing. Cells
-    /// outside the grid are skipped, and the window keeps its layout when it starts left of the
-    /// grid, so the same cells show as would unclipped.
-    fn write_truncated_text(&mut self, line: TextLine, text: &str, style: TextStyle) {
-        let width = line.width_cells;
-        let is_truncated = text.chars().count() > width as usize;
-        let window = visible_window_cells(line, self.width());
-        let mut glyphs = text.chars().skip(window.start as usize);
-        for window_cell in window {
-            let glyph = glyphs.next().unwrap_or(' ');
-            let shown = if is_truncated && window_cell == width - 1 {
-                style.ellipsis
-            } else {
-                glyph
-            };
-            let cell = Cell::new(shown, style.foreground, style.background);
-            set_window_cell(self, line, window_cell, cell);
-        }
+    /// Text that fits is written and the rest of the window is filled with spaces in the same
+    /// paint, so old text never shows through; a paint without a background keeps each cell's old
+    /// background. Text that does not fit shows its first `width - 1` characters and the line's
+    /// ellipsis in the last cell; a window of width 1 shows only the ellipsis, and one of width 0
+    /// draws nothing. Cells outside the grid are skipped, and the window keeps its layout when it
+    /// starts left of the grid, so the same cells show as would unclipped.
+    ///
+    /// A gradient spreads over the characters shown (the ellipsis included, the filling spaces
+    /// not). Highlight indices count characters of `text`.
+    ///
+    /// An inverted paint without a background also swaps the cleared cells against their old
+    /// colors, so redrawing it every frame toggles them. Set both colors for a stable inverted
+    /// line, the same rule as [`CellPaint::inverted`].
+    fn write_truncated_text(&mut self, line: TextLine, text: &str, paint: impl Into<TextPaint>) {
+        write_one_line(self, line, text, &paint.into(), None);
     }
 
-    /// Writes one line of text into a window of `line.width_cells` cells, moving the text over
-    /// time when it does not fit.
+    /// Writes `text` on one line into the window `line` like
+    /// [`write_truncated_text`](Self::write_truncated_text), showing only the first
+    /// `visible_characters` characters of `text`: the typewriter effect. Get the count from
+    /// [`TypewriterReveal::visible_characters_at`](super::TypewriterReveal::visible_characters_at).
+    ///
+    /// The cells of characters that are not shown yet are cleared like the rest of the window, so
+    /// the text can also be hidden again by passing a smaller count. A gradient spreads over every
+    /// character the full text would show, so it does not move while the text is revealed. The
+    /// ellipsis shows with the character before it.
+    ///
+    /// An inverted paint without a background also swaps the cleared cells against their old
+    /// colors, so redrawing it every frame toggles them. Set both colors for a stable inverted
+    /// line, the same rule as [`CellPaint::inverted`].
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    fn write_revealed_text(
+        &mut self,
+        line: TextLine,
+        text: &str,
+        paint: impl Into<TextPaint>,
+        visible_characters: usize,
+    ) {
+        write_one_line(self, line, text, &paint.into(), Some(visible_characters));
+    }
+
+    /// Writes `text` on one line into the window `line` in `paint`, moving the text over time
+    /// when it does not fit.
     ///
     /// Text that fits is written like [`write_truncated_text`](Self::write_truncated_text) and
     /// `scroll` is not consulted. Otherwise the window shows the part of the text chosen by
-    /// [`TextScroll::offset_cells`] for `seconds_since_start`. The style's ellipsis replaces the
+    /// [`TextScroll::offset_cells`] for `seconds_since_start`. The line's ellipsis replaces the
     /// leftmost window cell when text is hidden on the left, and the rightmost when text is hidden
     /// on the right. With a width of 1 the ellipsis shows if either side hides text. The caller
     /// owns the clock: restart it when the text or width changes. Cells outside the grid are
     /// skipped.
+    ///
+    /// An inverted paint without a background also swaps the cleared cells against their old
+    /// colors, so redrawing it every frame toggles them. Set both colors for a stable inverted
+    /// line, the same rule as [`CellPaint::inverted`].
     fn write_scrolling_text(
         &mut self,
         line: TextLine,
         text: &str,
         scroll: &TextScroll,
         seconds_since_start: f32,
-        style: TextStyle,
+        paint: impl Into<TextPaint>,
     ) {
+        let paint = paint.into();
         let text_cells = text.chars().count();
-        let width = line.width_cells as usize;
+        let width = line.width_cells() as usize;
         if text_cells <= width {
-            self.write_truncated_text(line, text, style);
+            write_one_line(self, line, text, &paint, None);
             return;
         }
         let offset = scroll.offset_cells(text_cells, width, seconds_since_start);
         let strip = scroll.strip_cells(text_cells);
         let hidden_before = scroll.has_text_before(offset, text_cells);
         let hidden_after = scroll.has_text_after(offset, width, text_cells);
-        let window = visible_window_cells(line, self.width());
-        let mut strip_cell = (offset + window.start as usize) % strip;
-        let characters_from = |skipped: usize| text.chars().skip(skipped);
-        let mut glyphs = characters_from(strip_cell);
-        for window_cell in window {
-            let glyph = if strip_cell < text_cells {
-                glyphs.next().unwrap_or(' ')
-            } else {
-                ' '
-            };
-            let is_ellipsis = (window_cell == 0 && hidden_before)
-                || (window_cell as usize + 1 == width && hidden_after);
-            let shown = if is_ellipsis { style.ellipsis } else { glyph };
-            let cell = Cell::new(shown, style.foreground, style.background);
-            set_window_cell(self, line, window_cell, cell);
-            strip_cell += 1;
-            if strip_cell == strip {
-                strip_cell = 0;
-                glyphs = characters_from(0);
-            }
+        let row = i64::from(line.position().y);
+        let characters: Vec<char> = text.chars().collect();
+        let mut strip_cell = offset % strip;
+        let mut placements = Vec::with_capacity(width);
+        for window_cell in 0..width {
+            let cell_offset = i64::try_from(window_cell).unwrap_or(i64::MAX);
+            let column = i64::from(line.position().x).saturating_add(cell_offset);
+            let is_ellipsis =
+                (window_cell == 0 && hidden_before) || (window_cell + 1 == width && hidden_after);
+            // Strip cells past the text are the blank gap of a looping scroll.
+            let glyph = characters.get(strip_cell).copied();
+            placements.push(match (is_ellipsis, glyph) {
+                (true, _) => PlacedCharacter::added(line.ellipsis(), column, row, 0, window_cell),
+                (false, Some(glyph)) => {
+                    PlacedCharacter::from_source(glyph, column, row, 0, strip_cell)
+                }
+                (false, None) => PlacedCharacter::added(' ', column, row, 0, window_cell),
+            });
+            strip_cell = (strip_cell + 1) % strip;
         }
+        write_placements(self, &mut placements, &[], &paint, None);
     }
 
-    /// Draws a text that `layout` wrapped, one line per row: line `n` goes on row `top_row + n`.
+    /// Draws a text that `layout` wrapped, in `paint`. `position` is the top-left cell of the
+    /// text block: line `n` goes on row `position.y + n`, and a line's columns start at
+    /// `position.x` plus the line's start column in the layout, so one layout draws the same shape
+    /// at any position.
     ///
     /// The text drawn is the layout's own copy of the text given to [`WrapLayout::lay_out`].
-    /// Every cell of each line's area, from its start column to its end column, is written: cells
-    /// without text get a space. When the layout is truncated, the ellipsis of its rules is
-    /// written in the cell right after the content of the last line. Rows past the line count
-    /// are not touched, and cells and rows outside the grid are skipped. A layout that was never
-    /// laid out draws nothing.
-    fn write_wrapped_text(
-        &mut self,
-        top_row: i32,
-        layout: &WrapLayout,
-        foreground: Color,
-        background: Color,
-    ) {
-        let text = layout.text();
-        let ellipsis = layout.rules().map_or(DEFAULT_ELLIPSIS, WrapRules::ellipsis);
-        let line_count = layout.line_count();
-        for (line_number, line) in layout.lines().iter().enumerate() {
-            let offset = i64::try_from(line_number).unwrap_or(i64::MAX);
-            let row = i64::from(top_row).saturating_add(offset);
-            let Some(y) = position_on_grid(row, self.height()) else {
-                continue;
-            };
-            let content = text.get(line.start..line.end).unwrap_or_default();
-            let ends_with_ellipsis = layout.is_truncated() && line_number + 1 == line_count;
-            let hyphen = line.hyphenated.then_some(HYPHEN);
-            let mut column = i64::from(line.start_column);
-            for glyph in content
-                .chars()
-                .chain(ends_with_ellipsis.then_some(ellipsis))
-                .chain(hyphen)
-            {
-                set_if_on_grid(self, column, y, Cell::new(glyph, foreground, background));
-                column += 1;
-            }
-            let last_column = i64::from(line.end_column).min(i64::from(self.width()) - 1);
-            for fill_column in column.max(0)..=last_column {
-                set_if_on_grid(self, fill_column, y, Cell::new(' ', foreground, background));
-            }
-        }
-    }
-
-    /// Writes one line of text like [`write_truncated_text`](Self::write_truncated_text), with the
-    /// colors of `paint`.
+    /// The rest of each line's area, from the end of its content to its right edge, is filled
+    /// with spaces in the same paint, so old text never shows through; a paint without a
+    /// background keeps each cell's old background. When the layout is truncated, the ellipsis of
+    /// its rules is written in the cell right after the content of the last line. Rows past the
+    /// line count are not touched, and cells and rows outside the grid are skipped. A layout that
+    /// was never laid out draws nothing.
     ///
-    /// The window and the cut-off rule are the same, and the ellipsis is the paint's
-    /// [`ellipsis`](TextPaint::ellipsis). Only the characters of the text are written: unlike the
-    /// plain writer the rest of the window is not filled with spaces, so cells there keep their
-    /// content, and the caller clears old text before drawing shorter text. A
-    /// gradient spreads over every character the plain writer would show, so it does not move
-    /// while the text is revealed.
-    ///
-    /// `visible_characters` limits the writing to the first that many characters of `text`, which
-    /// are not written at all when hidden; `None` shows all. Cells outside the grid are skipped.
-    fn write_painted_text(
-        &mut self,
-        line: TextLine,
-        text: &str,
-        paint: &TextPaint,
-        visible_characters: Option<usize>,
-    ) {
-        let width = line.width_cells as usize;
-        let characters: Vec<char> = text.chars().take(width.saturating_add(1)).collect();
-        let is_truncated = characters.len() > width;
-        let shown = characters.len().min(width);
-        let row = i64::from(line.y);
-        let mut placements: Vec<PlacedCharacter> = characters
-            .into_iter()
-            .take(shown)
-            .enumerate()
-            .map(|(cell, glyph)| {
-                let column =
-                    i64::from(line.x).saturating_add(i64::try_from(cell).unwrap_or(i64::MAX));
-                if is_truncated && cell + 1 == width {
-                    PlacedCharacter::added(paint.ellipsis(), column, row, 0, cell)
-                } else {
-                    PlacedCharacter::from_source(glyph, column, row, 0, cell)
-                }
-            })
-            .collect();
-        write_placements(self, &mut placements, paint, visible_characters);
-    }
-
-    /// Draws a text that `layout` wrapped like
-    /// [`write_wrapped_text`](Self::write_wrapped_text), with the colors of `paint`.
-    ///
-    /// Lines, rows, the ellipsis, and hyphens are placed as the plain writer does, but only the
-    /// characters are written: the spaces that fill the rest of each line are not, so the caller
-    /// clears old text before drawing a shorter layout. The ellipsis comes from the layout's
-    /// rules, not from the paint. A gradient
-    /// with [`GradientSpan::WholeText`](super::GradientSpan::WholeText) runs over every written
-    /// character, hyphens and the ellipsis included, whether or not they are on the grid.
+    /// A gradient with [`GradientSpan::WholeText`](super::GradientSpan::WholeText) runs over every
+    /// written character, hyphens and the ellipsis included, whether or not they are on the grid.
     /// Highlight indices count characters of the text given to [`WrapLayout::lay_out`]; spaces
     /// dropped at a wrap keep their index, and a hyphen or ellipsis has none.
     ///
-    /// `visible_characters` limits the writing to the first that many characters of that text; a
-    /// hyphen or ellipsis shows with the character before it. `None` shows all.
-    fn write_painted_wrapped_text(
+    /// The cells left of a line's indent are cleared too. An inverted paint without a background
+    /// also swaps the cleared cells against their old colors, so redrawing it every frame toggles
+    /// them. Set both colors for a stable inverted block, the same rule as [`CellPaint::inverted`].
+    fn write_wrapped_text(
         &mut self,
-        top_row: i32,
+        position: IVec2,
         layout: &WrapLayout,
-        paint: &TextPaint,
-        visible_characters: Option<usize>,
+        paint: impl Into<TextPaint>,
     ) {
-        let text = layout.text();
-        let ellipsis = layout.rules().map_or(DEFAULT_ELLIPSIS, WrapRules::ellipsis);
-        let line_count = layout.line_count();
-        let mut placements = Vec::new();
-        for (line_number, line) in layout.lines().iter().enumerate() {
-            let offset = i64::try_from(line_number).unwrap_or(i64::MAX);
-            let row = i64::from(top_row).saturating_add(offset);
-            let first = layout.first_character_of_line(line_number).unwrap_or(0);
-            let content = text.get(line.start..line.end).unwrap_or_default();
-            let mut column = i64::from(line.start_column);
-            let mut next_index = first;
-            for glyph in content.chars() {
-                placements.push(PlacedCharacter::from_source(
-                    glyph,
-                    column,
-                    row,
-                    line_number,
-                    next_index,
-                ));
-                column += 1;
-                next_index += 1;
-            }
-            let ends_with_ellipsis = layout.is_truncated() && line_number + 1 == line_count;
-            let hyphen = line.hyphenated.then_some(HYPHEN);
-            for glyph in ends_with_ellipsis
-                .then_some(ellipsis)
-                .into_iter()
-                .chain(hyphen)
-            {
-                placements.push(PlacedCharacter::added(
-                    glyph,
-                    column,
-                    row,
-                    line_number,
-                    next_index,
-                ));
-                column += 1;
-            }
-        }
-        write_placements(self, &mut placements, paint, visible_characters);
+        write_laid_out_text(self, position, layout, &paint.into(), None);
+    }
+
+    /// Draws a wrapped text like [`write_wrapped_text`](Self::write_wrapped_text), showing only
+    /// the first `visible_characters` characters of the text given to [`WrapLayout::lay_out`]:
+    /// the typewriter effect. Get the count from
+    /// [`TypewriterReveal::visible_characters_at`](super::TypewriterReveal::visible_characters_at).
+    ///
+    /// The cells of characters that are not shown yet are cleared like the rest of each line. A
+    /// hyphen or ellipsis shows with the character before it. A gradient spreads over the whole
+    /// text, so it does not move while the text is revealed.
+    ///
+    /// The cells left of a line's indent are cleared too. An inverted paint without a background
+    /// also swaps the cleared cells against their old colors, so redrawing it every frame toggles
+    /// them. Set both colors for a stable inverted block, the same rule as [`CellPaint::inverted`].
+    fn write_revealed_wrapped_text(
+        &mut self,
+        position: IVec2,
+        layout: &WrapLayout,
+        paint: impl Into<TextPaint>,
+        visible_characters: usize,
+    ) {
+        write_laid_out_text(
+            self,
+            position,
+            layout,
+            &paint.into(),
+            Some(visible_characters),
+        );
     }
 }
 
-/// Numbers `placements`, then writes each revealed one that lies on the grid, keeping the parts
-/// of the cell there that `paint` does not set.
+/// A run of cells on one row, from `first_column` to `last_column` (both included), that a writer
+/// clears with spaces. Both columns may lie off the grid.
+struct BlankRun {
+    row: i64,
+    first_column: i64,
+    last_column: i64,
+}
+
+/// Numbers `placements`, then writes each one that lies on the grid, and then clears the blank
+/// runs. A placement that is not revealed is written as a blank cell. Parts of a cell that
+/// `paint` does not set stay as they are.
 fn write_placements<T: DrawTarget + ?Sized>(
     target: &mut T,
     placements: &mut [PlacedCharacter],
+    blank_runs: &[BlankRun],
     paint: &TextPaint,
     visible_characters: Option<usize>,
 ) {
     number_placements(placements);
     let total = placements.len();
-    for placed in placements
-        .iter()
-        .filter(|placed| placed.is_revealed(visible_characters))
-    {
+    for placed in placements.iter() {
         let (Some(x), Some(y)) = (
             position_on_grid(placed.column, target.width()),
             position_on_grid(placed.row, target.height()),
@@ -872,35 +811,139 @@ fn write_placements<T: DrawTarget + ?Sized>(
         let Some(existing) = target.get(position).copied() else {
             continue;
         };
-        target.set(position, paint.painted_cell(placed, total, existing));
+        let cell = if placed.is_revealed(visible_characters) {
+            paint.painted_cell(placed, total, existing)
+        } else {
+            paint.blank_cell(existing)
+        };
+        target.set(position, cell);
+    }
+    for run in blank_runs {
+        let Some(y) = position_on_grid(run.row, target.height()) else {
+            continue;
+        };
+        let last_visible = i64::from(target.width()) - 1;
+        for column in run.first_column.max(0)..=run.last_column.min(last_visible) {
+            let Some(x) = position_on_grid(column, target.width()) else {
+                continue;
+            };
+            let position = cell_position(x, y);
+            let Some(existing) = target.get(position).copied() else {
+                continue;
+            };
+            target.set(position, paint.blank_cell(existing));
+        }
     }
 }
 
-/// The window cells of `line` that can lie on a grid `grid_width` cells wide.
-fn visible_window_cells(line: TextLine, grid_width: u32) -> Range<u32> {
-    let first = clamp_to_u32(-i64::from(line.x));
-    let end = (i64::from(grid_width) - i64::from(line.x)).min(i64::from(line.width_cells));
-    first..clamp_to_u32(end)
-}
-
-/// Sets window cell `window_cell` of `line`, unless it lies outside the grid.
-fn set_window_cell<T: DrawTarget + ?Sized>(
+/// Writes one line of `text` into the window `line`: the shared body of the truncated and
+/// revealed one-line writers.
+fn write_one_line<T: DrawTarget + ?Sized>(
     target: &mut T,
     line: TextLine,
-    window_cell: u32,
-    cell: Cell,
+    text: &str,
+    paint: &TextPaint,
+    visible_characters: Option<usize>,
 ) {
-    let column = i64::from(line.x) + i64::from(window_cell);
-    if let Some(y) = position_on_grid(i64::from(line.y), target.height()) {
-        set_if_on_grid(target, column, y, cell);
-    }
+    let width = line.width_cells() as usize;
+    let characters: Vec<char> = text.chars().take(width.saturating_add(1)).collect();
+    let is_truncated = characters.len() > width;
+    let shown = characters.len().min(width);
+    let row = i64::from(line.position().y);
+    let first_column = i64::from(line.position().x);
+    let mut placements: Vec<PlacedCharacter> = characters
+        .into_iter()
+        .take(shown)
+        .enumerate()
+        .map(|(cell, glyph)| {
+            let column = first_column.saturating_add(i64::try_from(cell).unwrap_or(i64::MAX));
+            if is_truncated && cell + 1 == width {
+                PlacedCharacter::added(line.ellipsis(), column, row, 0, cell)
+            } else {
+                PlacedCharacter::from_source(glyph, column, row, 0, cell)
+            }
+        })
+        .collect();
+    let blank_runs = [BlankRun {
+        row,
+        first_column: first_column.saturating_add(i64::try_from(shown).unwrap_or(i64::MAX)),
+        last_column: first_column + i64::from(line.width_cells()) - 1,
+    }];
+    write_placements(
+        target,
+        &mut placements,
+        &blank_runs,
+        paint,
+        visible_characters,
+    );
 }
 
-/// Sets the cell at `column`, `y` unless `column` lies outside the grid.
-fn set_if_on_grid<T: DrawTarget + ?Sized>(target: &mut T, column: i64, y: u32, cell: Cell) {
-    if let Some(x) = position_on_grid(column, target.width()) {
-        target.set(cell_position(x, y), cell);
+/// Writes the lines of `layout` with the top-left cell of the text block at `position`.
+fn write_laid_out_text<T: DrawTarget + ?Sized>(
+    target: &mut T,
+    position: IVec2,
+    layout: &WrapLayout,
+    paint: &TextPaint,
+    visible_characters: Option<usize>,
+) {
+    let text = layout.text();
+    let ellipsis = layout.rules().map_or(DEFAULT_ELLIPSIS, WrapRules::ellipsis);
+    let line_count = layout.line_count();
+    let left = i64::from(position.x);
+    let mut placements = Vec::new();
+    let mut blank_runs = Vec::new();
+    for (line_number, line) in layout.lines().iter().enumerate() {
+        let offset = i64::try_from(line_number).unwrap_or(i64::MAX);
+        let row = i64::from(position.y).saturating_add(offset);
+        let first = layout.first_character_of_line(line_number).unwrap_or(0);
+        let content = text.get(line.start..line.end).unwrap_or_default();
+        let mut column = left + i64::from(line.start_column);
+        let mut next_index = first;
+        for glyph in content.chars() {
+            placements.push(PlacedCharacter::from_source(
+                glyph,
+                column,
+                row,
+                line_number,
+                next_index,
+            ));
+            column += 1;
+            next_index += 1;
+        }
+        let ends_with_ellipsis = layout.is_truncated() && line_number + 1 == line_count;
+        let hyphen = line.hyphenated.then_some(HYPHEN);
+        for glyph in ends_with_ellipsis
+            .then_some(ellipsis)
+            .into_iter()
+            .chain(hyphen)
+        {
+            placements.push(PlacedCharacter::added(
+                glyph,
+                column,
+                row,
+                line_number,
+                next_index,
+            ));
+            column += 1;
+        }
+        blank_runs.push(BlankRun {
+            row,
+            first_column: left,
+            last_column: left + i64::from(line.start_column) - 1,
+        });
+        blank_runs.push(BlankRun {
+            row,
+            first_column: column,
+            last_column: left + i64::from(line.end_column),
+        });
     }
+    write_placements(
+        target,
+        &mut placements,
+        &blank_runs,
+        paint,
+        visible_characters,
+    );
 }
 
 /// The position of column `x` and row `y`, which must already lie on a grid. A coordinate above
@@ -2104,7 +2147,11 @@ mod tests {
     #[test]
     fn a_line_over_empty_space_is_full_width_and_replaces_text() {
         let mut canvas = blank_canvas(5, 1);
-        canvas.write_text(IVec2::ZERO, "abcde", Color::WHITE, Color::BLACK);
+        canvas.write_text(
+            IVec2::ZERO,
+            "abcde",
+            CellPaint::new(Color::WHITE, Color::BLACK),
+        );
         horizontal_line_with(&mut canvas, 0, 0, 5, LineStyle::Double);
         assert_eq!(row_text(&canvas, 0), "═════");
     }
@@ -3048,7 +3095,7 @@ mod tests {
         let mut canvas = blank_canvas(4, 3);
         for (y, text) in (0i32..).zip(["abcd", "efgh", "ijkl"]) {
             let row = IVec2::new(0, y);
-            canvas.write_text(row, text, Color::WHITE, Color::BLACK);
+            canvas.write_text(row, text, CellPaint::new(Color::WHITE, Color::BLACK));
         }
         canvas
     }
@@ -3177,7 +3224,11 @@ mod tests {
 #[cfg(test)]
 mod text_tests {
     use super::*;
-    use crate::terminal::text_layout::BreakMode;
+    use crate::terminal::{
+        grid::GlyphTint,
+        text_layout::BreakMode,
+        text_paint::{GradientSpan, TextHighlight},
+    };
 
     const FILL: char = 'x';
 
@@ -3185,8 +3236,21 @@ mod text_tests {
         GridCanvas::new(width, height, Cell::new(FILL, Color::WHITE, Color::BLACK))
     }
 
-    fn style() -> TextStyle {
-        TextStyle::new(Color::WHITE, Color::BLACK)
+    const RED: Color = Color::srgb(1.0, 0.0, 0.0);
+    const BLUE: Color = Color::srgb(0.0, 0.0, 1.0);
+    const GREEN: Color = Color::srgb(0.0, 1.0, 0.0);
+
+    fn style() -> CellPaint {
+        CellPaint::new(Color::WHITE, Color::BLACK)
+    }
+
+    /// A canvas whose cells hold a space with a blue background, so a kept background shows.
+    fn blue_canvas(width: u32, height: u32) -> GridCanvas {
+        GridCanvas::new(width, height, Cell::new('.', Color::WHITE, BLUE))
+    }
+
+    fn cell_at(canvas: &GridCanvas, x: i32, y: i32) -> Cell {
+        canvas.get(IVec2::new(x, y)).copied().unwrap_or_default()
     }
 
     fn row_text(canvas: &GridCanvas, y: u32) -> String {
@@ -3200,7 +3264,7 @@ mod text_tests {
     }
 
     fn line(x: i32, y: i32, width_cells: u32) -> TextLine {
-        TextLine { x, y, width_cells }
+        TextLine::new(IVec2::new(x, y), width_cells)
     }
 
     #[test]
@@ -3273,21 +3337,24 @@ mod text_tests {
     }
 
     #[test]
-    fn scrolling_text_uses_the_style_ellipsis() {
+    fn scrolling_text_uses_the_ellipsis_of_the_line() {
         let mut target = canvas(4, 1);
         let scroll = TextScroll::back_and_forth(1.0, 0.0);
-        let tilde_style = style().with_ellipsis('~');
-        target.write_scrolling_text(line(0, 0, 4), "abcdefgh", &scroll, 0.0, tilde_style);
+        let tilde_line = line(0, 0, 4).with_ellipsis('~');
+        target.write_scrolling_text(tilde_line, "abcdefgh", &scroll, 0.0, style());
         assert_eq!(row_text(&target, 0), "abc~");
+        let mut truncated = canvas(4, 1);
+        truncated.write_truncated_text(tilde_line, "abcdefgh", style());
+        assert_eq!(row_text(&truncated, 0), "abc~");
     }
 
     #[test]
     fn wrapped_text_fills_each_line_area_and_leaves_other_cells() {
         let mut layout = WrapLayout::default();
         let text = "the quick brown fox";
-        layout.lay_out(text, &WrapRules::between(1, 10));
+        layout.lay_out(text, &WrapRules::width(10));
         let mut target = canvas(12, 4);
-        target.write_wrapped_text(1, &layout, Color::WHITE, Color::BLACK);
+        target.write_wrapped_text(IVec2::new(1, 1), &layout, style());
         assert_eq!(row_text(&target, 0), "xxxxxxxxxxxx");
         assert_eq!(row_text(&target, 1), "xthe quick x");
         assert_eq!(row_text(&target, 2), "xbrown fox x");
@@ -3298,9 +3365,9 @@ mod text_tests {
     fn truncated_wrapped_text_ends_in_the_ellipsis() {
         let mut layout = WrapLayout::default();
         let text = "one two three four";
-        layout.lay_out(text, &WrapRules::between(0, 7).with_maximum_lines(2));
+        layout.lay_out(text, &WrapRules::width(8).with_maximum_lines(2));
         let mut target = canvas(8, 2);
-        target.write_wrapped_text(0, &layout, Color::WHITE, Color::BLACK);
+        target.write_wrapped_text(IVec2::ZERO, &layout, style());
         assert_eq!(row_text(&target, 0), "one two ");
         assert_eq!(row_text(&target, 1), "three…  ");
     }
@@ -3311,12 +3378,10 @@ mod text_tests {
         let text = "abcdef";
         layout.lay_out(
             text,
-            &WrapRules::between(0, 2)
-                .with_maximum_lines(1)
-                .with_ellipsis('~'),
+            &WrapRules::width(3).with_maximum_lines(1).with_ellipsis('~'),
         );
         let mut target = canvas(3, 1);
-        target.write_wrapped_text(0, &layout, Color::WHITE, Color::BLACK);
+        target.write_wrapped_text(IVec2::ZERO, &layout, style());
         assert_eq!(row_text(&target, 0), "ab~");
     }
 
@@ -3324,13 +3389,14 @@ mod text_tests {
     fn wrapped_text_clips_rows_and_columns() {
         let mut layout = WrapLayout::default();
         let text = "the quick brown fox";
-        let rules = WrapRules::between(-3, 2).with_break_mode(BreakMode::Character);
+        let rules = WrapRules::width(6).with_break_mode(BreakMode::Character);
         layout.lay_out(text, &rules);
         let mut target = canvas(3, 1);
-        target.write_wrapped_text(-1, &layout, Color::WHITE, Color::BLACK);
+        target.write_wrapped_text(IVec2::new(-3, -1), &layout, style());
         assert_eq!(row_text(&target, 0), " br");
-        target.write_wrapped_text(i32::MAX, &layout, Color::WHITE, Color::BLACK);
-        target.write_wrapped_text(i32::MIN, &layout, Color::WHITE, Color::BLACK);
+        target.write_wrapped_text(IVec2::new(-3, i32::MAX), &layout, style());
+        target.write_wrapped_text(IVec2::new(-3, i32::MIN), &layout, style());
+        target.write_wrapped_text(IVec2::new(i32::MAX, 0), &layout, style());
         assert_eq!(row_text(&target, 0), " br");
     }
 
@@ -3338,7 +3404,177 @@ mod text_tests {
     fn a_layout_that_was_never_laid_out_draws_nothing() {
         let layout = WrapLayout::default();
         let mut target = canvas(3, 1);
-        target.write_wrapped_text(0, &layout, Color::WHITE, Color::BLACK);
+        target.write_wrapped_text(IVec2::ZERO, &layout, style());
         assert_eq!(row_text(&target, 0), "xxx");
+    }
+
+    #[test]
+    fn a_layout_draws_the_same_shape_at_any_position() {
+        let mut layout = WrapLayout::default();
+        layout.lay_out(
+            "the quick brown fox",
+            &WrapRules::width(10).with_wrapped_line_indent(2),
+        );
+        let mut near = canvas(20, 3);
+        near.write_wrapped_text(IVec2::new(1, 0), &layout, style());
+        let mut far = canvas(20, 3);
+        far.write_wrapped_text(IVec2::new(7, 0), &layout, style());
+        for y in 0..2 {
+            let shifted: String = (0..14).map(|x| cell_at(&far, x + 6, y).glyph).collect();
+            let original: String = (0..14).map(|x| cell_at(&near, x, y).glyph).collect();
+            assert_eq!(shifted, original, "row {y}");
+        }
+        assert_eq!(row_text(&far, 0), "xxxxxxxthe quick xxx");
+    }
+
+    #[test]
+    fn writers_take_the_place_then_the_text_then_the_paint() {
+        let paint = CellPaint::new(RED, GREEN);
+        let mut target = canvas(6, 3);
+        target.write_text(IVec2::new(1, 0), "ab", paint);
+        target.write_truncated_text(line(1, 1, 3), "cd", paint);
+        let scroll = TextScroll::back_and_forth(1.0, 0.0);
+        target.write_scrolling_text(line(1, 2, 3), "ef", &scroll, 0.0, paint);
+        assert_eq!(row_text(&target, 0), "xabxxx");
+        assert_eq!(row_text(&target, 1), "xcd xx");
+        assert_eq!(row_text(&target, 2), "xef xx");
+        assert_eq!(cell_at(&target, 1, 0).foreground, RED);
+        assert_eq!(cell_at(&target, 1, 0).background, GREEN);
+        assert_eq!(cell_at(&target, 3, 1).background, GREEN);
+    }
+
+    #[test]
+    fn a_foreground_paint_keeps_the_background_and_clears_the_rest_of_the_width() {
+        let mut target = blue_canvas(6, 1);
+        target.write_truncated_text(line(1, 0, 4), "ab", CellPaint::foreground(RED));
+        assert_eq!(row_text(&target, 0), ".ab  .");
+        for x in 1..5 {
+            assert_eq!(cell_at(&target, x, 0).background, BLUE, "column {x}");
+        }
+        assert_eq!(cell_at(&target, 1, 0).foreground, RED);
+        assert_eq!(cell_at(&target, 4, 0).foreground, RED);
+        assert_eq!(cell_at(&target, 5, 0).foreground, Color::WHITE);
+    }
+
+    #[test]
+    fn a_paint_with_a_background_paints_the_cleared_cells_too() {
+        let mut target = blue_canvas(6, 1);
+        target.write_truncated_text(line(1, 0, 4), "ab", CellPaint::new(RED, GREEN));
+        assert_eq!(cell_at(&target, 4, 0).background, GREEN);
+        assert_eq!(cell_at(&target, 5, 0).background, BLUE);
+    }
+
+    #[test]
+    fn an_inverted_paint_swaps_the_written_colors_last() {
+        let mut target = blue_canvas(4, 1);
+        target.write_truncated_text(line(0, 0, 3), "ab", CellPaint::new(RED, GREEN).inverted());
+        for x in 0..3 {
+            let cell = cell_at(&target, x, 0);
+            assert_eq!(
+                (cell.foreground, cell.background),
+                (GREEN, RED),
+                "column {x}"
+            );
+        }
+        target.write_text(IVec2::new(3, 0), "c", CellPaint::new(RED, GREEN).inverted());
+        assert_eq!(cell_at(&target, 3, 0).background, RED);
+    }
+
+    #[test]
+    fn writing_a_glyph_resets_the_tint() {
+        let owned = Cell::new('.', Color::WHITE, BLUE).with_tint(GlyphTint::OwnColors);
+        let mut target = GridCanvas::new(4, 1, owned);
+        target.write_truncated_text(line(0, 0, 3), "ab", CellPaint::foreground(RED));
+        for x in 0..3 {
+            assert_eq!(cell_at(&target, x, 0).tint, GlyphTint::Foreground);
+        }
+        assert_eq!(cell_at(&target, 3, 0).tint, GlyphTint::OwnColors);
+    }
+
+    #[test]
+    fn a_text_paint_gradient_or_highlight_works_in_every_writer() {
+        let gradient = OklabGradient::new([(0.0, RED), (1.0, BLUE)]);
+        let paint = TextPaint::gradient(gradient, GradientSpan::WholeText)
+            .with_highlight(TextHighlight::new(0..1).with_background(GREEN));
+        let mut target = canvas(6, 2);
+        target.write_truncated_text(line(0, 0, 4), "abc", &paint);
+        target.write_text(IVec2::new(0, 1), "abc", paint);
+        for y in 0..2 {
+            assert_eq!(cell_at(&target, 0, y).background, GREEN, "row {y}");
+            assert_eq!(cell_at(&target, 1, y).background, Color::BLACK, "row {y}");
+            assert_ne!(
+                cell_at(&target, 0, y).foreground,
+                cell_at(&target, 2, y).foreground
+            );
+        }
+    }
+
+    #[test]
+    fn revealed_text_clears_the_part_that_is_not_shown_yet() {
+        let mut target = canvas(8, 1);
+        target.write_revealed_text(line(1, 0, 5), "abcd", style(), 2);
+        assert_eq!(row_text(&target, 0), "xab   xx");
+        target.write_revealed_text(line(1, 0, 5), "abcd", style(), 4);
+        assert_eq!(row_text(&target, 0), "xabcd xx");
+        target.write_revealed_text(line(1, 0, 5), "abcd", style(), 0);
+        assert_eq!(row_text(&target, 0), "x     xx");
+    }
+
+    #[test]
+    fn revealed_text_shows_the_ellipsis_with_the_character_before_it() {
+        let mut early = canvas(5, 1);
+        early.write_revealed_text(line(0, 0, 4), "abcdef", style(), 2);
+        assert_eq!(row_text(&early, 0), "ab  x");
+        let mut later = canvas(5, 1);
+        later.write_revealed_text(line(0, 0, 4), "abcdef", style(), 3);
+        assert_eq!(row_text(&later, 0), "abc…x");
+    }
+
+    #[test]
+    fn revealed_wrapped_text_clears_the_hidden_part_of_each_line() {
+        let mut layout = WrapLayout::default();
+        layout.lay_out("the quick brown fox", &WrapRules::width(10));
+        let mut target = canvas(10, 2);
+        target.write_revealed_wrapped_text(IVec2::ZERO, &layout, style(), 6);
+        assert_eq!(row_text(&target, 0), "the qu    ");
+        assert_eq!(row_text(&target, 1), "          ");
+        target.write_revealed_wrapped_text(IVec2::ZERO, &layout, style(), 19);
+        assert_eq!(row_text(&target, 0), "the quick ");
+        assert_eq!(row_text(&target, 1), "brown fox ");
+    }
+
+    #[test]
+    fn an_indented_paragraph_clears_the_cells_left_of_the_indent() {
+        let mut layout = WrapLayout::default();
+        layout.lay_out(
+            "ab cd ef gh",
+            &WrapRules::width(6)
+                .with_first_line_indent(1)
+                .with_wrapped_line_indent(2),
+        );
+        let mut target = canvas(7, 3);
+        target.write_wrapped_text(IVec2::ZERO, &layout, style());
+        assert_eq!(row_text(&target, 0), " ab cdx");
+        assert_eq!(row_text(&target, 1), "  ef  x");
+        let mut revealed = canvas(7, 3);
+        revealed.write_revealed_wrapped_text(IVec2::ZERO, &layout, style(), 0);
+        assert_eq!(row_text(&revealed, 1), "      x");
+        let mut kept = blue_canvas(7, 1);
+        kept.write_wrapped_text(IVec2::ZERO, &layout, CellPaint::foreground(RED));
+        assert_eq!(cell_at(&kept, 0, 0).glyph, ' ');
+        assert_eq!(cell_at(&kept, 0, 0).background, BLUE);
+    }
+
+    #[test]
+    fn wrapped_lines_keep_the_background_without_a_paint_background() {
+        let mut layout = WrapLayout::default();
+        layout.lay_out("ab cd", &WrapRules::width(4));
+        let mut target = blue_canvas(5, 2);
+        target.write_wrapped_text(IVec2::ZERO, &layout, CellPaint::foreground(RED));
+        assert_eq!(row_text(&target, 0), "ab  .");
+        assert_eq!(row_text(&target, 1), "cd  .");
+        for x in 0..4 {
+            assert_eq!(cell_at(&target, x, 1).background, BLUE);
+        }
     }
 }

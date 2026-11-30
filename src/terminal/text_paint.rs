@@ -1,10 +1,11 @@
 //! Painted text: gradients, highlights, an optional background, and a typewriter reveal.
 //!
-//! Build a [`TextPaint`] and draw with
-//! [`DrawTarget::write_painted_text`](super::DrawTarget::write_painted_text) or
-//! [`DrawTarget::write_painted_wrapped_text`](super::DrawTarget::write_painted_wrapped_text). The
-//! plain text writers are unchanged. Painted writers only write the characters of the text: they
-//! never pad a window or a wrapped line with spaces, so whatever lies behind stays there.
+//! Every text writer ([`write_text`](super::GridCanvas::write_text) and the
+//! [`DrawTarget`](super::DrawTarget) text methods) takes a paint after the place and the text
+//! (the revealed writers add a character count after it). The paint is anything that converts into a [`TextPaint`]: a
+//! [`CellPaint`] for plain colors, or a [`TextPaint`] (by value or by reference) for gradients and
+//! highlights. A writer with a width fills the rest of that width with spaces in the same paint, so
+//! a shorter text never leaves old characters behind.
 //!
 //! A [`TypewriterReveal`] turns a time into a count of characters to show. It is a pure function
 //! of time, so seeking forward or backward needs no state.
@@ -13,7 +14,7 @@ use std::{fmt, ops::Range};
 
 use bevy::prelude::*;
 
-use super::{color::OklabGradient, grid::Cell, text_layout::DEFAULT_ELLIPSIS};
+use super::{color::OklabGradient, grid::Cell, paint::CellPaint};
 
 /// How a gradient spreads over the lines of a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,54 +111,75 @@ impl TextHighlight {
 
 /// The colors of a painted text.
 ///
-/// Without a background, every written cell keeps the background and the tint mode it had, and
-/// only the glyph and its foreground change. With one, the cell is overwritten like the plain
-/// text writers do. Highlights come last: when several cover a character, the latest one that
-/// sets a color wins, separately for the foreground and the background. A highlight background
-/// is drawn even when the paint has none, and then the cell keeps its tint mode.
+/// Every written cell gets its glyph and the tint [`GlyphTint::Foreground`](super::GlyphTint),
+/// like [`CellPaint::apply`] does for a written glyph. A color the paint does not set stays as it
+/// was in the cell: a paint made by [`solid`](Self::solid) or [`gradient`](Self::gradient) sets
+/// the foreground, [`with_background`](Self::with_background) sets the background, and a
+/// [`CellPaint`] without a foreground gives a paint that keeps each cell's foreground.
+/// Highlights come next: when several cover a character, the latest one that sets a color wins,
+/// separately for the foreground and the background. An [`inverted`](Self::inverted) paint swaps
+/// the foreground and background of each written cell last.
+///
+/// ```rust
+/// // Plain colors: pass a CellPaint.
+/// grid.write_text(IVec2::new(2, 1), "Score", CellPaint::new(WHITE, BLACK));
+/// // Gradients and highlights: pass a TextPaint, by value or by reference.
+/// let title = TextPaint::gradient(sunset, GradientSpan::WholeText);
+/// grid.write_text(IVec2::new(2, 3), "Title", &title);
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextPaint {
-    foreground: TextForeground,
+    foreground: Option<TextForeground>,
     background: Option<Color>,
     highlights: Vec<TextHighlight>,
-    ellipsis: char,
+    inverted: bool,
+}
+
+impl From<CellPaint> for TextPaint {
+    /// A paint with the colors of `paint`: a solid foreground when it has one (none keeps each
+    /// cell's foreground), its background, and its inverted flag.
+    fn from(paint: CellPaint) -> Self {
+        Self {
+            foreground: paint.foreground_color().map(TextForeground::Solid),
+            background: paint.background_color(),
+            highlights: Vec::new(),
+            inverted: paint.is_inverted(),
+        }
+    }
+}
+
+impl From<&CellPaint> for TextPaint {
+    /// A paint with the colors of `paint`, so a held `&CellPaint` can be passed directly.
+    fn from(paint: &CellPaint) -> Self {
+        Self::from(*paint)
+    }
+}
+
+impl From<&Self> for TextPaint {
+    /// A copy of `paint`, so a paint that is kept can be passed by reference.
+    fn from(paint: &Self) -> Self {
+        paint.clone()
+    }
 }
 
 impl TextPaint {
     /// Text of one color that keeps each cell's background.
     pub fn solid(color: Color) -> Self {
         Self {
-            foreground: TextForeground::Solid(color),
+            foreground: Some(TextForeground::Solid(color)),
             background: None,
             highlights: Vec::new(),
-            ellipsis: DEFAULT_ELLIPSIS,
+            inverted: false,
         }
-    }
-
-    /// The same paint with another character that marks where one-line text is cut off. Wrapped
-    /// text uses the ellipsis of its `WrapRules` instead.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
-    #[must_use]
-    pub fn with_ellipsis(self, ellipsis: char) -> Self {
-        Self { ellipsis, ..self }
-    }
-
-    /// The character that marks where one-line text is cut off, [`DEFAULT_ELLIPSIS`] unless
-    /// changed.
-    pub fn ellipsis(&self) -> char {
-        self.ellipsis
     }
 
     /// Text colored by `gradient` over `span` that keeps each cell's background.
     pub fn gradient(gradient: OklabGradient, span: GradientSpan) -> Self {
         Self {
-            foreground: TextForeground::Gradient { gradient, span },
+            foreground: Some(TextForeground::Gradient { gradient, span }),
             background: None,
             highlights: Vec::new(),
-            ellipsis: DEFAULT_ELLIPSIS,
+            inverted: false,
         }
     }
 
@@ -170,6 +192,20 @@ impl TextPaint {
         }
     }
 
+    /// The same paint, but each written cell swaps its foreground and background as the last step,
+    /// the same rule as [`CellPaint::inverted`].
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn inverted(self) -> Self {
+        Self {
+            inverted: true,
+            ..self
+        }
+    }
+
     /// The same paint with one more highlight, which wins over the ones added before it.
     #[must_use]
     pub fn with_highlight(mut self, highlight: TextHighlight) -> Self {
@@ -177,13 +213,22 @@ impl TextPaint {
         self
     }
 
-    /// The glyph colors.
+    /// The glyph colors, or `None` when the paint keeps each cell's foreground.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "public API that no game code uses yet")
     )]
-    pub fn foreground(&self) -> &TextForeground {
-        &self.foreground
+    pub fn foreground(&self) -> Option<&TextForeground> {
+        self.foreground.as_ref()
+    }
+
+    /// Whether written cells swap their foreground and background last.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "public API that no game code uses yet")
+    )]
+    pub fn is_inverted(&self) -> bool {
+        self.inverted
     }
 
     /// The background that overwrites cells, or `None` to keep them.
@@ -206,13 +251,16 @@ impl TextPaint {
 
     /// The cell to write for `placed`, given the cell that is there now. `total` is the number of
     /// placed characters.
+    ///
+    /// The glyph is always written, so the tint becomes [`GlyphTint::Foreground`](super::GlyphTint)
+    /// whatever the paint sets: the same rule as [`CellPaint::apply`].
     pub(super) fn painted_cell(
         &self,
         placed: &PlacedCharacter,
         total: usize,
         existing: Cell,
     ) -> Cell {
-        let mut foreground = match &self.foreground {
+        let mut foreground = self.foreground.as_ref().map(|foreground| match foreground {
             TextForeground::Solid(color) => *color,
             TextForeground::Gradient { gradient, span } => {
                 let position = match span {
@@ -221,36 +269,45 @@ impl TextPaint {
                 };
                 gradient.sample(position)
             }
-        };
-        let mut highlighted_background = None;
+        });
+        let mut background = self.background;
         if let Some(index) = placed.source_index {
             for highlight in self
                 .highlights
                 .iter()
                 .filter(|highlight| highlight.characters.contains(&index))
             {
-                foreground = highlight.foreground.unwrap_or(foreground);
-                highlighted_background = highlight.background.or(highlighted_background);
+                foreground = highlight.foreground.or(foreground);
+                background = highlight.background.or(background);
             }
         }
-        match (self.background, highlighted_background) {
-            (Some(paint_background), highlight) => Cell::new(
-                placed.glyph,
-                foreground,
-                highlight.unwrap_or(paint_background),
-            ),
-            (None, Some(background)) => Cell {
-                glyph: placed.glyph,
-                foreground,
-                background,
-                ..existing
-            },
-            (None, None) => Cell {
-                glyph: placed.glyph,
-                foreground,
-                ..existing
-            },
+        self.cell_paint(foreground, background)
+            .apply(existing, Some(placed.glyph))
+    }
+
+    /// The cell to write where the paint has no character: a space in the paint's colors. A
+    /// gradient gives its start color. Highlights do not apply.
+    pub(super) fn blank_cell(&self, existing: Cell) -> Cell {
+        let foreground = self.foreground.as_ref().map(|foreground| match foreground {
+            TextForeground::Solid(color) => *color,
+            TextForeground::Gradient { gradient, .. } => gradient.sample(0.0),
+        });
+        self.cell_paint(foreground, self.background)
+            .apply(existing, Some(' '))
+    }
+
+    fn cell_paint(&self, foreground: Option<Color>, background: Option<Color>) -> CellPaint {
+        let mut paint = CellPaint::default();
+        if let Some(foreground) = foreground {
+            paint = paint.with_foreground(foreground);
         }
+        if let Some(background) = background {
+            paint = paint.with_background(background);
+        }
+        if self.inverted {
+            paint = paint.inverted();
+        }
+        paint
     }
 }
 
@@ -314,6 +371,23 @@ impl PlacedCharacter {
             None,
             revealed_before.max(1),
         )
+    }
+
+    /// Character `index` of a one-line text of `total` characters, already numbered, so that
+    /// `write_text` needs no list of placements.
+    pub(super) fn in_single_line(
+        glyph: char,
+        column: i64,
+        row: i64,
+        index: usize,
+        total: usize,
+    ) -> Self {
+        Self {
+            order: index,
+            line_order: index,
+            line_length: total,
+            ..Self::from_source(glyph, column, row, 0, index)
+        }
     }
 
     fn new(
@@ -511,11 +585,7 @@ mod tests {
     }
 
     fn line(width_cells: u32) -> TextLine {
-        TextLine {
-            x: 0,
-            y: 0,
-            width_cells,
-        }
+        TextLine::new(IVec2::ZERO, width_cells)
     }
 
     fn cell(canvas: &GridCanvas, x: u32, y: u32) -> Cell {
@@ -529,9 +599,10 @@ mod tests {
         (0..length).map(|x| cell(canvas, x, y).glyph).collect()
     }
 
-    fn wrapped(text: &str, first: i32, last: i32, mode: BreakMode) -> WrapLayout {
+    /// A layout `width` cells wide. Drawing it at x 0 puts columns where they were laid out.
+    fn wrapped(text: &str, width: u32, mode: BreakMode) -> WrapLayout {
         let mut layout = WrapLayout::default();
-        layout.lay_out(text, &WrapRules::between(first, last).with_break_mode(mode));
+        layout.lay_out(text, &WrapRules::width(width).with_break_mode(mode));
         layout
     }
 
@@ -539,7 +610,7 @@ mod tests {
     fn whole_text_gradient_runs_from_first_to_last_character() {
         let mut target = canvas();
         let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText);
-        target.write_painted_text(line(10), "abcde", &paint, None);
+        target.write_truncated_text(line(10), "abcde", &paint);
         assert_eq!(cell(&target, 0, 0).foreground, ramp().sample(0.0));
         assert_eq!(cell(&target, 2, 0).foreground, ramp().sample(0.5));
         assert_eq!(cell(&target, 4, 0).foreground, ramp().sample(1.0));
@@ -549,23 +620,23 @@ mod tests {
     fn one_character_uses_the_gradient_start() {
         let mut target = canvas();
         let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText);
-        target.write_painted_text(line(10), "a", &paint, None);
+        target.write_truncated_text(line(10), "a", &paint);
         assert_eq!(cell(&target, 0, 0).foreground, ramp().sample(0.0));
     }
 
     #[test]
     fn whole_text_spreads_over_lines_and_each_line_restarts() {
-        let layout = wrapped("ab cd", 0, 1, BreakMode::Word);
+        let layout = wrapped("ab cd", 2, BreakMode::Word);
         let mut whole = canvas();
         let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText);
-        whole.write_painted_wrapped_text(0, &layout, &paint, None);
+        whole.write_wrapped_text(IVec2::ZERO, &layout, &paint);
         assert_eq!(glyphs(&whole, 1, 2), "cd");
         assert_eq!(cell(&whole, 0, 1).foreground, ramp().sample(2.0 / 3.0));
         assert_eq!(cell(&whole, 1, 1).foreground, ramp().sample(1.0));
 
         let mut each = canvas();
         let paint = TextPaint::gradient(ramp(), GradientSpan::EachLine);
-        each.write_painted_wrapped_text(0, &layout, &paint, None);
+        each.write_wrapped_text(IVec2::ZERO, &layout, &paint);
         assert_eq!(cell(&each, 0, 1).foreground, ramp().sample(0.0));
         assert_eq!(cell(&each, 1, 1).foreground, ramp().sample(1.0));
     }
@@ -577,7 +648,7 @@ mod tests {
             .with_highlight(TextHighlight::new(0..3).with_foreground(RED))
             .with_highlight(TextHighlight::new(1..2).with_foreground(BLUE))
             .with_highlight(TextHighlight::new(2..4).with_background(GREEN));
-        target.write_painted_text(line(10), "abcd", &paint, None);
+        target.write_truncated_text(line(10), "abcd", &paint);
         let foregrounds: Vec<Color> = (0..4).map(|x| cell(&target, x, 0).foreground).collect();
         assert_eq!(foregrounds, [RED, BLUE, RED, Color::WHITE]);
         assert_eq!(cell(&target, 1, 0).background, Color::BLACK);
@@ -592,12 +663,13 @@ mod tests {
             1,
             Cell::new(' ', Color::WHITE, RED).with_tint(GlyphTint::OwnColors),
         );
-        kept.write_painted_text(line(4), "ab", &TextPaint::solid(GREEN), None);
+        kept.write_truncated_text(line(4), "ab", TextPaint::solid(GREEN));
         let kept_cell = cell(&kept, 0, 0);
         assert_eq!(kept_cell.background, RED);
-        assert_eq!(kept_cell.tint, GlyphTint::OwnColors);
+        assert_eq!(kept_cell.tint, GlyphTint::Foreground);
         assert_eq!(kept_cell.foreground, GREEN);
         assert_eq!(cell(&kept, 2, 0).glyph, ' ');
+        assert_eq!(cell(&kept, 2, 0).background, RED);
 
         let mut overwritten = GridCanvas::new(
             4,
@@ -605,19 +677,100 @@ mod tests {
             Cell::new(' ', Color::WHITE, RED).with_tint(GlyphTint::OwnColors),
         );
         let paint = TextPaint::solid(GREEN).with_background(BLUE);
-        overwritten.write_painted_text(line(4), "ab", &paint, None);
+        overwritten.write_truncated_text(line(4), "ab", &paint);
         assert_eq!(cell(&overwritten, 0, 0).background, BLUE);
         assert_eq!(cell(&overwritten, 0, 0).tint, GlyphTint::Foreground);
+        assert_eq!(cell(&overwritten, 3, 0).background, BLUE);
+    }
+
+    #[test]
+    fn a_highlight_background_also_resets_the_tint() {
+        let owned = Cell::new(' ', Color::WHITE, RED).with_tint(GlyphTint::OwnColors);
+        let mut target = GridCanvas::new(4, 1, owned);
+        let paint =
+            TextPaint::solid(GREEN).with_highlight(TextHighlight::new(0..1).with_background(BLUE));
+        target.write_truncated_text(line(4), "ab", &paint);
+        assert_eq!(cell(&target, 0, 0).background, BLUE);
+        for x in 0..4 {
+            assert_eq!(
+                cell(&target, x, 0).tint,
+                GlyphTint::Foreground,
+                "column {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cell_paint_converts_to_a_text_paint_with_the_same_colors() {
+        let both: TextPaint = CellPaint::new(RED, BLUE).into();
+        assert_eq!(both.foreground(), Some(&TextForeground::Solid(RED)));
+        assert_eq!(both.background(), Some(BLUE));
+        assert!(!both.is_inverted());
+        let inverted: TextPaint = CellPaint::new(RED, BLUE).inverted().into();
+        assert!(inverted.is_inverted());
+        let reference = TextPaint::from(&both);
+        assert_eq!(reference, both);
+    }
+
+    #[test]
+    fn a_reference_to_a_cell_paint_converts_like_the_paint() {
+        let paint = CellPaint::new(RED, BLUE).inverted();
+        assert_eq!(TextPaint::from(&paint), TextPaint::from(paint));
+        let mut target = canvas();
+        target.write_truncated_text(line(2), "a", paint);
+        assert_eq!(cell(&target, 0, 0).foreground, BLUE);
+    }
+
+    #[test]
+    fn a_cell_paint_without_a_foreground_keeps_each_cell_foreground() {
+        let paint: TextPaint = CellPaint::background(BLUE).into();
+        assert_eq!(paint.foreground(), None);
+        let mut target = GridCanvas::new(4, 1, Cell::new(' ', GREEN, RED));
+        target.write_truncated_text(line(3), "ab", paint);
+        for x in 0..3 {
+            assert_eq!(cell(&target, x, 0).foreground, GREEN, "column {x}");
+            assert_eq!(cell(&target, x, 0).background, BLUE, "column {x}");
+        }
+        assert_eq!(cell(&target, 3, 0).background, RED);
+    }
+
+    #[test]
+    fn an_inverted_text_paint_swaps_the_written_colors_last() {
+        let paint = TextPaint::solid(RED).with_background(BLUE).inverted();
+        assert!(paint.is_inverted());
+        let mut target = canvas();
+        target.write_truncated_text(line(3), "ab", &paint);
+        for x in 0..3 {
+            let written = cell(&target, x, 0);
+            assert_eq!((written.foreground, written.background), (BLUE, RED));
+        }
+        // Without a paint background the swap works on what the cell held.
+        let mut kept = canvas();
+        kept.write_text(IVec2::ZERO, "a", TextPaint::solid(RED).inverted());
+        let swapped = cell(&kept, 0, 0);
+        assert_eq!(
+            (swapped.foreground, swapped.background),
+            (Color::BLACK, RED)
+        );
+    }
+
+    #[test]
+    fn a_gradient_paint_fills_the_rest_of_the_width_with_its_start_color() {
+        let mut target = canvas();
+        let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText);
+        target.write_truncated_text(line(5), "ab", &paint);
+        assert_eq!(glyphs(&target, 0, 6), "ab    ");
+        assert_eq!(cell(&target, 4, 0).foreground, ramp().sample(0.0));
     }
 
     #[test]
     fn highlights_follow_source_indices_through_a_hyphenated_wrap() {
         let text = "Hyphenation table associate project hyphenation";
-        let layout = wrapped(text, 1, 16, BreakMode::Hyphenate);
+        let layout = wrapped(text, 16, BreakMode::Hyphenate);
         let paint = TextPaint::solid(Color::WHITE)
             .with_highlight(TextHighlight::new(14..15).with_background(RED));
         let mut target = canvas();
-        target.write_painted_wrapped_text(0, &layout, &paint, None);
+        target.write_wrapped_text(IVec2::new(1, 0), &layout, &paint);
         assert_eq!(glyphs(&target, 0, 16), " Hyphenation ta-");
         assert_eq!(glyphs(&target, 1, 4), " ble");
         assert_eq!(cell(&target, 1, 1).background, RED);
@@ -627,67 +780,60 @@ mod tests {
 
     #[test]
     fn a_long_word_split_without_hyphens_keeps_its_indices() {
-        let layout = wrapped("abcdefgh", 0, 2, BreakMode::Character);
+        let layout = wrapped("abcdefgh", 3, BreakMode::Character);
         let paint = TextPaint::solid(Color::WHITE)
             .with_highlight(TextHighlight::new(3..4).with_foreground(RED));
         let mut target = canvas();
-        target.write_painted_wrapped_text(0, &layout, &paint, None);
+        target.write_wrapped_text(IVec2::ZERO, &layout, &paint);
         assert_eq!(glyphs(&target, 1, 3), "def");
         assert_eq!(cell(&target, 0, 1).foreground, RED);
         assert_eq!(cell(&target, 1, 1).foreground, Color::WHITE);
     }
 
     #[test]
-    fn unrevealed_characters_are_not_written() {
+    fn unrevealed_characters_are_cleared_not_written() {
         let mut target = canvas();
-        target.write_painted_text(line(10), "abcd", &TextPaint::solid(RED), Some(2));
+        target.write_text(IVec2::ZERO, "wxyz", CellPaint::foreground(RED));
+        target.write_revealed_text(line(10), "abcd", TextPaint::solid(RED), 2);
         assert_eq!(glyphs(&target, 0, 4), "ab  ");
         let mut none = canvas();
-        none.write_painted_text(line(10), "abcd", &TextPaint::solid(RED), Some(0));
+        none.write_revealed_text(line(10), "abcd", TextPaint::solid(RED), 0);
         assert_eq!(glyphs(&none, 0, 4), "    ");
     }
 
     #[test]
     fn a_wrap_hyphen_shows_with_the_character_before_it() {
         let text = "Hyphenation table associate project hyphenation";
-        let layout = wrapped(text, 1, 16, BreakMode::Hyphenate);
+        let layout = wrapped(text, 16, BreakMode::Hyphenate);
         let paint = TextPaint::solid(Color::WHITE);
+        let at = IVec2::new(1, 0);
         let mut early = canvas();
-        early.write_painted_wrapped_text(0, &layout, &paint, Some(13));
+        early.write_revealed_wrapped_text(at, &layout, &paint, 13);
         assert_eq!(cell(&early, 13, 0).glyph, 't');
         assert_eq!(cell(&early, 14, 0).glyph, ' ');
         assert_eq!(cell(&early, 15, 0).glyph, ' ');
         let mut later = canvas();
-        later.write_painted_wrapped_text(0, &layout, &paint, Some(14));
+        later.write_revealed_wrapped_text(at, &layout, &paint, 14);
         assert_eq!(cell(&later, 15, 0).glyph, '-');
     }
 
     #[test]
     fn truncated_text_ends_with_the_ellipsis_and_clipping_does_not_panic() {
         let mut target = canvas();
-        target.write_painted_text(line(4), "abcdef", &TextPaint::solid(RED), None);
+        target.write_truncated_text(line(4), "abcdef", TextPaint::solid(RED));
         assert_eq!(glyphs(&target, 0, 5), format!("abc{DEFAULT_ELLIPSIS} "));
-        let shifted = TextLine {
-            x: -2,
-            y: 9,
-            width_cells: 4,
-        };
-        target.write_painted_text(shifted, "abcdef", &TextPaint::solid(RED), None);
-        let off_left = TextLine {
-            x: -2,
-            y: 1,
-            width_cells: 8,
-        };
-        target.write_painted_text(off_left, "abcdef", &TextPaint::solid(RED), None);
+        let shifted = TextLine::new(IVec2::new(-2, 9), 4);
+        target.write_truncated_text(shifted, "abcdef", TextPaint::solid(RED));
+        let off_left = TextLine::new(IVec2::new(-2, 1), 8);
+        target.write_truncated_text(off_left, "abcdef", TextPaint::solid(RED));
         assert_eq!(glyphs(&target, 1, 4), "cdef");
     }
 
     #[test]
-    fn a_custom_ellipsis_marks_the_cut() {
+    fn the_ellipsis_comes_from_the_line_not_the_paint() {
         let mut target = canvas();
-        let paint = TextPaint::solid(RED).with_ellipsis('~');
-        assert_eq!(paint.ellipsis(), '~');
-        target.write_painted_text(line(4), "abcdef", &paint, None);
+        let tilde_line = line(4).with_ellipsis('~');
+        target.write_truncated_text(tilde_line, "abcdef", TextPaint::solid(RED));
         assert_eq!(glyphs(&target, 0, 4), "abc~");
     }
 
@@ -759,7 +905,7 @@ mod tests {
         let paint = TextPaint::solid(RED)
             .with_background(BLUE)
             .with_highlight(highlight.clone());
-        assert_eq!(paint.foreground(), &TextForeground::Solid(RED));
+        assert_eq!(paint.foreground(), Some(&TextForeground::Solid(RED)));
         assert_eq!(paint.background(), Some(BLUE));
         assert_eq!(paint.highlights(), &[highlight]);
         let reveal = TypewriterReveal::new(12.0)?;

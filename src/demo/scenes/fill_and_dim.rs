@@ -52,8 +52,7 @@ fn build_fill_and_dim(text: &mut TextLayer) -> GridCanvas {
     text.write(
         IVec2::new(DIM_COLUMN, 2),
         "Bright and dimmed",
-        Color::WHITE,
-        Color::NONE,
+        CellPaint::new(Color::WHITE, Color::NONE),
     );
     let dimmed_area = CellRectangle::new(12, 1, 6, 3);
     grid.dim_rectangle(dimmed_area, 0.6);

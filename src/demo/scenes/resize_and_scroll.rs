@@ -14,8 +14,8 @@ use crate::{
         spawn_grid_pair,
     },
     terminal::{
-        Cell, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridStackCommands, GridWriter,
-        TerminalGrid,
+        Cell, CellPaint, DrawTarget, GlyphFonts, GridCanvas, GridStack, GridStackCommands,
+        GridWriter, TerminalGrid, TextLine,
     },
 };
 
@@ -33,7 +33,7 @@ const TEXT_FILL: Cell = Cell::new(' ', Color::WHITE, Color::NONE);
 const DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const TEXT_COLUMN: i32 = 8;
 const FIRST_TEXT_ROW: i32 = 1;
-const TEXT_WIDTH: usize = 34;
+const TEXT_WIDTH: u32 = 34;
 const HELP_LINES: [&str; 5] = [
     "Arrows: scroll the pattern",
     "B / S: bigger / smaller",
@@ -222,9 +222,11 @@ fn refresh_status(
     let [bottom_layer, mut text_layer] = grids.get_many_mut([bottom, text])?;
     let lines = status_lines(bottom_layer.width(), bottom_layer.height(), cell_size);
     for (row, line) in (FIRST_TEXT_ROW..).zip(lines) {
-        let padded = format!("{line:<TEXT_WIDTH$}");
-        let position = IVec2::new(TEXT_COLUMN, row);
-        text_layer.write_text(position, &padded, Color::WHITE, Color::BLACK);
+        text_layer.write_truncated_text(
+            TextLine::new(IVec2::new(TEXT_COLUMN, row), TEXT_WIDTH),
+            &line,
+            CellPaint::new(Color::WHITE, Color::BLACK),
+        );
     }
     Ok(())
 }

@@ -16,7 +16,7 @@ use crate::{
     demo::{DRAWING_FONT, DemoScene, DemoScreen, OverlayFont, TextLayer, spawn_grid_pair},
     terminal::{
         Cell, CellPaint, CellRectangle, ColorEffect, DrawTarget, GlyphFonts, GridCanvas, GridStack,
-        GridWriter, LayerEffect, ScreenEffect, TerminalGrid,
+        GridWriter, LayerEffect, ScreenEffect, TerminalGrid, TextLine,
     },
 };
 
@@ -173,8 +173,7 @@ fn build_art() -> GridCanvas {
     canvas.write_text(
         IVec2::new(MESSAGE_X, MESSAGE_Y),
         MESSAGE,
-        MESSAGE_FOREGROUND,
-        MESSAGE_BACKGROUND,
+        CellPaint::new(MESSAGE_FOREGROUND, MESSAGE_BACKGROUND),
     );
     for (swatch_index, color) in (0..).zip(SWATCH_COLORS) {
         let swatch = CellRectangle::new(
@@ -296,14 +295,12 @@ fn refresh_label(
         .iter_mut()
         .find(|(name, _)| name.as_str() == TEXT_NAME)
         .ok_or(LayerColorEffectsError::GridMissing(TEXT_NAME))?;
-    let width = writer.width() as usize;
+    let width = writer.width();
     for (row, line) in (0..).zip(label_lines(&state, screen_effect.effect())) {
-        // Padding overwrites the longer text of an earlier label.
-        writer.write_text(
-            IVec2::new(0, row),
-            &format!("{line:<width$}"),
-            Color::WHITE,
-            Color::BLACK,
+        writer.write_truncated_text(
+            TextLine::new(IVec2::new(0, row), width),
+            &line,
+            CellPaint::new(Color::WHITE, Color::BLACK),
         );
     }
     Ok(())

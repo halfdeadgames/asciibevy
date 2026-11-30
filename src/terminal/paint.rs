@@ -71,10 +71,6 @@ impl CellPaint {
     /// An inverted paint that leaves a color unset swaps against the cell's existing color, so
     /// redrawing it every frame toggles the look. Set both colors for a stable inverted look.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn inverted(self) -> Self {
         Self {
             inverted: true,
@@ -84,10 +80,6 @@ impl CellPaint {
 
     /// The same paint with its foreground (glyph) color set to `color`. The rest stays.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_foreground(self, color: Color) -> Self {
         Self {
             foreground: Some(color),
@@ -97,10 +89,6 @@ impl CellPaint {
 
     /// The same paint with its background color set to `color`. The rest stays.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn with_background(self, color: Color) -> Self {
         Self {
             background: Some(color),
@@ -110,30 +98,18 @@ impl CellPaint {
 
     /// The foreground color this paint sets, or `None` when it keeps the cell's.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn foreground_color(&self) -> Option<Color> {
         self.foreground
     }
 
     /// The background color this paint sets, or `None` when it keeps the cell's.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn background_color(&self) -> Option<Color> {
         self.background
     }
 
     /// Whether the paint swaps foreground and background as its last step.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "public API that no game code uses yet")
-    )]
     pub const fn is_inverted(&self) -> bool {
         self.inverted
     }

@@ -25,7 +25,7 @@ use crate::{
     },
     terminal::{
         Cell, CellPaint, CellRectangle, DrawTarget, GlyphFonts, GridCanvas, GridPointer, GridStack,
-        GridStackCommands, GridWriter, LayerHit,
+        GridStackCommands, GridWriter, LayerHit, TextLine,
     },
 };
 
@@ -243,25 +243,19 @@ fn build_text_layer(overlay_font: &OverlayFont) -> TextLayer {
         text.write(
             IVec2::new(drawing_column, row),
             words,
-            WORDS_FOREGROUND,
-            Color::NONE,
+            CellPaint::new(WORDS_FOREGROUND, Color::NONE),
         );
     }
     let width = STACK_COLUMNS * overlay_font.column_scale();
     for (row, readout) in INITIAL_READOUT {
-        text.write(
+        text.write_line(
             IVec2::new(0, row),
-            &readout_line(readout, width),
-            Color::WHITE,
-            Color::BLACK,
+            width,
+            readout,
+            CellPaint::new(Color::WHITE, Color::BLACK),
         );
     }
     text
-}
-
-/// `text` padded with spaces to `width` columns, so a readout row always covers the old one.
-fn readout_line(text: &str, width: u32) -> String {
-    format!("{text:<width$}", width = width as usize)
 }
 
 fn layer_label(layer_name: &str) -> &str {
@@ -333,9 +327,12 @@ fn write_readout_rows(
             Err(QuerySingleError::NoEntities(_)) => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        let line = readout_line(&readout.text, text_layer.width());
-        let position = IVec2::new(0, readout.row);
-        text_layer.write_text(position, &line, Color::WHITE, Color::BLACK);
+        let line = TextLine::new(IVec2::new(0, readout.row), text_layer.width());
+        text_layer.write_truncated_text(
+            line,
+            &readout.text,
+            CellPaint::new(Color::WHITE, Color::BLACK),
+        );
     }
     Ok(())
 }
@@ -418,12 +415,6 @@ fn show_click(on: On<PointerClick>, mut readout: EventReadout) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn readout_rows_are_padded_to_the_layer_width() {
-        assert_eq!(readout_line("Event: none", 14), "Event: none   ");
-        assert_eq!(readout_line("too long for it", 4), "too long for it");
-    }
 
     #[test]
     fn layer_names_lose_the_scene_prefix() {
