@@ -43,7 +43,7 @@ use bevy::{
     prelude::*,
     remote::{BrpError, BrpResult, error_codes},
 };
-use bevy_input_driver::InputDriverAppExt as _;
+use bevy_input_driver::{DriverAppExt as _, DriverDescribe as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -52,17 +52,56 @@ pub struct DriveChecksPlugin;
 
 impl Plugin for DriveChecksPlugin {
     fn build(&self, app: &mut App) {
-        app.add_driver_check("grid_text", grid_text_check)
-            .add_driver_remote_method("game/grid_text", grid_text_method)
-            .add_driver_check("drawn_cells", drawn_cells_check)
-            .add_driver_remote_method("game/drawn_cells", drawn_cells_method)
-            .add_driver_target("grid_cell", grid_cell_target)
-            .add_driver_check("loaded_fonts", loaded_fonts_check)
-            .add_driver_remote_method("game/loaded_fonts", loaded_fonts_method)
-            .add_driver_check("stack_layers", stack_layers_check)
-            .add_driver_remote_method("game/stack_layers", stack_layers_method)
-            .add_driver_check("atlas_stats", atlas_stats_check)
-            .add_driver_remote_method("game/atlas_stats", atlas_stats_method);
+        app.add_check(
+            "grid_text",
+            grid_text_check.described("Text of one row of a grid found by name, or part of it"),
+        )
+        .add_remote_method(
+            "game/grid_text",
+            grid_text_method.described("Every grid as name, width, height, and rows of text"),
+        )
+        .add_check(
+            "drawn_cells",
+            drawn_cells_check
+                .described("Glyphs or colors of a row range as drawn after cell effects"),
+        )
+        .add_remote_method(
+            "game/drawn_cells",
+            drawn_cells_method
+                .described("The drawn_cells check with the parameters as its arguments"),
+        )
+        .add_target(
+            "grid_cell",
+            grid_cell_target.described("Window position of the center of one cell of a grid"),
+        )
+        .add_check(
+            "loaded_fonts",
+            loaded_fonts_check
+                .described("Slot count of one loaded font, or the names of every loaded font"),
+        )
+        .add_remote_method(
+            "game/loaded_fonts",
+            loaded_fonts_method
+                .described("Every loaded font as name, slots, cell_width, and cell_height"),
+        )
+        .add_check(
+            "stack_layers",
+            stack_layers_check
+                .described("Layers of a grid stack, bottom first, with z and visibility"),
+        )
+        .add_remote_method(
+            "game/stack_layers",
+            stack_layers_method.described("Every grid stack as its name and its layer lines"),
+        )
+        .add_check(
+            "atlas_stats",
+            atlas_stats_check
+                .described("One statistic of a font's glyph atlas, or all of them without field"),
+        )
+        .add_remote_method(
+            "game/atlas_stats",
+            atlas_stats_method.described("Every font's atlas statistics, sorted by font name"),
+        );
     }
 }
 
@@ -179,13 +218,10 @@ fn sorted_atlas_fonts(font_atlases: &FontAtlases) -> Vec<&str> {
 
 /// One atlas statistic of the named font, or the whole object without `field`.
 fn atlas_stats_check(
-    In(arguments): In<Value>,
+    In(arguments): In<AtlasStatsArguments>,
     font_atlases: Res<FontAtlases>,
     rendered: Option<Res<RenderedAtlasStates>>,
-) -> Result<Value, String> {
-    let arguments: AtlasStatsArguments = serde_json::from_value(arguments).map_err(|problem| {
-        format!("bad arguments ({problem}); expected {{\"font\", \"field\"?}}")
-    })?;
+) -> Result<Value> {
     let (_, atlas) = font_atlases
         .iter()
         .find(|(font, _)| font.name() == arguments.font)
@@ -196,7 +232,7 @@ fn atlas_stats_check(
                 sorted_atlas_fonts(&font_atlases).join(", ")
             )
         })?;
-    atlas_stats_of(atlas, rendered.as_deref()).select(arguments.field.as_deref())
+    Ok(atlas_stats_of(atlas, rendered.as_deref()).select(arguments.field.as_deref())?)
 }
 
 /// Every atlas as its stats object plus a `font` name, sorted by font name.
@@ -227,13 +263,11 @@ struct StackLayersArguments {
 
 /// The layers of the named stack, bottom first, as `name z=<world z> visible|hidden` strings.
 fn stack_layers_check(
-    In(arguments): In<Value>,
+    In(arguments): In<StackLayersArguments>,
     stacks: Query<(&Name, &Children), With<GridStack>>,
     layers: Query<(&Name, &Children), With<TerminalGrid>>,
     drawings: Query<(&GlobalTransform, &InheritedVisibility), With<Mesh2d>>,
-) -> Result<Value, String> {
-    let arguments: StackLayersArguments = serde_json::from_value(arguments)
-        .map_err(|problem| format!("bad arguments ({problem}); expected {{\"stack\"}}"))?;
+) -> Result<Value> {
     let mut matches = stacks
         .iter()
         .filter(|(name, _)| name.as_str() == arguments.stack);
@@ -244,9 +278,11 @@ fn stack_layers_check(
             "not exactly one stack named \"{}\"; stacks are: {}",
             arguments.stack,
             names.join(", ")
-        ));
+        )
+        .into());
     };
-    describe_layers(children, &layers, &drawings).map(|lines| json!(lines))
+    let lines = describe_layers(children, &layers, &drawings)?;
+    Ok(json!(lines))
 }
 
 /// Every stack as `{name, layers}`, with the layers as in the `stack_layers` check.
@@ -301,17 +337,14 @@ struct LoadedFontsArguments {
 }
 
 /// With `font`, that font's slot count; without it, the sorted names of every loaded font.
-fn loaded_fonts_check(In(arguments): In<Value>, fonts: Res<GlyphFonts>) -> Result<Value, String> {
-    let arguments: LoadedFontsArguments = if arguments.is_null() {
-        LoadedFontsArguments { font: None }
-    } else {
-        serde_json::from_value(arguments)
-            .map_err(|problem| format!("bad arguments ({problem}); expected {{\"font\"?}}"))?
-    };
-    let Some(wanted) = arguments.font else {
+fn loaded_fonts_check(
+    In(arguments): In<Option<LoadedFontsArguments>>,
+    fonts: Res<GlyphFonts>,
+) -> Result<Value> {
+    let Some(wanted) = arguments.and_then(|arguments| arguments.font) else {
         return Ok(json!(sorted_font_names(&fonts)));
     };
-    fonts
+    let loaded = fonts
         .iter()
         .find(|(font, _)| font.name() == wanted)
         .map(|(_, loaded)| json!(loaded.slots().len()))
@@ -320,7 +353,8 @@ fn loaded_fonts_check(In(arguments): In<Value>, fonts: Res<GlyphFonts>) -> Resul
                 "font \"{wanted}\" is not loaded; loaded fonts are: {}",
                 sorted_font_names(&fonts).join(", ")
             )
-        })
+        })?;
+    Ok(loaded)
 }
 
 fn sorted_font_names(fonts: &GlyphFonts) -> Vec<&str> {
@@ -360,15 +394,10 @@ struct GridTextArguments {
 }
 
 fn grid_text_check(
-    In(arguments): In<Value>,
+    In(arguments): In<GridTextArguments>,
     names: Query<(Entity, &Name), With<TerminalGrid>>,
     grids: Query<&TerminalGrid>,
-) -> Result<Value, String> {
-    let arguments: GridTextArguments = serde_json::from_value(arguments).map_err(|problem| {
-        format!(
-            "bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"?, \"length\"?}}"
-        )
-    })?;
+) -> Result<Value> {
     let entity = find_grid_by_name(&names, &arguments.grid)?;
     let grid = grids
         .get(entity)
@@ -393,7 +422,8 @@ fn grid_text_check(
         return Err(format!(
             "column {} with length {length} goes past the row (width {row_width})",
             arguments.column
-        ));
+        )
+        .into());
     };
     let text: String = row[arguments.column as usize..end as usize]
         .iter()
@@ -434,16 +464,10 @@ fn color_hex(color: Color) -> String {
 
 /// The drawn cells of one row range as the `part` asks: a string of glyphs, or a list of colors.
 fn drawn_cells_value(
-    arguments: Value,
+    arguments: &DrawnCellsArguments,
     grids: &DrawnCellsGrids,
     zones: &Query<CellEffectZoneData>,
 ) -> Result<Value, String> {
-    let arguments: DrawnCellsArguments = serde_json::from_value(arguments).map_err(|problem| {
-        format!(
-            "bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"?, \"length\"?, \
-             \"part\"?}}"
-        )
-    })?;
     let part = arguments.part.as_deref().unwrap_or("glyphs");
     if !DRAWN_CELLS_PARTS.contains(&part) {
         return Err(format!(
@@ -519,11 +543,11 @@ fn drawn_cells_value(
 /// Driver check `drawn_cells`: the cells of a row range as drawn after cell effects, recomputed
 /// from the running zones. Whole-layer shader effects (`LayerEffect`) are not included.
 fn drawn_cells_check(
-    In(arguments): In<Value>,
+    In(arguments): In<DrawnCellsArguments>,
     grids: DrawnCellsGrids,
     zones: Query<CellEffectZoneData>,
-) -> Result<Value, String> {
-    drawn_cells_value(arguments, &grids, &zones)
+) -> Result<Value> {
+    Ok(drawn_cells_value(&arguments, &grids, &zones)?)
 }
 
 /// BRP method `game/drawn_cells`: the same as the check, with the arguments as the parameters.
@@ -532,13 +556,19 @@ fn drawn_cells_method(
     grids: DrawnCellsGrids,
     zones: Query<CellEffectZoneData>,
 ) -> BrpResult {
-    drawn_cells_value(parameters.unwrap_or(Value::Null), &grids, &zones).map_err(|message| {
-        BrpError {
-            code: error_codes::INVALID_PARAMS,
-            message,
-            data: None,
-        }
-    })
+    let invalid_params = |message: String| BrpError {
+        code: error_codes::INVALID_PARAMS,
+        message,
+        data: None,
+    };
+    let arguments: DrawnCellsArguments = serde_json::from_value(parameters.unwrap_or(Value::Null))
+        .map_err(|problem| {
+            invalid_params(format!(
+                "bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"?, \
+                 \"length\"?, \"part\"?}}"
+            ))
+        })?;
+    drawn_cells_value(&arguments, &grids, &zones).map_err(invalid_params)
 }
 
 #[derive(Deserialize)]
@@ -558,7 +588,7 @@ struct GridCellArguments {
 /// missing. Without the optional `camera` argument there must be exactly one 2D camera; with it,
 /// the 2D camera of that `Name` is used.
 fn grid_cell_target(
-    In(arguments): In<Value>,
+    In(arguments): In<GridCellArguments>,
     names: Query<(Entity, &Name), With<TerminalGrid>>,
     grids: Query<(
         &TerminalGrid,
@@ -568,13 +598,7 @@ fn grid_cell_target(
     )>,
     fonts: Res<GlyphFonts>,
     cameras: Query<(&Camera, &GlobalTransform, Option<&Name>), With<Camera2d>>,
-) -> Result<Vec2, String> {
-    let arguments: GridCellArguments = serde_json::from_value(arguments).map_err(|problem| {
-        format!(
-            "bad arguments ({problem}); expected {{\"grid\", \"row\", \"column\"}} and \
-             optionally \"camera\""
-        )
-    })?;
+) -> Result<Vec2> {
     let entity = find_grid_by_name(&names, &arguments.grid)?;
     let (grid, font, grid_transform, offset) = grids
         .get(entity)
@@ -587,7 +611,8 @@ fn grid_cell_target(
             arguments.grid,
             grid.width(),
             grid.height()
-        ));
+        )
+        .into());
     }
     let loaded = fonts
         .get(font)
@@ -598,9 +623,10 @@ fn grid_cell_target(
         + Vec3::new(offset.x, -offset.y, 0.0);
     let world = grid_transform.transform_point(local);
     let (camera, camera_transform) = find_camera(&cameras, arguments.camera.as_deref())?;
-    camera
+    let position = camera
         .world_to_viewport(camera_transform, world)
-        .map_err(|problem| format!("cell center is not on screen: {problem}"))
+        .map_err(|problem| format!("cell center is not on screen: {problem}"))?;
+    Ok(position)
 }
 
 /// The 2D camera named `wanted`, or the only 2D camera when no name is given.

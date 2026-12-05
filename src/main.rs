@@ -31,9 +31,9 @@ fn main() -> AppExit {
 
     #[cfg(feature = "input_driver")]
     {
-        use bevy_input_driver::InputDriverAppExt as _;
+        use bevy_input_driver::DriverAppExt as _;
 
-        app.set_driver_state_handlers(
+        app.add_save_hooks(
             asciibevy::save_state::save_state_system,
             asciibevy::save_state::load_state_system,
         )

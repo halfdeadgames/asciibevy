@@ -1,7 +1,9 @@
 # Everyday runs: `cargo dev` links Bevy dynamically for fast rebuilds and turns on
 # the dev tools (FPS overlay, UI outlines, asset hot reload, F5 save and F8 load
 # savestates in savestates/quick.ron) and the input driver
-# (Claude-driven input, screenshots, seed, and time control on 127.0.0.1:15702).
+# (Claude-driven input, screenshots, seed, and time control). The driver stays idle
+# unless a script or port is given: live driving needs `cargo dev -- --drive-port 15702`,
+# and script runs use `cargo dev -- --drive-script tests/drive/<name>.jsonl`.
 # Plain `cargo build --release` never includes it.
 [alias]
 dev = "run --features bevy/dynamic_linking,dev_tools,input_driver"

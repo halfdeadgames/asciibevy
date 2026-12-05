@@ -1,7 +1,8 @@
 """Read the running game's terminal grids as text (Python 3 standard library only).
 
 Calls the game's `game/grid_text` remote method (src/drive_checks.rs) on the port the input
-driver opens, so it works while the game runs with the `input_driver` feature (`cargo dev`).
+driver opens. The driver opens that port only when asked, so start the game with
+`cargo dev -- --drive-port 15702` (a plain `cargo dev` leaves the driver idle with no port).
 Grids are picked by their `Name` component, such as "Test card" or "Font box".
 
     python -I tests/drive/grid_text.py dump [--grid NAME]
@@ -131,7 +132,11 @@ def main():
         print(error, file=sys.stderr)
         return 3
     except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
-        print(f"game not reachable on port {args.port}: {error}", file=sys.stderr)
+        print(
+            f"game not reachable on port {args.port}: {error}\n"
+            f"Start the game with: cargo dev -- --drive-port {args.port}",
+            file=sys.stderr,
+        )
         return 2
 
 
