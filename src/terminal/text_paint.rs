@@ -14,7 +14,7 @@ use std::{fmt, ops::Range};
 
 use bevy::prelude::*;
 
-use super::{color::OklabGradient, grid::Cell, paint::CellPaint};
+use super::{cell_style::CellStyle, color::OklabGradient, grid::Cell, paint::CellPaint};
 
 /// How a gradient spreads over the lines of a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +97,7 @@ impl TextHighlight {
     }
 }
 
-/// The colors of a painted text.
+/// The colors of a painted text, and the text decorations (style) and effect its cells get.
 ///
 /// Every written cell gets its glyph and the tint [`GlyphTint::Foreground`](super::GlyphTint),
 /// like [`CellPaint::apply`] does for a written glyph. A color the paint does not set stays as it
@@ -121,17 +121,21 @@ pub struct TextPaint {
     background: Option<Color>,
     highlights: Vec<TextHighlight>,
     inverted: bool,
+    /// The style and effect changes that every written cell gets. Holds no colors.
+    changes: CellPaint,
 }
 
 impl From<CellPaint> for TextPaint {
     /// A paint with the colors of `paint`: a solid foreground when it has one (none keeps each
-    /// cell's foreground), its background, and its inverted flag.
+    /// cell's foreground), its background, and its inverted flag. Its style and effect changes
+    /// apply to every written cell; a paint that names none keeps each cell's own.
     fn from(paint: CellPaint) -> Self {
         Self {
             foreground: paint.foreground_color().map(TextForeground::Solid),
             background: paint.background_color(),
             highlights: Vec::new(),
             inverted: paint.is_inverted(),
+            changes: paint.style_and_effect(),
         }
     }
 }
@@ -166,6 +170,7 @@ impl TextPaint {
             background: None,
             highlights: Vec::new(),
             inverted: false,
+            changes: CellPaint::default(),
         }
     }
 
@@ -176,6 +181,35 @@ impl TextPaint {
             background: None,
             highlights: Vec::new(),
             inverted: false,
+            changes: CellPaint::default(),
+        }
+    }
+
+    /// The same paint that also sets the text decorations of every written cell to `style`. A
+    /// paint without a style keeps each cell's own. The last style call on a paint wins.
+    #[must_use]
+    pub fn with_style(self, style: CellStyle) -> Self {
+        Self {
+            changes: self.changes.with_style(style),
+            ..self
+        }
+    }
+
+    /// The same paint that adds the decorations of `style` to those each written cell has.
+    #[must_use]
+    pub fn with_style_added(self, style: CellStyle) -> Self {
+        Self {
+            changes: self.changes.with_style_added(style),
+            ..self
+        }
+    }
+
+    /// The same paint that takes the decorations of `style` off each written cell.
+    #[must_use]
+    pub fn with_style_removed(self, style: CellStyle) -> Self {
+        Self {
+            changes: self.changes.with_style_removed(style),
+            ..self
         }
     }
 
@@ -273,7 +307,7 @@ impl TextPaint {
     }
 
     fn cell_paint(&self, foreground: Option<Color>, background: Option<Color>) -> CellPaint {
-        let mut paint = CellPaint::default();
+        let mut paint = self.changes;
         if let Some(foreground) = foreground {
             paint = paint.with_foreground(foreground);
         }
@@ -752,6 +786,68 @@ mod tests {
             assert_eq!(cell(&target, x, 0).background(), BLUE, "column {x}");
         }
         assert_eq!(cell(&target, 3, 0).background(), RED);
+    }
+
+    #[test]
+    fn a_styled_cell_paint_styles_every_written_cell() {
+        let mut target = canvas();
+        let paint = CellPaint::new(RED, BLUE).with_style(CellStyle::UNDERLINE);
+        assert_eq!(target.write_text(IVec2::ZERO, "abc", paint), 3);
+        for x in 0..3 {
+            assert_eq!(
+                cell(&target, x, 0).style(),
+                CellStyle::UNDERLINE,
+                "column {x}"
+            );
+        }
+        assert_eq!(cell(&target, 3, 0).style(), CellStyle::NONE);
+    }
+
+    #[test]
+    fn an_added_style_keeps_the_strikethrough_a_cell_has() {
+        let struck =
+            Cell::new(' ', Color::WHITE, Color::BLACK).with_style(CellStyle::STRIKETHROUGH);
+        let mut target = GridCanvas::new(4, 1, struck);
+        let paint = CellPaint::foreground(RED).with_style_added(CellStyle::UNDERLINE);
+        target.write_text(IVec2::ZERO, "ab", paint);
+        let both = CellStyle::UNDERLINE | CellStyle::STRIKETHROUGH;
+        assert_eq!(cell(&target, 0, 0).style(), both);
+        assert_eq!(cell(&target, 2, 0).style(), CellStyle::STRIKETHROUGH);
+    }
+
+    #[test]
+    fn a_gradient_paint_carries_the_style() {
+        let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText)
+            .with_style(CellStyle::STRIKETHROUGH)
+            .with_highlight(TextHighlight::new(1..2).with_foreground(RED));
+        let mut target = canvas();
+        target.write_truncated_text(line(4), "abc", &paint);
+        for x in 0..4 {
+            assert_eq!(
+                cell(&target, x, 0).style(),
+                CellStyle::STRIKETHROUGH,
+                "column {x}"
+            );
+        }
+        let removed = paint.with_style_removed(CellStyle::STRIKETHROUGH);
+        target.write_truncated_text(line(4), "abc", &removed);
+        assert_eq!(cell(&target, 0, 0).style(), CellStyle::NONE);
+    }
+
+    #[test]
+    fn a_paint_without_a_style_leaves_cell_styles_alone() {
+        let underlined =
+            Cell::new(' ', Color::WHITE, Color::BLACK).with_style(CellStyle::UNDERLINE);
+        let mut target = GridCanvas::new(4, 1, underlined);
+        target.write_text(IVec2::ZERO, "ab", CellPaint::new(RED, BLUE));
+        target.write_truncated_text(line(4), "ab", TextPaint::solid(RED));
+        for x in 0..4 {
+            assert_eq!(
+                cell(&target, x, 0).style(),
+                CellStyle::UNDERLINE,
+                "column {x}"
+            );
+        }
     }
 
     #[test]

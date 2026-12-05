@@ -29,6 +29,7 @@ mod shapes;
 mod subcell_drawing;
 mod test_card;
 mod text_paint;
+mod text_styles;
 mod text_tags;
 mod true_type_font;
 mod tween_timeline;
@@ -97,5 +98,6 @@ impl Plugin for ScenesPlugin {
         layer_panels::register(app);
         text_tags::register(app);
         drop_shadows::register(app);
+        text_styles::register(app);
     }
 }

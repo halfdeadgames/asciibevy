@@ -1,8 +1,14 @@
 //! Packs grid cells into the texels of the cell data texture that the grid shader reads.
 //!
 //! Each cell is one `Rgba32Uint` texel, rows top-down in the grid's own order:
-//! red is the glyph's atlas spot, green the foreground color, blue the background color, alpha
-//! the glyph tint (0 multiplies the glyph by the foreground, 1 keeps the glyph's own colors).
+//! red is the glyph's atlas spot, green the foreground color, blue the background color, and
+//! alpha holds the glyph tint and the text decoration flags:
+//!
+//! - bit 0 is the tint: 0 multiplies the glyph by the foreground, 1 keeps the glyph's own colors;
+//! - bits 1 to 8 are the [`CellStyle`](super::CellStyle) bits (bit 1 underline, bit 2
+//!   strikethrough, the rest reserved);
+//! - bits 9 to 31 are reserved and zero.
+//!
 //! A color is packed as sRGB bytes, red in the lowest byte. sRGB keeps more precision in
 //! dark shades than 8-bit linear would; the shader decodes the bytes to linear light.
 //!
@@ -31,16 +37,21 @@ fn pack_color(color: Color) -> u32 {
     u32::from_le_bytes(color.to_srgba().to_u8_array())
 }
 
-/// The four texel channels of one cell: glyph spot, foreground, background, and tint.
+/// How far the style bits are shifted up in the alpha channel; bit 0 holds the tint.
+const STYLE_SHIFT: u32 = 1;
+
+/// The four texel channels of one cell: glyph spot, foreground, background, and the tint with
+/// the style flags (see the module docs for the bit layout).
 pub(crate) fn pack_cell(cell: &Cell, font: &LoadedFont, atlas: &mut FontAtlas) -> [u32; 4] {
+    let tint_bit = match cell.tint() {
+        GlyphTint::Foreground => 0,
+        GlyphTint::OwnColors => 1,
+    };
     [
         atlas.spot_for_character(font, cell.glyph()),
         pack_color(cell.foreground()),
         pack_color(cell.background()),
-        match cell.tint() {
-            GlyphTint::Foreground => 0,
-            GlyphTint::OwnColors => 1,
-        },
+        tint_bit | (u32::from(cell.style().bits()) << STYLE_SHIFT),
     ]
 }
 
@@ -115,7 +126,7 @@ pub(crate) fn cell_data_image(width: u32, height: u32, data: Vec<u8>) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::font::roomy_test_font_with_atlas;
+    use crate::terminal::{cell_style::CellStyle, font::roomy_test_font_with_atlas};
 
     /// 'a', 'b', and the fallback glyph '?' (sheet slot 2, atlas spot 0).
     fn test_font() -> (LoadedFont, FontAtlas) {
@@ -149,6 +160,48 @@ mod tests {
         let own_colors = plain.with_tint(GlyphTint::OwnColors);
         assert_eq!(pack_cell(&plain, &font, &mut atlas)[3], 0);
         assert_eq!(pack_cell(&own_colors, &font, &mut atlas)[3], 1);
+    }
+
+    #[test]
+    fn the_tint_and_style_bits_share_the_fourth_channel() {
+        let (font, mut atlas) = test_font();
+        let plain = cell('a', Color::WHITE, Color::BLACK);
+        let expectations = [
+            (CellStyle::NONE, GlyphTint::Foreground, 0b000),
+            (CellStyle::NONE, GlyphTint::OwnColors, 0b001),
+            (CellStyle::UNDERLINE, GlyphTint::Foreground, 0b010),
+            (CellStyle::UNDERLINE, GlyphTint::OwnColors, 0b011),
+            (CellStyle::STRIKETHROUGH, GlyphTint::Foreground, 0b100),
+            (CellStyle::STRIKETHROUGH, GlyphTint::OwnColors, 0b101),
+            (
+                CellStyle::UNDERLINE | CellStyle::STRIKETHROUGH,
+                GlyphTint::Foreground,
+                0b110,
+            ),
+            (
+                CellStyle::UNDERLINE | CellStyle::STRIKETHROUGH,
+                GlyphTint::OwnColors,
+                0b111,
+            ),
+        ];
+        for (style, tint, expected) in expectations {
+            let styled = plain.with_style(style).with_tint(tint);
+            assert_eq!(pack_cell(&styled, &font, &mut atlas)[3], expected);
+        }
+    }
+
+    #[test]
+    fn the_style_survives_rewriting_a_cell() {
+        let (font, mut atlas) = test_font();
+        let plain = cell('a', Color::WHITE, Color::BLACK);
+        let underlined = plain.with_style(CellStyle::UNDERLINE);
+        let mut data = pack_cells(&[plain], &font, &mut atlas);
+        assert!(rewrite_cell(&mut data, 0, &underlined, &font, &mut atlas));
+        let alpha_bytes = &data[12..16];
+        assert_eq!(alpha_bytes, 0b010_u32.to_le_bytes());
+        assert!(!rewrite_cell(&mut data, 0, &underlined, &font, &mut atlas));
+        assert!(rewrite_cell(&mut data, 0, &plain, &font, &mut atlas));
+        assert_eq!(&data[12..16], 0_u32.to_le_bytes());
     }
 
     #[test]

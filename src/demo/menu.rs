@@ -152,10 +152,12 @@ pub enum DemoScene {
     TextTags,
     /// Popups with drop shadows on a finer layer, whose sides, corners, and one popup the keys change.
     DropShadows,
+    /// Underlined menu hotkeys, an underlined typing preview, and struck-through list items.
+    TextStyles,
 }
 
 impl DemoScene {
-    const ALL: [Self; 34] = [
+    const ALL: [Self; 35] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -190,6 +192,7 @@ impl DemoScene {
         Self::LayerPanels,
         Self::TextTags,
         Self::DropShadows,
+        Self::TextStyles,
     ];
 }
 
@@ -420,6 +423,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Hyphenation", DemoScene::Hyphenation),
                 scene("Text paint", DemoScene::TextPaint),
                 scene("Text tags", DemoScene::TextTags),
+                scene("Text styles", DemoScene::TextStyles),
             ],
         },
         MenuNode {

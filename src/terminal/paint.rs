@@ -169,6 +169,16 @@ impl CellPaint {
         }
     }
 
+    /// Only this paint's style and effect changes: no colors, not inverted. Text paints keep this
+    /// part of a cell paint and add their own colors per character.
+    pub(super) const fn style_and_effect(self) -> Self {
+        Self {
+            style: self.style,
+            effect: self.effect,
+            ..Self::unset()
+        }
+    }
+
     /// The foreground color this paint sets, or `None` when it keeps the cell's.
     #[must_use]
     pub const fn foreground_color(&self) -> Option<Color> {

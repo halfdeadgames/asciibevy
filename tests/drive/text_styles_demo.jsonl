@@ -1,0 +1,24 @@
+{"command":"wait_until_drawn"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":7,"column":1,"length":13},"equals":"> Text styles"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text styles text","row":0,"column":2,"length":22},"equals":"File  Edit  View  Help"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text styles text","row":3,"column":2,"length":23},"equals":"Search: dungeon crawler"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text styles text","row":7,"column":2,"length":20},"equals":"[x] Find the lantern"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Text styles text","row":12,"column":2,"length":28},"equals":"Both lines on the same cells"}
+{"command":"screenshot","path":"screenshots/text-styles/01-text-styles.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

@@ -45,6 +45,13 @@ struct GridClip {
 
 const MINIMUM_VISIBLE_ALPHA: f32 = 0.001;
 
+// The alpha channel of a cell texel (see cell_data.rs): bit 0 is the tint, bits 1 to 8 the style.
+const TINT_OWN_COLORS_BIT: u32 = 1u;
+const STYLE_SHIFT: u32 = 1u;
+const STYLE_MASK: u32 = 0xFFu;
+const STYLE_UNDERLINE_BIT: u32 = 1u;
+const STYLE_STRIKETHROUGH_BIT: u32 = 2u;
+
 // The standard sRGB transfer curve. The render target expects linear light, so cell colors,
 // which arrive as sRGB bytes, are decoded here; otherwise every mid-tone shows too light.
 fn srgb_to_linear(encoded: vec3<f32>) -> vec3<f32> {
@@ -133,8 +140,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let glyph = glyph_texel(texel.r, local_pixel);
     let foreground_color = unpack_color(texel.g);
     var foreground = glyph * foreground_color;
-    if (texel.a == 1u) {
+    if ((texel.a & TINT_OWN_COLORS_BIT) == TINT_OWN_COLORS_BIT) {
         foreground = glyph * vec4<f32>(1.0, 1.0, 1.0, foreground_color.a);
+    }
+    // The decoration pixel acts as an opaque white glyph pixel, so it takes the foreground
+    // color in both tint modes and meets the effects below like any glyph pixel.
+    let style = (texel.a >> STYLE_SHIFT) & STYLE_MASK;
+    let underline_row = settings.cell_size.y - 1u;
+    let strikethrough_row = settings.cell_size.y / 2u;
+    let on_underline = (style & STYLE_UNDERLINE_BIT) != 0u && local_pixel.y == underline_row;
+    let on_strikethrough = (style & STYLE_STRIKETHROUGH_BIT) != 0u
+        && local_pixel.y == strikethrough_row;
+    if (on_underline || on_strikethrough) {
+        foreground = foreground_color;
     }
     if (foreground.a < MINIMUM_VISIBLE_ALPHA) {
         foreground.a = 0.0;
