@@ -205,6 +205,50 @@ impl MapViewWriterItem<'_, '_> {
         }
     }
 
+    /// Changes the cell at grid `position` with `change`, which gets the current cell and returns
+    /// the new one, and records the changed cells for redrawing. Returns `false` and changes
+    /// nothing outside the grid.
+    ///
+    /// ```ignore
+    /// view.update(grid_cell, |cell| cell.with_foreground(RED));
+    /// ```
+    ///
+    /// On a grid with [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells), either half of
+    /// a wide pair gives `change` the lead cell (the whole character), and the result applies to
+    /// both halves. A result with a narrow glyph breaks the pair, as [`set`](Self::set) of that
+    /// glyph at the lead would: the other half is blanked and keeps its own colors, style, and
+    /// effect.
+    pub fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool {
+        match self.grid.classify_update(position, change) {
+            CellEdit::OutsideGrid => false,
+            CellEdit::Unchanged => true,
+            CellEdit::Changed(edit) => {
+                let cell_count = self.grid.cells().len();
+                self.grid.apply_edit(&edit);
+                for index in edit.indices() {
+                    self.dirty_cells.record(index, cell_count);
+                }
+                true
+            }
+        }
+    }
+
+    /// Like [`update`](Self::update), but reports a position outside the grid as an error.
+    ///
+    /// # Errors
+    /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
+    pub fn update_checked(
+        &mut self,
+        position: IVec2,
+        change: impl FnOnce(Cell) -> Cell,
+    ) -> Result<(), GridError> {
+        if self.update(position, change) {
+            Ok(())
+        } else {
+            Err(GridError::outside(position, self.width(), self.height()))
+        }
+    }
+
     /// Like [`set`](Self::set), but reports a position outside the grid as an error.
     ///
     /// # Errors
@@ -362,6 +406,10 @@ impl DrawTarget for MapViewWriterItem<'_, '_> {
     fn set(&mut self, position: IVec2, cell: Cell) -> bool {
         MapViewWriterItem::set(self, position, cell)
     }
+
+    fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool {
+        MapViewWriterItem::update(self, position, change)
+    }
 }
 
 /// Whether `position` along an axis of `length` cells holds no old cell after the contents move by
@@ -446,7 +494,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::terminal::grid::GridCanvas;
+    use crate::terminal::{grid::GridCanvas, shape::CenteredShape};
 
     const BLANK: Cell = Cell::new(' ', Color::WHITE, Color::BLACK);
 
@@ -496,6 +544,33 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[test]
+    fn update_and_effects_work_on_a_map_view_writer_and_mark_the_cells_for_redraw() {
+        use crate::terminal::cell_style::CellEffectId;
+
+        let mut world = World::new();
+        let entity = spawn_view(&mut world, 12, 2, IVec2::ZERO);
+        let effect = CellEffectId::from_index(2).unwrap();
+        world.get_mut::<DirtyCells>(entity).unwrap().mark_clean();
+        world
+            .run_system_once(move |mut views: Query<MapViewWriter>| {
+                let mut view = views.single_mut().unwrap();
+                assert!(view.update(IVec2::new(1, 0), |cell| cell.with_background(Color::WHITE)));
+                assert!(!view.update(IVec2::new(12, 0), |cell| cell));
+                assert!(view.set_effect(IVec2::new(2, 0), Some(effect)));
+                view.fill_effect(CenteredShape::circle(IVec2::new(2, 0), 0.0), None);
+            })
+            .unwrap();
+        let grid = world.get::<TerminalGrid>(entity).unwrap();
+        assert_eq!(
+            grid.get(IVec2::new(1, 0)).map(Cell::background),
+            Some(Color::WHITE)
+        );
+        assert!(grid.effect_cell_indices().is_empty());
+        let dirty = world.get::<DirtyCells>(entity).unwrap();
+        assert_eq!(dirty.changed_indices(), Some([1, 2, 2].as_slice()));
     }
 
     fn drain(world: &mut World) -> Vec<IVec2> {

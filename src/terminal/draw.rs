@@ -20,6 +20,7 @@ use bevy::{
 };
 
 use super::{
+    cell_style::CellEffectId,
     color::{CellColorPart, GradientDirection, OklabGradient},
     grid::{Cell, GridCanvas, GridError, GridWriterItem},
     line::{LineSteps, line_cells},
@@ -358,6 +359,66 @@ pub trait DrawTarget: sealed::Sealed {
 
     /// Replaces the cell at `position`. Returns `false` and changes nothing outside the grid.
     fn set(&mut self, position: IVec2, cell: Cell) -> bool;
+
+    /// Changes the cell at `position` with `change`, which gets the current cell and returns the
+    /// new one, so one part (the foreground, say) changes and the rest stays. Returns `false` and
+    /// changes nothing outside the grid, like [`set`](Self::set).
+    ///
+    /// ```ignore
+    /// target.update(position, |cell| cell.with_foreground(RED));
+    /// ```
+    ///
+    /// On a grid with [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells), either half of
+    /// a wide pair gives `change` the lead cell (the whole character), and the result applies to
+    /// both halves: the continuation takes its colors, style, and effect. A result with a narrow
+    /// glyph breaks the pair, as [`set`](Self::set) of that glyph at the lead would: the other
+    /// half is blanked and keeps its own colors, style, and effect.
+    fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool;
+
+    /// Like [`update`](Self::update), but reports a position outside the grid as an error.
+    ///
+    /// # Errors
+    /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
+    fn update_checked(
+        &mut self,
+        position: IVec2,
+        change: impl FnOnce(Cell) -> Cell,
+    ) -> Result<(), GridError> {
+        if self.update(position, change) {
+            Ok(())
+        } else {
+            Err(GridError::outside(position, self.width(), self.height()))
+        }
+    }
+
+    /// Puts `effect` on the cell at `position`, or removes the effect with `None`, keeping the
+    /// glyph, colors, and style. Returns `false` outside the grid, like [`set`](Self::set).
+    ///
+    /// ```ignore
+    /// target.set_effect(position, Some(glow));
+    /// ```
+    fn set_effect(&mut self, position: IVec2, effect: Option<CellEffectId>) -> bool {
+        self.update(position, |cell| match effect {
+            Some(effect) => cell.with_effect(effect),
+            None => cell.without_effect(),
+        })
+    }
+
+    /// Puts `effect` on every cell of `shape` that lies inside the grid, or removes the effect
+    /// from them with `None`, keeping glyphs, colors, and styles. Parts of the shape outside the
+    /// grid are skipped, and only the part of the shape's bounds that overlaps the grid is
+    /// visited. On a grid with wide pairs, a shape that covers one half of a pair puts the effect
+    /// on both halves.
+    ///
+    /// ```ignore
+    /// target.fill_effect(CenteredShape::circle(player, 4.0), Some(glow));
+    /// ```
+    fn fill_effect<S: CellShape>(&mut self, shape: S, effect: Option<CellEffectId>) {
+        let cells = shape_cells_within(shape, ShapeFill::Filled, self.width(), self.height());
+        for position in cells {
+            self.set_effect(position, effect);
+        }
+    }
 
     /// Like [`set`](Self::set), but reports a position outside the grid as an error, for callers
     /// that need to know whether the position was on the grid. `Ok` means the position was on
@@ -1071,6 +1132,10 @@ impl DrawTarget for GridCanvas {
     fn set(&mut self, position: IVec2, cell: Cell) -> bool {
         GridCanvas::set(self, position, cell)
     }
+
+    fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool {
+        GridCanvas::update(self, position, change)
+    }
 }
 
 impl DrawTarget for GridWriterItem<'_, '_> {
@@ -1088,6 +1153,10 @@ impl DrawTarget for GridWriterItem<'_, '_> {
 
     fn set(&mut self, position: IVec2, cell: Cell) -> bool {
         GridWriterItem::set(self, position, cell)
+    }
+
+    fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool {
+        GridWriterItem::update(self, position, change)
     }
 }
 

@@ -58,15 +58,10 @@ fn swap_panel_colors(mut grids: Query<GridWriter, With<TestCardGrid>>) -> Result
     let mut grid = grids.single_mut()?;
     for y in SWAP_PANEL_ROWS {
         for x in SWAP_PANEL_COLUMNS {
-            let position = IVec2::new(x, y);
-            let cell = *grid.get(position).ok_or_else(|| GridError::OutsideGrid {
-                position,
-                size: UVec2::new(grid.width(), grid.height()),
+            grid.update_checked(IVec2::new(x, y), |cell| {
+                cell.with_foreground(cell.background())
+                    .with_background(cell.foreground())
             })?;
-            grid.set_checked(
-                position,
-                Cell::new(cell.glyph(), cell.background(), cell.foreground()),
-            )?;
         }
     }
     Ok(())

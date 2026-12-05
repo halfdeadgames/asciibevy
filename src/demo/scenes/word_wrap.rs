@@ -406,8 +406,10 @@ fn draw_caret_paragraph(
 /// Swaps the colors of the cell at `position`, which is how the caret shows. A cell off the grid
 /// stays as it is.
 fn invert_cell(target: &mut impl DrawTarget, position: IVec2) {
-    let glyph = target.get(position).map_or(' ', |cell| cell.glyph());
-    target.set(position, Cell::new(glyph, Color::BLACK, Color::WHITE));
+    target.update(position, |cell| {
+        cell.with_foreground(Color::BLACK)
+            .with_background(Color::WHITE)
+    });
 }
 
 #[cfg(test)]

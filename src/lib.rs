@@ -227,6 +227,12 @@
 //! a [`CellEffectId`], and `Cell::with_effect(id)` (or `CellPaint::with_effect(id)`) puts it on
 //! the cell. Text can carry one too, through an `[effect=...]` tag and [`StyledTextParser`].
 //!
+//! To change one part of a placed cell, use `update` (on [`GridCanvas`], [`GridWriter`] items, map
+//! view writers, and [`DrawTarget`]): `writer.update(position, |cell| cell.with_foreground(RED))`.
+//! [`DrawTarget::set_effect`] puts an effect on one cell or removes it with `None`, and
+//! [`DrawTarget::fill_effect`] does the same for every cell of a shape. On a grid with
+//! [`WideCharacters::TwoCells`], `update` on either half of a wide character changes both halves.
+//!
 //! # Pixel fit
 //!
 //! [`largest_whole_scale`] and [`first_fitting_font`] pick the largest whole-number scale, and the

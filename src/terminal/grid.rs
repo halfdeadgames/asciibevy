@@ -603,6 +603,100 @@ impl TerminalGrid {
         }
     }
 
+    /// The index of the lead of the wide pair that the cell at `index` (holding `current`) belongs
+    /// to, or `None` when the grid has no wide pairs or that cell is not half of one.
+    fn wide_lead_index(&self, index: usize, current: Cell) -> Option<usize> {
+        if self.wide_characters != WideCharacters::TwoCells {
+            return None;
+        }
+        let column = index % self.width as usize;
+        match current.width() {
+            CellWidth::WideLead
+                if column + 1 < self.width as usize
+                    && self
+                        .cells
+                        .get(index + 1)
+                        .is_some_and(|next| next.width() == CellWidth::WideContinuation) =>
+            {
+                Some(index)
+            }
+            CellWidth::WideContinuation
+                if column > 0
+                    && self
+                        .cells
+                        .get(index - 1)
+                        .is_some_and(|before| before.width() == CellWidth::WideLead) =>
+            {
+                Some(index - 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Looks up what changing the cell at `position` with `change` would do, without changing
+    /// anything.
+    ///
+    /// On either half of a wide pair, `change` receives the lead cell (the whole character) and its
+    /// result applies to both halves: the lead takes the result, and the continuation takes the
+    /// result's colors, style, and effect. If the result's glyph is not two columns wide, the pair
+    /// breaks exactly as a write of that glyph at the lead would (see
+    /// [`classify_edit`](Self::classify_edit)). Anywhere else this is a write of `change`'s result.
+    pub(super) fn classify_update(
+        &self,
+        position: IVec2,
+        change: impl FnOnce(Cell) -> Cell,
+    ) -> CellEdit {
+        let Some(index) = self.index_of(position) else {
+            return CellEdit::OutsideGrid;
+        };
+        let Some(&current) = self.cells.get(index) else {
+            return CellEdit::OutsideGrid;
+        };
+        let Some(lead_index) = self.wide_lead_index(index, current) else {
+            return self.classify_edit(position, &change(current));
+        };
+        let Some(&lead) = self.cells.get(lead_index) else {
+            return CellEdit::OutsideGrid;
+        };
+        let result = change(lead).with_width(CellWidth::Single);
+        if !is_wide(result.glyph()) {
+            let lead_position = if lead_index < index {
+                position - IVec2::X
+            } else {
+                position
+            };
+            return self.classify_edit(lead_position, &result);
+        }
+        let mut planned = PlannedEdit::empty(result);
+        planned.push(lead_index, result.with_width(CellWidth::WideLead));
+        planned.push(
+            lead_index + 1,
+            result
+                .with_glyph(' ')
+                .with_width(CellWidth::WideContinuation),
+        );
+        planned.retain_changed(&self.cells);
+        if planned.count == 0 {
+            CellEdit::Unchanged
+        } else {
+            CellEdit::Changed(planned)
+        }
+    }
+
+    /// Changes the cell at `position` with `change`, following the wide pair rule of
+    /// [`classify_update`](Self::classify_update). Returns `false` and changes nothing outside the
+    /// grid.
+    pub(super) fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool {
+        match self.classify_update(position, change) {
+            CellEdit::OutsideGrid => false,
+            CellEdit::Unchanged => true,
+            CellEdit::Changed(edit) => {
+                self.apply_edit(&edit);
+                true
+            }
+        }
+    }
+
     /// Plans the writes of one edit on a grid whose wide glyphs take two cells.
     ///
     /// A cell's width can only come from the grid, so a width on the passed `cell` shows that it
@@ -887,6 +981,38 @@ impl GridCanvas {
         self.grid.set(position, cell)
     }
 
+    /// Changes the cell at `position` with `change`, which gets the current cell and returns the
+    /// new one. Returns `false` and changes nothing outside the canvas.
+    ///
+    /// ```ignore
+    /// canvas.update(position, |cell| cell.with_foreground(RED));
+    /// ```
+    ///
+    /// On a canvas with [`WideCharacters::TwoCells`], either half of a wide pair gives `change` the
+    /// lead cell (the whole character), and the result applies to both halves: the continuation
+    /// takes its colors, style, and effect. A result with a narrow glyph breaks the pair, as
+    /// [`set`](Self::set) of that glyph at the lead would: the other half is blanked and keeps its
+    /// own colors, style, and effect.
+    pub fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool {
+        self.grid.update(position, change)
+    }
+
+    /// Like [`update`](Self::update), but reports a position outside the canvas as an error.
+    ///
+    /// # Errors
+    /// Returns [`GridError::OutsideGrid`] with the canvas size when `position` is off the canvas.
+    pub fn update_checked(
+        &mut self,
+        position: IVec2,
+        change: impl FnOnce(Cell) -> Cell,
+    ) -> Result<(), GridError> {
+        if self.update(position, change) {
+            Ok(())
+        } else {
+            Err(GridError::outside(position, self.width(), self.height()))
+        }
+    }
+
     /// Like [`set`](Self::set), but reports a position outside the canvas as an error. The wide
     /// character rule of `set` applies here too.
     ///
@@ -1079,6 +1205,54 @@ impl GridWriterItem<'_, '_> {
         }
     }
 
+    /// Changes the cell at `position` with `change`, which gets the current cell and returns the
+    /// new one, and records the changed cells for redrawing. Returns `false` and changes nothing
+    /// outside the grid.
+    ///
+    /// ```ignore
+    /// fn tint(mut grids: Query<GridWriter>) {
+    ///     for mut grid in &mut grids {
+    ///         grid.update(IVec2::new(3, 1), |cell| cell.with_foreground(RED));
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// On a grid with [`WideCharacters::TwoCells`], either half of a wide pair gives `change` the
+    /// lead cell (the whole character), and the result applies to both halves: the continuation
+    /// takes its colors, style, and effect. A result with a narrow glyph breaks the pair, as
+    /// [`set`](Self::set) of that glyph at the lead would: the other half is blanked and keeps its
+    /// own colors, style, and effect.
+    pub fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool {
+        match self.grid.classify_update(position, change) {
+            CellEdit::OutsideGrid => false,
+            CellEdit::Unchanged => true,
+            CellEdit::Changed(edit) => {
+                let cell_count = self.grid.cells().len();
+                self.grid.apply_edit(&edit);
+                for index in edit.indices() {
+                    self.dirty_cells.record(index, cell_count);
+                }
+                true
+            }
+        }
+    }
+
+    /// Like [`update`](Self::update), but reports a position outside the grid as an error.
+    ///
+    /// # Errors
+    /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
+    pub fn update_checked(
+        &mut self,
+        position: IVec2,
+        change: impl FnOnce(Cell) -> Cell,
+    ) -> Result<(), GridError> {
+        if self.update(position, change) {
+            Ok(())
+        } else {
+            Err(GridError::outside(position, self.width(), self.height()))
+        }
+    }
+
     /// Like [`set`](Self::set), but reports a position outside the grid as an error. The wide
     /// character rule of `set` applies here too.
     ///
@@ -1143,6 +1317,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
+    use crate::terminal::draw::DrawTarget;
 
     fn marked_cell(glyph: char) -> Cell {
         Cell::new(glyph, Color::WHITE, Color::BLACK)
@@ -2139,5 +2314,153 @@ mod tests {
         assert!(grid.effect_cell_indices().is_empty());
         let filled = TerminalGrid::new(2, 1, effect_cell('f'));
         assert_eq!(filled.effect_cell_indices(), [0, 1]);
+    }
+
+    #[test]
+    fn update_changes_one_part_of_a_single_cell_and_reports_the_position() {
+        let mut canvas = GridCanvas::new(3, 1, Cell::default());
+        canvas.set(IVec2::new(1, 0), wide_cell().with_glyph('a'));
+        assert!(canvas.update(IVec2::new(1, 0), |cell| cell.with_foreground(BLUE)));
+        let updated = canvas_cell(&canvas, 1);
+        assert_eq!(updated.glyph(), 'a');
+        assert_eq!(updated.foreground(), BLUE);
+        assert_eq!(updated.background(), BLUE);
+        assert_eq!(updated.style(), CellStyle::UNDERLINE);
+        assert!(!canvas.update(IVec2::new(3, 0), |cell| cell));
+        assert!(!canvas.update(IVec2::new(-1, 0), |cell| cell));
+    }
+
+    #[test]
+    fn update_on_a_lead_changes_both_halves() {
+        let mut canvas = wide_canvas(6);
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        assert!(canvas.update(IVec2::new(1, 0), |cell| {
+            cell.with_foreground(Color::WHITE).with_effect(effect_id())
+        }));
+        assert_pair_at(&canvas, 1);
+        for x in [1, 2] {
+            assert_eq!(canvas_cell(&canvas, x).foreground(), Color::WHITE);
+            assert_eq!(canvas_cell(&canvas, x).effect(), Some(effect_id()));
+            assert_eq!(canvas_cell(&canvas, x).style(), CellStyle::UNDERLINE);
+        }
+        assert_eq!(canvas.grid.effect_cell_indices(), [1, 2]);
+    }
+
+    #[test]
+    fn update_on_a_continuation_shows_the_closure_the_lead_and_changes_both_halves() {
+        let mut canvas = wide_canvas(6);
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        let mut seen = None;
+        assert!(canvas.update(IVec2::new(2, 0), |cell| {
+            seen = Some((cell.glyph(), cell.width()));
+            cell.with_background(RED)
+        }));
+        assert_eq!(seen, Some((WIDE, CellWidth::WideLead)));
+        assert_pair_at(&canvas, 1);
+        assert_eq!(canvas_cell(&canvas, 1).background(), RED);
+        assert_eq!(canvas_cell(&canvas, 2).background(), RED);
+    }
+
+    #[test]
+    fn update_that_narrows_the_glyph_breaks_the_pair_like_a_set_at_the_lead() {
+        let mut updated = wide_canvas(6);
+        updated.set(IVec2::new(1, 0), wide_cell());
+        let mut written = updated.clone();
+        updated.update(IVec2::new(2, 0), |cell| cell.with_glyph('a'));
+        written.set(IVec2::new(1, 0), wide_cell().with_glyph('a'));
+        assert_eq!(updated.grid.cells(), written.grid.cells());
+        assert_eq!(canvas_cell(&updated, 1).width(), CellWidth::Single);
+        assert_eq!(canvas_cell(&updated, 2).width(), CellWidth::Single);
+        assert_eq!(canvas_cell(&updated, 2).glyph(), ' ');
+    }
+
+    #[test]
+    fn update_that_swaps_in_another_wide_glyph_keeps_one_whole_pair() {
+        let mut canvas = wide_canvas(6);
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        canvas.update(IVec2::new(1, 0), |cell| cell.with_glyph('字'));
+        assert_eq!(canvas_cell(&canvas, 1).glyph(), '字');
+        assert_eq!(canvas_cell(&canvas, 1).width(), CellWidth::WideLead);
+        assert_eq!(canvas_cell(&canvas, 2).width(), CellWidth::WideContinuation);
+    }
+
+    #[test]
+    fn set_effect_adds_and_removes_an_effect_and_keeps_the_cell_list_right() {
+        use crate::terminal::DrawTarget;
+
+        let mut canvas = canvas_with_built_effect_list();
+        assert!(canvas.set_effect(IVec2::new(3, 1), Some(effect_id())));
+        assert!(canvas.set_effect(IVec2::new(1, 0), Some(effect_id())));
+        assert_eq!(canvas.grid.effect_cell_indices(), [1, 7]);
+        assert!(canvas.set_effect(IVec2::new(1, 0), None));
+        assert_eq!(canvas.grid.effect_cell_indices(), [7]);
+        assert!(!canvas.set_effect(IVec2::new(4, 0), Some(effect_id())));
+        assert_eq!(canvas.grid.effect_cell_indices(), [7]);
+    }
+
+    #[test]
+    fn fill_effect_covers_the_part_of_a_shape_inside_the_grid() {
+        use crate::terminal::{CenteredShape, DrawTarget};
+
+        let mut canvas = canvas_with_built_effect_list();
+        canvas.set(IVec2::new(0, 0), marked_cell('q'));
+        let circle = CenteredShape::circle(IVec2::ZERO, 1.0);
+        canvas.fill_effect(circle, Some(effect_id()));
+        assert_eq!(canvas.grid.effect_cell_indices(), [0, 1, 4, 5]);
+        assert_eq!(canvas_cell(&canvas, 0).glyph(), 'q');
+        canvas.fill_effect(circle, None);
+        assert!(canvas.grid.effect_cell_indices().is_empty());
+    }
+
+    #[test]
+    fn update_checked_reports_a_position_outside_the_canvas() {
+        use crate::terminal::DrawTarget;
+
+        let mut canvas = GridCanvas::new(3, 2, Cell::default());
+        assert_eq!(
+            canvas.update_checked(IVec2::new(2, 1), |cell| cell.with_foreground(RED)),
+            Ok(())
+        );
+        let outside = || GridError::OutsideGrid {
+            position: IVec2::new(3, 0),
+            size: UVec2::new(3, 2),
+        };
+        assert_eq!(
+            canvas.update_checked(IVec2::new(3, 0), |cell| cell),
+            Err(outside())
+        );
+        assert_eq!(
+            DrawTarget::update_checked(&mut canvas, IVec2::new(3, 0), |cell| cell),
+            Err(outside())
+        );
+    }
+
+    #[test]
+    fn a_writer_update_on_half_a_pair_marks_both_halves_for_redraw() {
+        let mut world = World::new();
+        let entity = world.spawn(TerminalGrid::from(wide_canvas(12))).id();
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.set(IVec2::new(1, 0), wide_cell());
+                }
+            })
+            .expect("system runs");
+        world
+            .get_mut::<DirtyCells>(entity)
+            .expect("the require adds DirtyCells")
+            .mark_clean();
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    assert!(writer.update(IVec2::new(2, 0), |cell| cell.with_background(RED)));
+                    assert!(writer.set_effect(IVec2::new(1, 0), Some(effect_id())));
+                }
+            })
+            .expect("system runs");
+        let dirty = world.get::<DirtyCells>(entity).expect("DirtyCells exists");
+        assert_eq!(dirty.changed_indices(), Some([1, 2, 1, 2].as_slice()));
+        let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
+        assert_eq!(grid.effect_cell_indices(), [1, 2]);
     }
 }
