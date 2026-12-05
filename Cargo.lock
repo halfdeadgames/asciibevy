@@ -1232,7 +1232,7 @@ dependencies = [
 [[package]]
 name = "bevy_input_driver"
 version = "0.1.0"
-source = "git+https://github.com/halfdeadgames/bevy_input_driver#e42385766b70ef459268376156aa2eeb66f1f173"
+source = "git+https://github.com/halfdeadgames/bevy_input_driver#cacac5318b6a4eb5b3618df2c59262e910b0301a"
 dependencies = [
  "accesskit",
  "bevy",
