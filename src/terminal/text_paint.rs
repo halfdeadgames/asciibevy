@@ -57,16 +57,49 @@ pub struct TextHighlight {
     foreground: Option<Color>,
     background: Option<Color>,
     effect: Option<CellEffectId>,
+    style: CellStyle,
+    removed_style: CellStyle,
 }
 
 impl TextHighlight {
-    /// A highlight of `characters` that changes nothing until a color or an effect is added.
+    /// A highlight of `characters` that changes nothing until a color, a style, or an effect is
+    /// added.
     pub fn new(characters: Range<usize>) -> Self {
         Self {
             characters,
             foreground: None,
             background: None,
             effect: None,
+            style: CellStyle::NONE,
+            removed_style: CellStyle::NONE,
+        }
+    }
+
+    /// The same highlight that also adds the decorations of `style` (underline, strikethrough) to
+    /// every cell it covers, on top of the paint's own style change. Adding an empty style does
+    /// nothing.
+    ///
+    /// Where highlights overlap they apply in order, the latest last: each one takes its removed
+    /// decorations off the result so far and then adds its own. A decoration this highlight
+    /// adds is no longer in its removed part.
+    #[must_use]
+    pub fn with_style_added(self, style: CellStyle) -> Self {
+        Self {
+            style: self.style | style,
+            removed_style: self.removed_style.without(style),
+            ..self
+        }
+    }
+
+    /// The same highlight that also takes the decorations of `style` off every cell it covers
+    /// (for example to cancel an underline from a highlight around it). Removing an empty style
+    /// does nothing. A decoration this highlight removes is no longer in its added part.
+    #[must_use]
+    pub fn with_style_removed(self, style: CellStyle) -> Self {
+        Self {
+            style: self.style.without(style),
+            removed_style: self.removed_style | style,
+            ..self
         }
     }
 
@@ -115,6 +148,17 @@ impl TextHighlight {
     /// The per-cell effect the covered cells get, or `None` to keep the paint's.
     pub fn effect(&self) -> Option<CellEffectId> {
         self.effect
+    }
+
+    /// The decorations the covered cells get on top of their own, or an empty style for none.
+    pub fn style(&self) -> CellStyle {
+        self.style
+    }
+
+    /// The decorations the covered cells lose, or an empty style for none. They come off before
+    /// [`style`](Self::style) is added.
+    pub fn removed_style(&self) -> CellStyle {
+        self.removed_style
     }
 }
 
@@ -305,6 +349,8 @@ impl TextPaint {
         });
         let mut background = self.background;
         let mut effect = None;
+        let mut removed_style = CellStyle::NONE;
+        let mut added_style = CellStyle::NONE;
         if let Some(index) = placed.source_index {
             for highlight in self
                 .highlights
@@ -314,9 +360,15 @@ impl TextPaint {
                 foreground = highlight.foreground.or(foreground);
                 background = highlight.background.or(background);
                 effect = highlight.effect.or(effect);
+                // This highlight's edit comes after the edits so far: remove, then add.
+                removed_style |= highlight.removed_style;
+                added_style = added_style
+                    .without(highlight.removed_style)
+                    .union(highlight.style);
             }
         }
         let mut paint = self.cell_paint(foreground, background);
+        paint = paint.with_style_edited_after(removed_style, added_style);
         if let Some(effect) = effect {
             paint = paint.with_effect(effect);
         }

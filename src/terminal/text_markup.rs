@@ -6,8 +6,10 @@
 //! stays visible in the plain text exactly as written, so a typo shows on screen instead of
 //! vanishing, and parsing never panics.
 //!
-//! [`TextStyles`] holds the names a game defines: styles (a name for a [`CellPaint`]) and custom
-//! colors. The 147 CSS color names and hex colors need no setup.
+//! `[underline]` and `[strikethrough]` tags add those decorations to the tagged cells.
+//!
+//! [`TextStyles`] holds the names a game defines: styles (a name for a [`CellPaint`], with its
+//! colors and the decorations it adds) and custom colors. The 147 CSS color names and hex colors need no setup.
 //!
 //! An `[effect=...]` tag puts a per-cell effect on the tagged cells. It needs the effect store, so
 //! it works only through the [`StyledTextParser`] system parameter; [`TextStyles::parse`] shows it
@@ -19,7 +21,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 
 use super::{
     cell_effects::{CellEffectRegistry, CellEffects},
-    cell_style::CellEffectId,
+    cell_style::{CellEffectId, CellStyle},
     css_color_names::CSS_COLOR_NAMES,
     paint::CellPaint,
     text_paint::{TextHighlight, TextPaint, TypewriterReveal},
@@ -29,6 +31,8 @@ const COLOR_TAG: &str = "color";
 const BACKGROUND_TAG: &str = "background";
 const WAIT_TAG: &str = "wait";
 const EFFECT_TAG: &str = "effect";
+const UNDERLINE_TAG: &str = "underline";
+const STRIKETHROUGH_TAG: &str = "strikethrough";
 
 /// What was wrong with a tag that stayed in the text as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +104,9 @@ impl MarkupProblem {
 /// | --- | --- |
 /// | `[color=VALUE]...[/color]` | glyph color |
 /// | `[background=VALUE]...[/background]` | color behind the glyphs |
-/// | `[NAME]...[/NAME]` | a named style (its colors), else a color name (glyph color) |
+/// | `[underline]...[/underline]` | an underline under the glyphs |
+/// | `[strikethrough]...[/strikethrough]` | a line through the glyphs |
+/// | `[NAME]...[/NAME]` | a named style (its colors and decorations), else a color name |
 /// | `[wait=SECONDS]` | a typewriter pause at that spot; no closing tag |
 /// | `[effect=NAME P=V ...]...[/effect]` | a per-cell effect; only with a [`StyledTextParser`] |
 /// | `[/]` | closes the most recently opened tag |
@@ -110,6 +116,12 @@ impl MarkupProblem {
 /// `[effect=rainbow length=8 target=background]Sunblade[/effect]`. The text may not hold a `]`.
 /// Parsing it through [`TextStyles::parse`] (or [`StyledText::new`]) leaves the tag in the text as
 /// a bad tag and logs one warning that names [`StyledTextParser`].
+///
+/// The underline and strikethrough tags add their decoration to the cells' own style and to the
+/// paint's, so `[underline]` inside `[strikethrough]` gives both. A style with such a name that a
+/// [`TextStyles`] holds wins over the built-in tag, like a style beats a color name. Where tags
+/// overlap, the inner one applies last: each removes its decorations, then adds its own. A named
+/// style whose paint removes a decoration cancels it from the tags around it.
 ///
 /// A `VALUE` is a color name or hex `#rgb`, `#rrggbb`, or `#rrggbbaa`. Names ignore case, spaces,
 /// underscores, and hyphens, so `Alice Blue`, `alice_blue`, and `ALICEBLUE` are the same. A lone
@@ -201,9 +213,12 @@ impl StyledText {
 /// The names a game defines for styled text tags: styles and custom colors.
 ///
 /// Names ignore case, spaces, underscores, and hyphens. A style sets the glyph color and the
-/// background of its [`CellPaint`]; its inverted flag is ignored, because a [`TextHighlight`]
-/// cannot invert. Registering a style or color with the name of a CSS color logs a warning: the
-/// style wins in the shorthand `[name]`, and a custom color wins over the CSS color in every tag.
+/// background of its [`CellPaint`] and edits the decorations like the paint does: it adds the
+/// ones it adds, removes the ones it removes, and a set style removes every decoration and then
+/// adds its own. Its inverted flag is ignored, because a [`TextHighlight`] cannot invert.
+/// Registering a style or color with the name of a CSS color logs a warning: the style wins in the
+/// shorthand `[name]`, and a custom color wins over the CSS color in every tag. A style named
+/// `underline` or `strikethrough` also logs a warning, because it wins over the built-in tag.
 ///
 /// ```ignore
 /// fn setup_styles(mut styles: ResMut<TextStyles>) {
@@ -222,6 +237,9 @@ impl TextStyles {
     pub fn add(&mut self, name: impl Into<String>, paint: CellPaint) -> &mut Self {
         let key = normalized_name(&name.into());
         warn_when_css_name(&key, "style");
+        if matches!(key.as_str(), UNDERLINE_TAG | STRIKETHROUGH_TAG) {
+            warn!("the style name \"{key}\" hides the built-in [{key}] tag; the style is used");
+        }
         self.styles.insert(key, paint);
         self
     }
@@ -385,12 +403,60 @@ fn parse_seconds(value: &str) -> Option<f32> {
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
 }
 
-struct PendingHighlight {
-    start: usize,
-    end: Option<usize>,
+/// What one tag changes in the cells it covers. A new kind of change is a new field here, so
+/// `open_tag` keeps its signature.
+#[derive(Clone, Copy, Default)]
+struct HighlightChange {
     foreground: Option<Color>,
     background: Option<Color>,
     effect: Option<CellEffectId>,
+    style: CellStyle,
+    removed_style: CellStyle,
+}
+
+impl HighlightChange {
+    fn foreground(color: Color) -> Self {
+        Self {
+            foreground: Some(color),
+            ..Self::default()
+        }
+    }
+
+    fn background(color: Color) -> Self {
+        Self {
+            background: Some(color),
+            ..Self::default()
+        }
+    }
+
+    fn effect(effect: CellEffectId) -> Self {
+        Self {
+            effect: Some(effect),
+            ..Self::default()
+        }
+    }
+
+    fn style(style: CellStyle) -> Self {
+        Self {
+            style,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the change does nothing, so its highlight is left out.
+    fn is_empty(&self) -> bool {
+        self.foreground.is_none()
+            && self.background.is_none()
+            && self.effect.is_none()
+            && self.style.is_empty()
+            && self.removed_style.is_empty()
+    }
+}
+
+struct PendingHighlight {
+    start: usize,
+    end: Option<usize>,
+    change: HighlightChange,
 }
 
 struct OpenTag {
@@ -461,8 +527,10 @@ impl Parser<'_> {
     fn open_valued_tag(&mut self, key: &str, value: &str, tag_text: &str, position: usize) {
         match key {
             COLOR_TAG | BACKGROUND_TAG => match self.styles.resolve_color(value) {
-                Ok(color) if key == COLOR_TAG => self.open_tag(key, Some(color), None, None),
-                Ok(color) => self.open_tag(key, None, Some(color), None),
+                Ok(color) if key == COLOR_TAG => {
+                    self.open_tag(key, HighlightChange::foreground(color));
+                }
+                Ok(color) => self.open_tag(key, HighlightChange::background(color)),
                 Err(kind) => self.keep_literal(tag_text, kind, position),
             },
             WAIT_TAG => match parse_seconds(value) {
@@ -485,7 +553,7 @@ impl Parser<'_> {
         match tags.registry.parse(value) {
             Ok(effect) => {
                 let id = tags.store.add(effect);
-                self.open_tag(EFFECT_TAG, None, None, Some(id));
+                self.open_tag(EFFECT_TAG, HighlightChange::effect(id));
             }
             Err(error) => self.keep_literal_with_detail(
                 tag_text,
@@ -500,26 +568,29 @@ impl Parser<'_> {
         if key.is_empty() {
             self.keep_literal(tag_text, MarkupProblemKind::UnknownTag, position);
         } else if let Some(paint) = self.styles.styles.get(key) {
-            self.open_tag(
-                key,
-                paint.foreground_color(),
-                paint.background_color(),
-                None,
-            );
+            let (removed_style, style) = paint
+                .style_edit()
+                .unwrap_or((CellStyle::NONE, CellStyle::NONE));
+            let change = HighlightChange {
+                foreground: paint.foreground_color(),
+                background: paint.background_color(),
+                style,
+                removed_style,
+                ..HighlightChange::default()
+            };
+            self.open_tag(key, change);
+        } else if key == UNDERLINE_TAG {
+            self.open_tag(key, HighlightChange::style(CellStyle::UNDERLINE));
+        } else if key == STRIKETHROUGH_TAG {
+            self.open_tag(key, HighlightChange::style(CellStyle::STRIKETHROUGH));
         } else if let Some(color) = self.styles.color_for_key(key) {
-            self.open_tag(key, Some(color), None, None);
+            self.open_tag(key, HighlightChange::foreground(color));
         } else {
             self.keep_literal(tag_text, MarkupProblemKind::UnknownName, position);
         }
     }
 
-    fn open_tag(
-        &mut self,
-        key: &str,
-        foreground: Option<Color>,
-        background: Option<Color>,
-        effect: Option<CellEffectId>,
-    ) {
+    fn open_tag(&mut self, key: &str, change: HighlightChange) {
         self.open.push(OpenTag {
             key: key.to_owned(),
             highlight: self.highlights.len(),
@@ -527,9 +598,7 @@ impl Parser<'_> {
         self.highlights.push(PendingHighlight {
             start: self.plain_count,
             end: None,
-            foreground,
-            background,
-            effect,
+            change,
         });
     }
 
@@ -585,21 +654,20 @@ impl Parser<'_> {
             .filter_map(|pending| {
                 let end = pending.end.unwrap_or(plain_count);
                 let characters: Range<usize> = pending.start..end;
-                if characters.is_empty()
-                    || (pending.foreground.is_none()
-                        && pending.background.is_none()
-                        && pending.effect.is_none())
-                {
+                let change = pending.change;
+                if characters.is_empty() || change.is_empty() {
                     return None;
                 }
-                let mut highlight = TextHighlight::new(characters);
-                if let Some(foreground) = pending.foreground {
+                let mut highlight = TextHighlight::new(characters)
+                    .with_style_removed(change.removed_style)
+                    .with_style_added(change.style);
+                if let Some(foreground) = change.foreground {
                     highlight = highlight.with_foreground(foreground);
                 }
-                if let Some(background) = pending.background {
+                if let Some(background) = change.background {
                     highlight = highlight.with_background(background);
                 }
-                if let Some(effect) = pending.effect {
+                if let Some(effect) = change.effect {
                     highlight = highlight.with_effect(effect);
                 }
                 Some(highlight)
@@ -702,6 +770,230 @@ mod tests {
             ranges(&text),
             [(4..11, Some(Color::BLACK), Some(Color::WHITE))]
         );
+    }
+
+    fn styles_of(text: &StyledText) -> Vec<(Range<usize>, CellStyle)> {
+        text.highlights()
+            .iter()
+            .map(|highlight| (highlight.characters().clone(), highlight.style()))
+            .collect()
+    }
+
+    fn style_at(canvas: &GridCanvas, x: i32) -> CellStyle {
+        canvas
+            .get(IVec2::new(x, 0))
+            .map_or(CellStyle::NONE, |cell| cell.style())
+    }
+
+    #[test]
+    fn the_underline_and_strikethrough_tags_add_their_decoration() {
+        let text = StyledText::new("a[underline]b[/underline]c[strikethrough]d[/strikethrough]");
+        assert_eq!(text.plain_text(), "abcd");
+        assert!(text.problems().is_empty());
+        assert_eq!(
+            styles_of(&text),
+            [
+                (1..2, CellStyle::UNDERLINE),
+                (3..4, CellStyle::STRIKETHROUGH)
+            ]
+        );
+        let mut canvas = GridCanvas::new(4, 1, Cell::new(' ', Color::WHITE, Color::BLACK));
+        canvas.write_text(IVec2::ZERO, text.plain_text(), text.paint(Color::WHITE));
+        let drawn: Vec<CellStyle> = (0..4).map(|x| style_at(&canvas, x)).collect();
+        assert_eq!(
+            drawn,
+            [
+                CellStyle::NONE,
+                CellStyle::UNDERLINE,
+                CellStyle::NONE,
+                CellStyle::STRIKETHROUGH
+            ]
+        );
+    }
+
+    #[test]
+    fn a_style_only_highlight_is_kept_and_a_color_leaves_the_style_empty() {
+        let text = StyledText::new("[underline]a[/underline][red]b[/red]");
+        assert_eq!(text.highlights().len(), 2);
+        assert_eq!(
+            text.highlights()
+                .first()
+                .and_then(TextHighlight::foreground),
+            None
+        );
+        assert_eq!(
+            text.highlights().get(1).map(TextHighlight::style),
+            Some(CellStyle::NONE)
+        );
+    }
+
+    #[test]
+    fn style_tags_nest_with_color_tags_and_with_each_other() {
+        let text =
+            StyledText::new("[red][underline]a[strikethrough]b[/strikethrough][/underline]c");
+        assert!(text.problems().is_empty());
+        let mut canvas = GridCanvas::new(3, 1, Cell::new(' ', Color::WHITE, Color::BLACK));
+        canvas.write_text(IVec2::ZERO, text.plain_text(), text.paint(Color::WHITE));
+        assert_eq!(style_at(&canvas, 0), CellStyle::UNDERLINE);
+        assert_eq!(
+            style_at(&canvas, 1),
+            CellStyle::UNDERLINE | CellStyle::STRIKETHROUGH
+        );
+        assert_eq!(style_at(&canvas, 2), CellStyle::NONE);
+        let red = css_color_of(css::RED);
+        let colors: Vec<Color> = (0..3)
+            .map(|x| {
+                canvas
+                    .get(IVec2::new(x, 0))
+                    .map_or(Color::NONE, |cell| cell.foreground())
+            })
+            .collect();
+        assert_eq!(colors, [red, red, red]);
+    }
+
+    #[test]
+    fn a_style_tag_nests_with_an_effect_tag() {
+        let mut world = world_with_effects();
+        let text = parse_with_parser(
+            &mut world,
+            "[underline][effect=pulse period=2]ab[/effect][/underline]",
+        );
+        assert!(text.problems().is_empty());
+        let mut canvas = GridCanvas::new(2, 1, Cell::new(' ', Color::WHITE, Color::BLACK));
+        canvas.write_text(IVec2::ZERO, text.plain_text(), text.paint(Color::WHITE));
+        for x in 0..2 {
+            assert_eq!(style_at(&canvas, x), CellStyle::UNDERLINE);
+            assert!(
+                canvas
+                    .get(IVec2::new(x, 0))
+                    .is_some_and(|cell| cell.effect().is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn a_named_style_carries_its_decoration() {
+        let mut styles = TextStyles::default();
+        styles.add(
+            "link",
+            CellPaint::foreground(Color::BLACK).with_style(CellStyle::UNDERLINE),
+        );
+        styles.add(
+            "more",
+            CellPaint::default().with_style_added(CellStyle::STRIKETHROUGH),
+        );
+        styles.add(
+            "less",
+            CellPaint::default().with_style_removed(CellStyle::UNDERLINE),
+        );
+        let text = styles.parse("[link]a[/link][more]b[/more][less]c[/less]");
+        assert!(text.problems().is_empty());
+        assert_eq!(
+            text.highlights().first().map(TextHighlight::style),
+            Some(CellStyle::UNDERLINE)
+        );
+        assert_eq!(
+            text.highlights().get(1).map(TextHighlight::style),
+            Some(CellStyle::STRIKETHROUGH)
+        );
+        assert_eq!(
+            text.highlights().first().map(TextHighlight::removed_style),
+            Some(CellStyle::STRIKETHROUGH),
+            "a set style removes every other decoration, and the one it sets only once"
+        );
+        let removing = text.highlights().get(2);
+        assert_eq!(
+            removing.map(TextHighlight::removed_style),
+            Some(CellStyle::UNDERLINE)
+        );
+        assert_eq!(removing.map(TextHighlight::style), Some(CellStyle::NONE));
+        assert_eq!(text.highlights().len(), 3);
+    }
+
+    #[test]
+    fn an_inner_removing_style_cancels_the_outer_underline() {
+        let mut styles = TextStyles::default();
+        styles.add(
+            "plain",
+            CellPaint::default().with_style_removed(CellStyle::UNDERLINE),
+        );
+        let text = styles.parse("[underline]x [plain]y[/plain][/underline]");
+        assert!(text.problems().is_empty());
+        let mut canvas = GridCanvas::new(3, 1, Cell::new(' ', Color::WHITE, Color::BLACK));
+        canvas.write_text(IVec2::ZERO, text.plain_text(), text.paint(Color::WHITE));
+        assert_eq!(style_at(&canvas, 0), CellStyle::UNDERLINE);
+        assert_eq!(style_at(&canvas, 1), CellStyle::UNDERLINE);
+        assert_eq!(style_at(&canvas, 2), CellStyle::NONE);
+    }
+
+    #[test]
+    fn a_user_style_named_underline_wins_over_the_built_in_tag() {
+        let mut styles = TextStyles::default();
+        styles.add("Underline", CellPaint::foreground(Color::BLACK));
+        let text = styles.parse("[underline]a[/underline]");
+        assert_eq!(styles_of(&text), [(0..1, CellStyle::NONE)]);
+        assert_eq!(
+            text.highlights()
+                .first()
+                .and_then(TextHighlight::foreground),
+            Some(Color::BLACK)
+        );
+    }
+
+    #[test]
+    fn adding_or_removing_an_empty_style_does_nothing() {
+        let plain = TextHighlight::new(0..1);
+        let same = plain
+            .clone()
+            .with_style_added(CellStyle::NONE)
+            .with_style_removed(CellStyle::NONE);
+        assert_eq!(plain, same);
+    }
+
+    #[test]
+    fn a_span_style_adds_to_the_paints_style_change_instead_of_replacing_it() {
+        let text = StyledText::new("[underline]ab[/underline]cd");
+        let base = TextPaint::solid(Color::WHITE).with_style(CellStyle::STRIKETHROUGH);
+        let mut canvas = GridCanvas::new(4, 1, Cell::new(' ', Color::WHITE, Color::BLACK));
+        canvas.write_text(IVec2::ZERO, text.plain_text(), text.paint(base));
+        let both = CellStyle::UNDERLINE | CellStyle::STRIKETHROUGH;
+        let drawn: Vec<CellStyle> = (0..4).map(|x| style_at(&canvas, x)).collect();
+        assert_eq!(
+            drawn,
+            [
+                both,
+                both,
+                CellStyle::STRIKETHROUGH,
+                CellStyle::STRIKETHROUGH
+            ]
+        );
+    }
+
+    #[test]
+    fn a_span_style_over_a_removing_paint_removes_first_and_then_adds() {
+        let text = StyledText::new("[underline]a[/underline]b");
+        let base = TextPaint::solid(Color::WHITE).with_style_removed(CellStyle::UNDERLINE);
+        let underlined =
+            Cell::new(' ', Color::WHITE, Color::BLACK).with_style(CellStyle::UNDERLINE);
+        let mut canvas = GridCanvas::new(2, 1, underlined);
+        canvas.write_text(IVec2::ZERO, text.plain_text(), text.paint(base));
+        assert_eq!(style_at(&canvas, 0), CellStyle::UNDERLINE);
+        assert_eq!(style_at(&canvas, 1), CellStyle::NONE);
+    }
+
+    #[test]
+    fn unclosed_and_mismatched_style_tags_are_reported_like_other_tags() {
+        let open = StyledText::new("ab[underline]cd");
+        assert!(open.problems().is_empty());
+        assert_eq!(styles_of(&open), [(2..4, CellStyle::UNDERLINE)]);
+        let stray = StyledText::new("a[/underline]b");
+        assert_eq!(stray.plain_text(), "a[/underline]b");
+        assert_eq!(kinds(&stray), [MarkupProblemKind::UnmatchedClose]);
+        let wrong = StyledText::new("[underline]a[/strikethrough]b");
+        assert_eq!(kinds(&wrong), [MarkupProblemKind::UnmatchedClose]);
+        let valued = StyledText::new("[underline=1]a[/underline]");
+        assert_eq!(kinds(&valued).first(), Some(&MarkupProblemKind::UnknownTag));
+        assert!(valued.highlights().is_empty());
     }
 
     #[test]

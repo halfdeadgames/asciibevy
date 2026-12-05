@@ -34,12 +34,18 @@ pub struct CellPaint {
     effect: Option<EffectChange>,
 }
 
+/// Every decoration a cell style can hold today. A set style removes all of these first.
+const ALL_DECORATIONS: CellStyle = CellStyle::UNDERLINE.union(CellStyle::STRIKETHROUGH);
+
 /// What a paint does to a cell's style when it names one. The last call on a paint wins.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 enum StyleChange {
     Set(CellStyle),
     Add(CellStyle),
     Remove(CellStyle),
+    /// Takes the first decorations off, then puts the second ones on. Only text highlights make
+    /// this, when they add decorations to a paint that removes some.
+    RemoveThenAdd(CellStyle, CellStyle),
 }
 
 /// What a paint does to a cell's per-cell effect when it names one.
@@ -179,6 +185,48 @@ impl CellPaint {
         }
     }
 
+    /// The decorations this paint takes off and then puts on a cell, as `(removed, added)`, or
+    /// `None` when it keeps the cell's style. A set style removes every decoration and then adds
+    /// its own. A named style in styled text uses this to carry its decorations.
+    pub(super) const fn style_edit(&self) -> Option<(CellStyle, CellStyle)> {
+        match self.style {
+            Some(StyleChange::Set(style)) => Some((ALL_DECORATIONS, style)),
+            Some(StyleChange::Add(style)) => Some((CellStyle::NONE, style)),
+            Some(StyleChange::Remove(style)) => Some((style, CellStyle::NONE)),
+            Some(StyleChange::RemoveThenAdd(removed, added)) => Some((removed, added)),
+            None => None,
+        }
+    }
+
+    /// The same paint that, after its own style change, also takes the decorations of `removed`
+    /// off each cell and then puts the decorations of `added` on. With both empty the paint is
+    /// unchanged.
+    pub(super) const fn with_style_edited_after(
+        self,
+        removed: CellStyle,
+        added: CellStyle,
+    ) -> Self {
+        if removed.is_empty() && added.is_empty() {
+            return self;
+        }
+        let change = match self.style {
+            None => StyleChange::RemoveThenAdd(removed, added),
+            Some(StyleChange::Set(own)) => StyleChange::Set(own.without(removed).union(added)),
+            Some(StyleChange::Add(own)) => {
+                StyleChange::RemoveThenAdd(removed, own.without(removed).union(added))
+            }
+            Some(StyleChange::Remove(own)) => StyleChange::RemoveThenAdd(own.union(removed), added),
+            Some(StyleChange::RemoveThenAdd(own_removed, own_added)) => StyleChange::RemoveThenAdd(
+                own_removed.union(removed),
+                own_added.without(removed).union(added),
+            ),
+        };
+        Self {
+            style: Some(change),
+            ..self
+        }
+    }
+
     /// The foreground color this paint sets, or `None` when it keeps the cell's.
     #[must_use]
     pub const fn foreground_color(&self) -> Option<Color> {
@@ -222,6 +270,9 @@ impl CellPaint {
             Some(StyleChange::Set(style)) => painted = painted.with_style(style),
             Some(StyleChange::Add(style)) => painted = painted.with_style_added(style),
             Some(StyleChange::Remove(style)) => painted = painted.with_style_removed(style),
+            Some(StyleChange::RemoveThenAdd(removed, added)) => {
+                painted = painted.with_style_removed(removed).with_style_added(added);
+            }
             None => {}
         }
         match self.effect {
@@ -364,6 +415,40 @@ mod tests {
             .with_style_removed(CellStyle::UNDERLINE)
             .apply(underlined, None);
         assert!(removed_last.style().is_empty());
+    }
+
+    #[test]
+    fn also_adding_a_style_keeps_the_paints_own_change() {
+        let underlined = base().with_style(CellStyle::UNDERLINE);
+        let kept =
+            CellPaint::default().with_style_edited_after(CellStyle::NONE, CellStyle::STRIKETHROUGH);
+        let painted = kept.apply(underlined, None);
+        assert_eq!(painted.style().bits(), 0b11);
+        let set = CellPaint::default()
+            .with_style(CellStyle::UNDERLINE)
+            .with_style_edited_after(CellStyle::NONE, CellStyle::STRIKETHROUGH)
+            .apply(base(), None);
+        assert_eq!(set.style().bits(), 0b11);
+        let removed = CellPaint::default()
+            .with_style_removed(CellStyle::UNDERLINE)
+            .with_style_edited_after(CellStyle::NONE, CellStyle::STRIKETHROUGH)
+            .apply(underlined, None);
+        assert_eq!(removed.style(), CellStyle::STRIKETHROUGH);
+        let taken = kept
+            .with_style_edited_after(CellStyle::STRIKETHROUGH, CellStyle::NONE)
+            .apply(underlined, None);
+        assert_eq!(taken.style(), CellStyle::UNDERLINE);
+        assert_eq!(
+            kept.style_edit(),
+            Some((CellStyle::NONE, CellStyle::STRIKETHROUGH))
+        );
+        assert_eq!(
+            CellPaint::default()
+                .with_style_removed(CellStyle::UNDERLINE)
+                .style_edit(),
+            Some((CellStyle::UNDERLINE, CellStyle::NONE))
+        );
+        assert_eq!(CellPaint::default().style_edit(), None);
     }
 
     #[test]

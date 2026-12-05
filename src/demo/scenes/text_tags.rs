@@ -1,6 +1,8 @@
 //! Text tags: colored, highlighted, and paused text written from tags in one string.
 //!
-//! Mocks three caller tasks. S1 (dialogue box): a placeholder portrait panel, the speaker's name in
+//! Mocks four caller tasks. T1 (menu hotkeys): a menu line under the loot line whose hotkey letters
+//! are underlined with `[underline]` and whose sold-out entry is struck through with
+//! `[strikethrough]`. S1 (dialogue box): a placeholder portrait panel, the speaker's name in
 //! gold, and typewriter text that highlights a key word and pauses at a `[wait]` spot; Space
 //! restarts the reveal. R1 (map window and HUD): a message log of five lines with red names and
 //! yellow numbers, plus a line whose bad tag stays visible as text. R2 (targeting and effects): a
@@ -37,6 +39,7 @@ const LOG_BOX: CellRectangle = CellRectangle::new(0, 9, 40, 7);
 const PORTRAIT_LABEL: IVec2 = IVec2::new(6, 3);
 const DIALOGUE_POSITION: IVec2 = IVec2::new(20, 1);
 const LOOT_POSITION: IVec2 = IVec2::new(20, 4);
+const MENU_POSITION: IVec2 = IVec2::new(20, 6);
 const DIALOGUE_WIDTH: u32 = 58;
 const LOG_LABEL: IVec2 = IVec2::new(2, 8);
 const LOG_FIRST_LINE: IVec2 = IVec2::new(2, 10);
@@ -60,6 +63,10 @@ const BAD_TAG_MARKUP: &str = "A bad tag stays visible: [colr=red]oops[/colr]";
 const LOOT_MARKUP: &str = "You found the [effect=rainbow length=8 speed=4 target=background]\
                            [black]Sunblade[/black][/effect]!";
 
+/// Menu entries with the hotkey letter underlined, and a struck-through entry that is sold out.
+const MENU_MARKUP: &str = "[underline]O[/underline]pen   [underline]T[/underline]alk   \
+                           [strikethrough]Buy[/strikethrough]";
+
 /// The time of the dialogue reveal, in seconds. Saved, so a load shows the same characters.
 #[derive(Component, Reflect, Default, Debug, PartialEq)]
 #[reflect(Component, Default)]
@@ -79,6 +86,7 @@ struct SceneText {
     log_lines: Vec<StyledText>,
     bad_tag_line: StyledText,
     loot_line: StyledText,
+    menu_line: StyledText,
 }
 
 impl SceneText {
@@ -99,6 +107,7 @@ impl SceneText {
                 .collect(),
             bad_tag_line: parser.parse(BAD_TAG_MARKUP),
             loot_line: parser.parse(LOOT_MARKUP),
+            menu_line: parser.parse(MENU_MARKUP),
         }
     }
 }
@@ -196,6 +205,13 @@ fn draw_scene(target: &mut impl DrawTarget, scene_text: &SceneText, seconds: f32
     target.write_styled_wrapped_text(
         LOOT_POSITION,
         &scene_text.loot_line,
+        WrapRules::width(DIALOGUE_WIDTH),
+        TEXT_COLOR,
+    );
+
+    target.write_styled_wrapped_text(
+        MENU_POSITION,
+        &scene_text.menu_line,
         WrapRules::width(DIALOGUE_WIDTH),
         TEXT_COLOR,
     );

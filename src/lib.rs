@@ -178,7 +178,9 @@
 //! | --- | --- |
 //! | `[color=VALUE]...[/color]` | glyph color |
 //! | `[background=VALUE]...[/background]` | color behind the glyphs |
-//! | `[NAME]...[/NAME]` | a named style, else a color name (glyph color) |
+//! | `[underline]...[/underline]` | an underline under the glyphs |
+//! | `[strikethrough]...[/strikethrough]` | a line through the glyphs |
+//! | `[NAME]...[/NAME]` | a named style (colors and decorations), else a color name |
 //! | `[wait=SECONDS]` | a typewriter pause at that spot |
 //! | `[effect=NAME P=V ...]...[/effect]` | a per-cell effect; parse with [`StyledTextParser`] |
 //! | `[/]` | closes the most recently opened tag |
