@@ -467,6 +467,7 @@ fn drawn_cells_value(
     arguments: &DrawnCellsArguments,
     grids: &DrawnCellsGrids,
     zones: &Query<CellEffectZoneData>,
+    cell_effects: &CellEffects,
 ) -> Result<Value, String> {
     let part = arguments.part.as_deref().unwrap_or("glyphs");
     if !DRAWN_CELLS_PARTS.contains(&part) {
@@ -515,6 +516,7 @@ fn drawn_cells_value(
     }
     let cells = drawn_cells(
         zones,
+        cell_effects,
         entity,
         grid,
         map_view.map(MapView::origin),
@@ -541,13 +543,20 @@ fn drawn_cells_value(
 }
 
 /// Driver check `drawn_cells`: the cells of a row range as drawn after cell effects, recomputed
-/// from the running zones. Whole-layer shader effects (`LayerEffect`) are not included.
+/// from the running zones and the effects that cells carry. Whole-layer shader effects
+/// (`LayerEffect`) are not included.
 fn drawn_cells_check(
     In(arguments): In<DrawnCellsArguments>,
     grids: DrawnCellsGrids,
     zones: Query<CellEffectZoneData>,
+    cell_effects: Res<CellEffects>,
 ) -> Result<Value> {
-    Ok(drawn_cells_value(&arguments, &grids, &zones)?)
+    Ok(drawn_cells_value(
+        &arguments,
+        &grids,
+        &zones,
+        &cell_effects,
+    )?)
 }
 
 /// BRP method `game/drawn_cells`: the same as the check, with the arguments as the parameters.
@@ -555,6 +564,7 @@ fn drawn_cells_method(
     In(parameters): In<Option<Value>>,
     grids: DrawnCellsGrids,
     zones: Query<CellEffectZoneData>,
+    cell_effects: Res<CellEffects>,
 ) -> BrpResult {
     let invalid_params = |message: String| BrpError {
         code: error_codes::INVALID_PARAMS,
@@ -568,7 +578,7 @@ fn drawn_cells_method(
                  \"length\"?, \"part\"?}}"
             ))
         })?;
-    drawn_cells_value(&arguments, &grids, &zones).map_err(invalid_params)
+    drawn_cells_value(&arguments, &grids, &zones, &cell_effects).map_err(invalid_params)
 }
 
 #[derive(Deserialize)]

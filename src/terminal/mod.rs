@@ -49,9 +49,9 @@ use bevy_save_state::SaveStateAppExt;
 
 pub use camera_framing::{MapAlignment, MapFraming, snap_to_pixels};
 pub use cell_effects::{
-    CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, EffectContext,
-    EffectParameters, EffectSpecification, ParameterKind, ParameterSpecification, ParameterValue,
-    ZoneShape,
+    CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellEffects,
+    EffectContext, EffectParameters, EffectSpecification, ParameterKind, ParameterSpecification,
+    ParameterValue, ZoneShape,
 };
 pub use cell_layout::{GridCellSize, PlacedAtCell, StackCellFont};
 pub use cell_style::{CellEffectId, CellStyle, CellWidth, WideCharacters};
@@ -93,7 +93,7 @@ pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
     WrappedLine,
 };
-pub use text_markup::{MarkupProblem, MarkupProblemKind, StyledText, TextStyles};
+pub use text_markup::{MarkupProblem, MarkupProblemKind, StyledText, StyledTextParser, TextStyles};
 pub use text_overlay::TextOverlay;
 pub use text_paint::{
     GradientSpan, TextForeground, TextHighlight, TextPaint, TextPaintError, TypewriterReveal,

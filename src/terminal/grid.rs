@@ -8,7 +8,10 @@
 
 use std::{
     ops::Range,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use bevy::{
@@ -285,6 +288,53 @@ pub struct TerminalGrid {
     /// Not saved: a loaded grid gets a fresh serial from `GridSerial::default`.
     #[reflect(ignore)]
     serial: GridSerial,
+    /// Not saved: a loaded grid starts with an empty, unbuilt list and builds it from its cells on
+    /// first use.
+    #[reflect(ignore)]
+    effect_cells: EffectCellList,
+}
+
+/// The row-major indices, ascending, of the cells that carry a per-cell effect, so running the
+/// effects each frame never scans the whole grid.
+///
+/// It is built from the cells the first time it is read and then kept in step by every write
+/// ([`TerminalGrid::apply_edit`]). A grid whose cells were replaced as a whole (a resize, a
+/// savestate load, or `*grid = other`) holds a fresh list that is not built yet, so it can never
+/// describe cells that are gone. A clone copies the list along with the cells.
+#[derive(Clone, Debug, Default)]
+struct EffectCellList(OnceLock<Vec<usize>>);
+
+impl EffectCellList {
+    /// The indices, built from `cells` on the first call.
+    fn indices(&self, cells: &[Cell]) -> &[usize] {
+        self.0.get_or_init(|| {
+            cells
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| cell.effect().is_some())
+                .map(|(index, _)| index)
+                .collect()
+        })
+    }
+
+    /// Keeps a built list in step with one cell that did (`had_effect`) or did not carry an effect
+    /// and now does (`has_effect`) or does not. A list that is not built yet needs no update,
+    /// because it will be built from the cells.
+    fn record(&mut self, index: usize, had_effect: bool, has_effect: bool) {
+        if had_effect == has_effect {
+            return;
+        }
+        let Some(list) = self.0.get_mut() else {
+            return;
+        };
+        match list.binary_search(&index) {
+            Ok(position) if !has_effect => {
+                list.remove(position);
+            }
+            Err(position) if has_effect => list.insert(position, index),
+            _ => {}
+        }
+    }
 }
 
 /// Tells grids apart for the drawing code: every grid that is built or cloned gets a number no
@@ -321,6 +371,7 @@ impl Clone for TerminalGrid {
             cells: self.cells.clone(),
             wide_characters: self.wide_characters,
             serial: GridSerial::next(),
+            effect_cells: self.effect_cells.clone(),
         }
     }
 }
@@ -441,7 +492,14 @@ impl TerminalGrid {
             cells: vec![fill.with_width(CellWidth::Single); cell_count],
             wide_characters: WideCharacters::OneCell,
             serial: GridSerial::next(),
+            effect_cells: EffectCellList::default(),
         }
+    }
+
+    /// The row-major indices, ascending, of the cells that carry a per-cell effect. Kept in step
+    /// with every write, so reading it costs nothing per frame.
+    pub(super) fn effect_cell_indices(&self) -> &[usize] {
+        self.effect_cells.indices(&self.cells)
     }
 
     /// Whether characters that Unicode lists as two columns wide take two cells on this grid. It
@@ -500,7 +558,10 @@ impl TerminalGrid {
     pub(super) fn apply_edit(&mut self, edit: &PlannedEdit) {
         for &(index, cell) in edit.writes() {
             if let Some(slot) = self.cells.get_mut(index) {
+                let had_effect = slot.effect().is_some();
                 *slot = cell;
+                self.effect_cells
+                    .record(index, had_effect, cell.effect().is_some());
             }
         }
     }
@@ -673,12 +734,14 @@ impl TerminalGrid {
         self.width = width;
         self.height = height;
         self.cells = cells;
+        self.effect_cells = EffectCellList::default();
     }
 
     /// Breaks the length invariant the way a savestate load could.
     #[cfg(test)]
     pub(super) fn truncate_cells_for_test(&mut self) {
         self.cells.pop();
+        self.effect_cells = EffectCellList::default();
     }
 
     /// The row-major index of `position`, or `None` when it is negative or outside the grid.
@@ -1977,5 +2040,104 @@ mod tests {
             .expect("the old shape deserializes");
         let loaded = Cell::from_reflect(partial.as_ref()).expect("missing fields take defaults");
         assert_eq!(loaded, original);
+    }
+
+    fn effect_id() -> CellEffectId {
+        CellEffectId::from_index(2).expect("index 2 fits")
+    }
+
+    fn effect_cell(glyph: char) -> Cell {
+        marked_cell(glyph).with_effect(effect_id())
+    }
+
+    /// A 4 by 2 canvas whose effect cell list is already built, so later writes must keep it right.
+    fn canvas_with_built_effect_list() -> GridCanvas {
+        let canvas = GridCanvas::new(4, 2, Cell::default());
+        assert!(canvas.grid.effect_cell_indices().is_empty());
+        canvas
+    }
+
+    #[test]
+    fn the_effect_cell_list_follows_writes_and_overwrites() {
+        let mut canvas = canvas_with_built_effect_list();
+        canvas.set(IVec2::new(3, 1), effect_cell('a'));
+        canvas.set(IVec2::new(1, 0), effect_cell('b'));
+        assert_eq!(canvas.grid.effect_cell_indices(), [1, 7]);
+        canvas.set(IVec2::new(1, 0), effect_cell('c'));
+        assert_eq!(canvas.grid.effect_cell_indices(), [1, 7], "no duplicates");
+        canvas.set(IVec2::new(1, 0), marked_cell('d'));
+        assert_eq!(canvas.grid.effect_cell_indices(), [7]);
+        canvas.write_text(IVec2::new(3, 1), "x", CellPaint::default().without_effect());
+        assert!(canvas.grid.effect_cell_indices().is_empty());
+        canvas.write_text(
+            IVec2::new(0, 0),
+            "yz",
+            CellPaint::default().with_effect(effect_id()),
+        );
+        assert_eq!(canvas.grid.effect_cell_indices(), [0, 1]);
+    }
+
+    #[test]
+    fn a_writer_keeps_the_effect_cell_list_current() {
+        let mut world = World::new();
+        let entity = spawn_clean_grid(&mut world, 3, 2);
+        let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
+        assert!(grid.effect_cell_indices().is_empty());
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.set(IVec2::new(2, 1), effect_cell('x'));
+                    writer.set(IVec2::new(0, 0), effect_cell('y'));
+                }
+            })
+            .expect("system runs");
+        let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
+        assert_eq!(grid.effect_cell_indices(), [0, 5]);
+    }
+
+    #[test]
+    fn filling_and_scrolling_keep_the_effect_cell_list_right() {
+        use crate::terminal::{CellRectangle, DrawTarget};
+
+        let mut canvas = canvas_with_built_effect_list();
+        canvas.fill_rectangle(
+            CellRectangle::new(0, 0, 2, 1),
+            'f',
+            CellPaint::default().with_effect(effect_id()),
+        );
+        assert_eq!(canvas.grid.effect_cell_indices(), [0, 1]);
+        canvas.set(IVec2::new(3, 1), effect_cell('e'));
+        // Everything moves one column right: the two filled cells follow, and the cell in the last
+        // column falls off the grid.
+        canvas.scroll(IVec2::new(1, 0), Cell::default());
+        assert_eq!(canvas.grid.effect_cell_indices(), [1, 2]);
+    }
+
+    #[test]
+    fn resizing_rebuilds_the_effect_cell_list_for_the_new_cells() {
+        let mut canvas = canvas_with_built_effect_list();
+        canvas.set(IVec2::new(3, 1), effect_cell('a'));
+        canvas.resize_shifted(5, 2, IVec2::new(1, 0), Cell::default());
+        assert_eq!(canvas.grid.effect_cell_indices(), [9]);
+        canvas.resize(2, 2, Cell::default());
+        assert!(canvas.grid.effect_cell_indices().is_empty());
+    }
+
+    #[test]
+    fn a_clone_a_loaded_grid_and_a_replacement_each_have_their_own_right_list() {
+        use bevy::reflect::FromReflect;
+
+        let mut canvas = canvas_with_built_effect_list();
+        canvas.set(IVec2::new(2, 1), effect_cell('a'));
+        let mut grid = TerminalGrid::from(canvas);
+        assert_eq!(grid.effect_cell_indices(), [6]);
+        assert_eq!(grid.clone().effect_cell_indices(), [6]);
+        // A savestate load builds the grid from reflected fields; the list is not one of them.
+        let loaded = TerminalGrid::from_reflect(&grid).expect("the grid rebuilds from reflection");
+        assert_eq!(loaded.effect_cell_indices(), [6]);
+        grid = TerminalGrid::from(GridCanvas::new(4, 2, Cell::default()));
+        assert!(grid.effect_cell_indices().is_empty());
+        let filled = TerminalGrid::new(2, 1, effect_cell('f'));
+        assert_eq!(filled.effect_cell_indices(), [0, 1]);
     }
 }

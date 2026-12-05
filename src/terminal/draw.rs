@@ -647,14 +647,7 @@ pub trait DrawTarget: sealed::Sealed {
                 continue;
             };
             let color = gradient.sample(gradient_position(rectangle, direction, position));
-            let painted = match part {
-                CellColorPart::Foreground => cell.with_foreground(color),
-                CellColorPart::Background => cell.with_background(color),
-                CellColorPart::ForegroundAndBackground => {
-                    cell.with_foreground(color).with_background(color)
-                }
-            };
-            self.set(position, painted);
+            self.set(position, part.recolor(cell, |_| color));
         }
     }
 

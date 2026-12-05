@@ -18,16 +18,29 @@
 //!
 //! [`CellEffectRegistry`] turns text such as `wave speed=2 length=8` into a [`CellEffect`].
 //!
-//! Save the zone and its clock (the plugin registers both); the effect values are recomputed from
-//! the clock each frame.
+//! A single cell can run an effect without any zone: add the effect to the [`CellEffects`] store
+//! and put the id it returns on the cell with [`Cell::with_effect`]. The effect then draws that
+//! cell the same way a zone would, with the store's own clock for the seconds and the cell's grid
+//! position for the position. Cells with effects are drawn after the zones of their layer, so a
+//! cell's own effect lies on top of what the zones did to it.
+//!
+//! Every effect that changes colors has a `target`, a [`CellColorPart`] that says whether it
+//! changes the glyph color, the background, or both.
+//!
+//! Save the zone and its clock (the plugin registers both) and the [`CellEffects`] store; the
+//! effect values are recomputed from the clocks each frame.
 
 use std::{f32::consts::TAU, fmt};
 
-use bevy::{ecs::reflect::ReflectComponent, prelude::*};
+use bevy::{
+    ecs::reflect::{ReflectComponent, ReflectResource},
+    prelude::*,
+};
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    color::{PerceptualMix, oklch_in_srgb_gamut},
+    cell_style::CellEffectId,
+    color::{CellColorPart, PerceptualMix, oklch_in_srgb_gamut},
     draw::CellRectangle,
     font::GridFont,
     grid::{Cell, TerminalGrid},
@@ -35,7 +48,7 @@ use super::{
     line::DistanceMeasure,
     map_view::MapView,
     shape::{CellShape, CenteredShape, FittedShape, ShapeFill, shape_cells_within},
-    tween::TweenClock,
+    tween::{TweenClock, TweenError},
 };
 
 /// What one effect knows about one cell.
@@ -90,9 +103,9 @@ fn mix_toward(color: Color, target: Color, amount: f32) -> Color {
     }
 }
 
-fn tint_cell(cell: Cell, target: Color, amount: f32) -> Cell {
-    cell.with_foreground(mix_toward(cell.foreground(), target, amount))
-        .with_background(mix_toward(cell.background(), target, amount))
+/// `cell` with the colors `part` names blended toward `color`, `amount` of the way.
+fn tint_cell(cell: Cell, part: CellColorPart, color: Color, amount: f32) -> Cell {
+    part.recolor(cell, |existing| mix_toward(existing, color, amount))
 }
 
 /// How far along a wave moving in `direction_degrees` the cell is, in cycles: 0 is the start of a
@@ -118,10 +131,14 @@ fn traveling_phase(
 ///
 /// Parameters that are not finite count as 0, and a length, period, spacing, or width that is not
 /// above 0 makes the effect do nothing. Strengths and amounts are clamped to 0 through 1.
+///
+/// Every effect that changes colors has a `target` that names the colors it changes. In text, write
+/// `target=foreground`, `target=background`, or `target=both`; text without it uses the default of
+/// the effect, which is the colors the effect changed before it had a target.
 #[derive(Reflect, Clone, Debug, PartialEq)]
 pub enum CellEffect {
-    /// A band of `color` that sweeps across the cells and repeats, tinting foreground and
-    /// background.
+    /// A band of `color` that sweeps across the cells and repeats. The usual target is both
+    /// colors.
     Wave {
         /// Cells per second the bands travel along `direction_degrees`. Negative reverses.
         speed: f32,
@@ -133,8 +150,10 @@ pub enum CellEffect {
         color: Color,
         /// How far the middle of a band blends toward `color`, 0 through 1.
         strength: f32,
+        /// The colors of the cell that blend toward `color`.
+        target: CellColorPart,
     },
-    /// Every cell blends toward `color` and back together, tinting foreground and background.
+    /// Every cell blends toward `color` and back together. The usual target is both colors.
     Pulse {
         /// Seconds for one full blend out and back.
         period_seconds: f32,
@@ -142,9 +161,11 @@ pub enum CellEffect {
         color: Color,
         /// How far the peak blends toward `color`, 0 through 1.
         strength: f32,
+        /// The colors of the cell that blend toward `color`.
+        target: CellColorPart,
     },
-    /// Each cell's background jumps to `color` for part of every period, at a time that differs
-    /// from cell to cell by its hash.
+    /// Each cell's `target` colors jump to `color` for part of every period, at a time that
+    /// differs from cell to cell by its hash. The usual target is the background.
     Flash {
         /// Seconds from one flash to the next.
         period_seconds: f32,
@@ -153,10 +174,13 @@ pub enum CellEffect {
         /// How far the cells' start times scatter over the period: 0 flashes all together, 1
         /// spreads them over the whole period.
         spread: f32,
-        /// The background color while lit.
+        /// The color while lit.
         color: Color,
+        /// The colors of the cell that take `color` while lit.
+        target: CellColorPart,
     },
-    /// Hues in a moving rainbow, painted over the glyph or the background.
+    /// Hues in a moving rainbow, painted over the colors `target` names. The usual target is the
+    /// foreground (the glyph).
     Rainbow {
         /// Cells per second the colors travel along `direction_degrees`. Negative reverses.
         speed: f32,
@@ -168,8 +192,8 @@ pub enum CellEffect {
         lightness: f32,
         /// Oklab chroma (how colorful) of the colors, about 0 through 0.4.
         chroma: f32,
-        /// Paints the background when true, the foreground (the glyph) when false.
-        paint_background: bool,
+        /// The colors of the cell that the rainbow paints over.
+        target: CellColorPart,
     },
     /// The glyph steps through a list. An empty list changes nothing.
     GlyphCycle {
@@ -181,7 +205,7 @@ pub enum CellEffect {
         /// glyph, 1 spreads them over the whole list.
         spread: f32,
     },
-    /// Rings that spread out from a center and repeat, tinting foreground and background.
+    /// Rings that spread out from a center and repeat. The usual target is both colors.
     Ripple {
         /// The center, in the same cell coordinates as the zone.
         center: Vec2,
@@ -195,6 +219,8 @@ pub enum CellEffect {
         color: Color,
         /// How far the middle of a ring blends toward `color`, 0 through 1.
         strength: f32,
+        /// The colors of the cell that blend toward `color`.
+        target: CellColorPart,
     },
 }
 
@@ -211,44 +237,52 @@ impl CellEffect {
                 direction_degrees,
                 color,
                 strength,
-            } => traveling_phase(&context, *speed, *length, *direction_degrees)
-                .map_or(cell, |phase| {
-                    tint_cell(cell, *color, smooth_pulse(phase) * strength.clamp(0.0, 1.0))
-                }),
+                target,
+            } => traveling_phase(&context, *speed, *length, *direction_degrees).map_or(
+                cell,
+                |phase| {
+                    let amount = smooth_pulse(phase) * strength.clamp(0.0, 1.0);
+                    tint_cell(cell, *target, *color, amount)
+                },
+            ),
             Self::Pulse {
                 period_seconds,
                 color,
                 strength,
+                target,
             } => {
                 if !(period_seconds.is_finite() && *period_seconds > 0.0) {
                     return cell;
                 }
                 let phase = finite_or(context.seconds, 0.0) / period_seconds;
-                tint_cell(cell, *color, smooth_pulse(phase) * strength.clamp(0.0, 1.0))
+                let amount = smooth_pulse(phase) * strength.clamp(0.0, 1.0);
+                tint_cell(cell, *target, *color, amount)
             }
             Self::Flash {
                 period_seconds,
                 duty,
                 spread,
                 color,
-            } => apply_flash(cell, &context, (*period_seconds, *duty, *spread), *color),
+                target,
+            } => apply_flash(
+                cell,
+                &context,
+                (*period_seconds, *duty, *spread),
+                (*color, *target),
+            ),
             Self::Rainbow {
                 speed,
                 length,
                 direction_degrees,
                 lightness,
                 chroma,
-                paint_background,
+                target,
             } => traveling_phase(&context, *speed, *length, *direction_degrees).map_or(
                 cell,
                 |phase| {
                     let hue_degrees = phase.rem_euclid(1.0) * 360.0;
                     let color = oklch_in_srgb_gamut(*lightness, *chroma, hue_degrees);
-                    if *paint_background {
-                        cell.with_background(color)
-                    } else {
-                        cell.with_foreground(color)
-                    }
+                    target.recolor(cell, |_| color)
                 },
             ),
             Self::GlyphCycle {
@@ -263,6 +297,7 @@ impl CellEffect {
                 width,
                 color,
                 strength,
+                target,
             } => {
                 if !(spacing.is_finite() && *spacing > 0.0 && width.is_finite() && *width > 0.0) {
                     return cell;
@@ -272,22 +307,29 @@ impl CellEffect {
                 let along = (distance - traveled).rem_euclid(*spacing);
                 let from_ring = along.min(spacing - along);
                 let amount = (1.0 - from_ring / width).clamp(0.0, 1.0) * strength.clamp(0.0, 1.0);
-                tint_cell(cell, *color, amount)
+                tint_cell(cell, *target, *color, amount)
             }
         }
     }
 }
 
-/// `timing` is the period, the lit part of it, and the spread of start times.
-fn apply_flash(cell: Cell, context: &EffectContext, timing: (f32, f32, f32), color: Color) -> Cell {
+/// `timing` is the period, the lit part of it, and the spread of start times. `lit` is the color
+/// while lit and the colors it goes to.
+fn apply_flash(
+    cell: Cell,
+    context: &EffectContext,
+    timing: (f32, f32, f32),
+    lit: (Color, CellColorPart),
+) -> Cell {
     let (period_seconds, duty, spread) = timing;
+    let (color, target) = lit;
     if !(period_seconds.is_finite() && period_seconds > 0.0) {
         return cell;
     }
     let offset = hash_to_unit(context.hash) * finite_or(spread, 0.0).clamp(0.0, 1.0);
     let phase = (finite_or(context.seconds, 0.0) / period_seconds + offset).rem_euclid(1.0);
     if phase < finite_or(duty, 0.0).clamp(0.0, 1.0) {
-        cell.with_background(color)
+        target.recolor(cell, |_| color)
     } else {
         cell
     }
@@ -310,6 +352,130 @@ fn apply_glyph_cycle(
     // Rounding can land exactly on the length for a tiny negative step.
     let index = (step.floor().rem_euclid(length) as usize).min(last_index);
     cell.with_glyph(glyphs[index])
+}
+
+/// The effects that single cells run, and the clock they run on.
+///
+/// A [`Cell`] cannot hold an effect (it is a small `Copy` value), so it holds a [`CellEffectId`]
+/// and the effect itself lives here. [`add`](Self::add) stores an effect and gives back its id; put
+/// the id on a cell with [`Cell::with_effect`] or [`CellPaint::with_effect`](super::CellPaint). The
+/// cell then draws with that effect, in any grid, with no zone.
+///
+/// ```ignore
+/// fn setup(mut effects: ResMut<CellEffects>, mut grids: Query<GridWriter, With<MapGrid>>) {
+///     let shimmer = effects.add(CellEffect::Pulse {
+///         period_seconds: 2.0,
+///         color: Color::WHITE,
+///         strength: 0.5,
+///         target: CellColorPart::Foreground,
+///     });
+///     let water = Cell::new('~', Color::BLUE, Color::BLACK).with_effect(shimmer);
+///     for mut writer in &mut grids {
+///         writer.set(IVec2::new(4, 2), water);
+///     }
+/// }
+/// ```
+///
+/// Adding an effect that equals one already stored returns the id of the stored one, so adding
+/// every frame does not grow the store. The store holds [`MAXIMUM_EFFECTS`](Self::MAXIMUM_EFFECTS)
+/// effects. When it is full, `add` logs an error once and returns an inert id: a cell that carries
+/// it draws normally. Effects are never removed.
+///
+/// Animate inside one effect, not by making a new effect every frame: an effect whose strength
+/// changes every frame is a new effect each time, which fills the store, and after that every new
+/// effect is the inert id. To take an effect off a cell, write the cell with
+/// [`Cell::without_effect`] (or a paint with [`CellPaint::without_effect`](super::CellPaint)).
+///
+/// The store is saved with the game state, because the grids' cells name its effects. Ids that you
+/// keep in your own data survive a savestate load only if that data is saved too.
+///
+/// Its clock advances in `FixedUpdate` and gives the seconds that every single-cell effect sees,
+/// so they all run on one shared time. Pausing Bevy's virtual time already freezes both zones and
+/// single cells; [`pause`](Self::pause), [`resume`](Self::resume), [`seek`](Self::seek), and
+/// [`restart`](Self::restart) control only the single-cell effects.
+#[derive(Resource, Reflect, Clone, Debug, Default, PartialEq)]
+#[reflect(Resource, Default)]
+pub struct CellEffects {
+    effects: Vec<CellEffect>,
+    clock: TweenClock,
+    #[reflect(default)]
+    paused: bool,
+    /// Not saved: the error about a full store is logged once per run.
+    #[reflect(ignore)]
+    full_reported: bool,
+}
+
+impl CellEffects {
+    /// How many effects the store holds: every id but the inert one.
+    pub const MAXIMUM_EFFECTS: usize = CellEffectId::INERT.index();
+
+    /// Stores `effect` and returns its id, or returns the id of an equal effect that is already
+    /// stored. Equal means [`PartialEq`], so an effect with a NaN number is never equal to
+    /// another and is stored again each time.
+    ///
+    /// A full store logs an error once and returns an inert id, which draws nothing.
+    pub fn add(&mut self, effect: CellEffect) -> CellEffectId {
+        if let Some(index) = self.effects.iter().position(|stored| *stored == effect) {
+            return id_for_index(index);
+        }
+        if self.effects.len() >= Self::MAXIMUM_EFFECTS {
+            if !self.full_reported {
+                self.full_reported = true;
+                error!(
+                    "the cell effect store is full ({} effects); further new effects are ignored",
+                    Self::MAXIMUM_EFFECTS
+                );
+            }
+            return CellEffectId::INERT;
+        }
+        self.effects.push(effect);
+        id_for_index(self.effects.len() - 1)
+    }
+
+    /// The effect stored under `id`, or `None` for the inert id or an id from another store.
+    pub fn get(&self, id: CellEffectId) -> Option<&CellEffect> {
+        self.effects.get(id.index())
+    }
+
+    /// The seconds the single-cell effects have run, which every one of them sees as its time.
+    pub fn elapsed_seconds(&self) -> f32 {
+        self.clock.elapsed_seconds()
+    }
+
+    /// Whether the clock of the single-cell effects stands still.
+    pub const fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Stops the clock, so every single-cell effect holds its look.
+    pub const fn pause(&mut self) {
+        self.paused = true;
+    }
+
+    /// Starts the clock again from where it stopped.
+    pub const fn resume(&mut self) {
+        self.paused = false;
+    }
+
+    /// Jumps the clock to `seconds`, paused or not.
+    ///
+    /// # Errors
+    /// Returns [`TweenError`] when `seconds` is not finite or is negative.
+    pub fn seek(&mut self, seconds: f32) -> Result<(), TweenError> {
+        self.clock.seek(seconds)
+    }
+
+    /// Sets the clock back to time 0. It does not change whether the clock is paused.
+    pub fn restart(&mut self) {
+        self.clock = TweenClock::default();
+    }
+}
+
+fn id_for_index(index: usize) -> CellEffectId {
+    u16::try_from(index)
+        .ok()
+        .and_then(CellEffectId::from_index)
+        .unwrap_or(CellEffectId::INERT)
 }
 
 /// The cells a [`CellEffectZone`] covers. Unlike [`CellShape`] implementations elsewhere, it can
@@ -640,6 +806,50 @@ impl EffectedLayer {
         self.touched.sort_unstable();
     }
 
+    /// Runs the per-cell effects of `grid` on top of what [`compute`](Self::compute) made: each
+    /// cell that names an effect in `cell_effects` goes through it, starting from the zones' result
+    /// for that cell when a zone covers it. A cell whose id the store does not know (the inert
+    /// id) draws as it is.
+    ///
+    /// The effect sees the cell's grid position, the store's seconds, and the hash of the position
+    /// with seed 0. Call it right after `compute`, which cleared the previous frame.
+    fn add_cell_effects(&mut self, grid: &TerminalGrid, cell_effects: &CellEffects) {
+        let width = grid.width() as usize;
+        let indices = grid.effect_cell_indices();
+        if width == 0 || indices.is_empty() {
+            return;
+        }
+        if self.slots.len() < grid.cells().len() {
+            self.slots.resize(grid.cells().len(), None);
+        }
+        let seconds = cell_effects.elapsed_seconds();
+        for &index in indices {
+            let Some(&grid_cell) = grid.cells().get(index) else {
+                continue;
+            };
+            let Some(effect) = grid_cell.effect().and_then(|id| cell_effects.get(id)) else {
+                continue;
+            };
+            let position = IVec2::new(
+                i32::try_from(index % width).unwrap_or(i32::MAX),
+                i32::try_from(index / width).unwrap_or(i32::MAX),
+            );
+            let context = EffectContext {
+                position,
+                seconds,
+                hash: cell_hash(position, 0),
+            };
+            let base = self.slots[index].unwrap_or(grid_cell);
+            if self.slots[index]
+                .replace(effect.apply(base, context))
+                .is_none()
+            {
+                self.touched.push(index);
+            }
+        }
+        self.touched.sort_unstable();
+    }
+
     /// The indices of the effected cells, ascending.
     fn indices(&self) -> &[usize] {
         &self.touched
@@ -752,13 +962,19 @@ fn layer_active_zones<'a>(
 }
 
 /// The cells `length` wide from `column` in `row` of a layer as they are drawn after cell effects:
-/// the same zones, order, and seconds as [`apply_cell_effects`] uses, recomputed on the spot. A
-/// cell without an effect is the grid's plain cell. Whole-layer shader effects are not included.
+/// the same zones, per-cell effects, order, and seconds as [`apply_cell_effects`] uses, recomputed
+/// on the spot. A cell without an effect is the grid's plain cell. Whole-layer shader effects are
+/// not included.
 ///
 /// Returns `None` when the range is not inside the grid or the grid's cell count is wrong.
 #[cfg(any(test, feature = "input_driver"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a hidden helper for the drive checks; the range and the sources stay flat"
+)]
 pub fn drawn_cells(
     zones: &Query<CellEffectZoneData>,
+    cell_effects: &CellEffects,
     grid_entity: Entity,
     grid: &TerminalGrid,
     map_origin: Option<IVec2>,
@@ -780,6 +996,7 @@ pub fn drawn_cells(
         map_origin,
         layer_active_zones(zones, &active, grid_entity),
     );
+    effected.add_cell_effects(grid, cell_effects);
     (column..end)
         .map(|x| {
             let index = row as usize * grid.width() as usize + x as usize;
@@ -811,14 +1028,28 @@ fn advance_zone_clocks(time: Res<Time>, mut zones: Query<(&CellEffectZone, &mut 
     }
 }
 
+fn advance_cell_effect_clock(time: Res<Time>, mut cell_effects: ResMut<CellEffects>) {
+    if !cell_effects.paused {
+        cell_effects.clock.advance(time.delta_secs());
+    }
+}
+
+/// Whether any zone runs, any layer still shows effects that must be restored, or any grid has
+/// cells that carry an effect.
 fn effects_are_active(
     zones: Query<(), With<CellEffectZone>>,
     leftovers: Query<(), With<AffectedCells>>,
+    grids: Query<&TerminalGrid>,
 ) -> bool {
-    !zones.is_empty() || !leftovers.is_empty()
+    !zones.is_empty()
+        || !leftovers.is_empty()
+        || grids
+            .iter()
+            .any(|grid| !grid.effect_cell_indices().is_empty())
 }
 
 type EffectedGridData = (
+    Entity,
     &'static TerminalGrid,
     &'static GridFont,
     Option<&'static MapView>,
@@ -826,10 +1057,12 @@ type EffectedGridData = (
     Option<&'static AffectedCells>,
 );
 
-/// Draws the effected cells of every layer with a zone, and restores the cells of layers that lost
-/// theirs. Runs after the plain redraw, so a cell edited this frame is effected again at once.
+/// Draws the effected cells of every layer with a zone or with cells that carry an effect, and
+/// restores the cells of layers that lost theirs. Runs after the plain redraw, so a cell edited this
+/// frame is effected again at once.
 fn apply_cell_effects(
     zones: Query<CellEffectZoneData>,
+    cell_effects: Res<CellEffects>,
     grids: Query<EffectedGridData>,
     leftovers: Query<Entity, With<AffectedCells>>,
     mut patcher: CellPatcher,
@@ -846,16 +1079,23 @@ fn apply_cell_effects(
     grid_entities.clear();
     grid_entities.extend(active.iter().map(|entry| entry.grid));
     grid_entities.extend(&leftovers);
+    grid_entities.extend(
+        grids
+            .iter()
+            .filter(|(_, grid, ..)| !grid.effect_cell_indices().is_empty())
+            .map(|(entity, ..)| entity),
+    );
     grid_entities.sort_unstable();
     grid_entities.dedup();
     for &grid_entity in grid_entities.iter() {
         // A zone whose parent is not a drawn grid layer does nothing, as documented. This also
         // covers a savestate load that has not restored the grid's components yet.
-        let Ok((grid, font, map_view, children, affected)) = grids.get(grid_entity) else {
+        let Ok((_, grid, font, map_view, children, affected)) = grids.get(grid_entity) else {
             continue;
         };
         let layer_zones = layer_active_zones(&zones, active, grid_entity);
         effected.compute(grid, map_view.map(MapView::origin), layer_zones);
+        effected.add_cell_effects(grid, &cell_effects);
         let previous = affected.map_or(&[][..], |affected| &affected.indices[..]);
         patches_for(grid, effected, previous, patches);
         // One broken layer must not stop the others. The warning repeats every frame while the
@@ -886,13 +1126,19 @@ fn apply_cell_effects(
     Ok(())
 }
 
-/// Registers the zone and its clock for savestates and adds the systems that run the effects.
+/// Registers the zone, its clock, and the effect store for savestates and adds the systems that
+/// run the effects.
 pub(super) fn add_cell_effect_systems(app: &mut App) {
     app.init_resource::<CellEffectRegistry>()
+        .init_resource::<CellEffects>()
         .register_saved_component::<CellEffectZone>()
         .register_saved_component::<TweenClock>()
+        .register_saved_resource::<CellEffects>()
         .register_rebuilt_component::<AffectedCells>()
-        .add_systems(FixedUpdate, advance_zone_clocks)
+        .add_systems(
+            FixedUpdate,
+            (advance_zone_clocks, advance_cell_effect_clock),
+        )
         .add_systems(
             Update,
             apply_cell_effects
@@ -912,6 +1158,8 @@ pub enum ParameterKind {
     Glyphs,
     /// `true` or `false`.
     Flag,
+    /// The colors of a cell: `foreground`, `background`, or `both`.
+    ColorPart,
 }
 
 /// A parsed parameter value.
@@ -925,6 +1173,8 @@ pub enum ParameterValue {
     Glyphs(Vec<char>),
     /// A flag.
     Flag(bool),
+    /// Which colors of a cell an effect changes.
+    ColorPart(CellColorPart),
 }
 
 /// One parameter an effect accepts in text.
@@ -981,6 +1231,14 @@ impl EffectParameters {
     pub fn flag(&self, name: &str, default: bool) -> bool {
         match self.value(name) {
             Some(ParameterValue::Flag(flag)) => *flag,
+            _ => default,
+        }
+    }
+
+    /// The cell colors named `name`, or `default` when the text did not give it.
+    pub fn color_part(&self, name: &str, default: CellColorPart) -> CellColorPart {
+        match self.value(name) {
+            Some(ParameterValue::ColorPart(part)) => *part,
             _ => default,
         }
     }
@@ -1086,23 +1344,33 @@ const fn color(name: &'static str) -> ParameterSpecification {
     }
 }
 
-const WAVE_PARAMETERS: [ParameterSpecification; 5] = [
+/// The `target` parameter that every effect that changes colors takes.
+const TARGET: ParameterSpecification = ParameterSpecification {
+    name: "target",
+    kind: ParameterKind::ColorPart,
+    required: false,
+};
+
+const WAVE_PARAMETERS: [ParameterSpecification; 6] = [
     number("speed", true),
     number("length", true),
     number("direction", false),
     color("color"),
     number("strength", false),
+    TARGET,
 ];
-const PULSE_PARAMETERS: [ParameterSpecification; 3] = [
+const PULSE_PARAMETERS: [ParameterSpecification; 4] = [
     number("period", true),
     color("color"),
     number("strength", false),
+    TARGET,
 ];
-const FLASH_PARAMETERS: [ParameterSpecification; 4] = [
+const FLASH_PARAMETERS: [ParameterSpecification; 5] = [
     number("period", true),
     number("duty", false),
     number("spread", false),
     color("color"),
+    TARGET,
 ];
 const RAINBOW_PARAMETERS: [ParameterSpecification; 6] = [
     number("length", true),
@@ -1110,11 +1378,7 @@ const RAINBOW_PARAMETERS: [ParameterSpecification; 6] = [
     number("direction", false),
     number("lightness", false),
     number("chroma", false),
-    ParameterSpecification {
-        name: "background",
-        kind: ParameterKind::Flag,
-        required: false,
-    },
+    TARGET,
 ];
 const GLYPH_CYCLE_PARAMETERS: [ParameterSpecification; 3] = [
     ParameterSpecification {
@@ -1125,7 +1389,7 @@ const GLYPH_CYCLE_PARAMETERS: [ParameterSpecification; 3] = [
     number("rate", false),
     number("spread", false),
 ];
-const RIPPLE_PARAMETERS: [ParameterSpecification; 7] = [
+const RIPPLE_PARAMETERS: [ParameterSpecification; 8] = [
     number("center_x", true),
     number("center_y", true),
     number("speed", false),
@@ -1133,6 +1397,7 @@ const RIPPLE_PARAMETERS: [ParameterSpecification; 7] = [
     number("width", false),
     color("color"),
     number("strength", false),
+    TARGET,
 ];
 
 fn build_wave(parameters: &EffectParameters) -> CellEffect {
@@ -1142,6 +1407,7 @@ fn build_wave(parameters: &EffectParameters) -> CellEffect {
         direction_degrees: parameters.number("direction", 0.0),
         color: parameters.color("color", Color::WHITE),
         strength: parameters.number("strength", 1.0),
+        target: parameters.color_part("target", CellColorPart::ForegroundAndBackground),
     }
 }
 
@@ -1150,6 +1416,7 @@ fn build_pulse(parameters: &EffectParameters) -> CellEffect {
         period_seconds: parameters.number("period", 1.0),
         color: parameters.color("color", Color::WHITE),
         strength: parameters.number("strength", 1.0),
+        target: parameters.color_part("target", CellColorPart::ForegroundAndBackground),
     }
 }
 
@@ -1159,6 +1426,7 @@ fn build_flash(parameters: &EffectParameters) -> CellEffect {
         duty: parameters.number("duty", 0.2),
         spread: parameters.number("spread", 1.0),
         color: parameters.color("color", Color::WHITE),
+        target: parameters.color_part("target", CellColorPart::Background),
     }
 }
 
@@ -1169,7 +1437,7 @@ fn build_rainbow(parameters: &EffectParameters) -> CellEffect {
         direction_degrees: parameters.number("direction", 0.0),
         lightness: parameters.number("lightness", 0.8),
         chroma: parameters.number("chroma", 0.15),
-        paint_background: parameters.flag("background", false),
+        target: parameters.color_part("target", CellColorPart::Foreground),
     }
 }
 
@@ -1192,6 +1460,7 @@ fn build_ripple(parameters: &EffectParameters) -> CellEffect {
         width: parameters.number("width", 2.0),
         color: parameters.color("color", Color::WHITE),
         strength: parameters.number("strength", 1.0),
+        target: parameters.color_part("target", CellColorPart::ForegroundAndBackground),
     }
 }
 
@@ -1204,6 +1473,10 @@ fn build_ripple(parameters: &EffectParameters) -> CellEffect {
 /// `glyphs` for `glyph_cycle`, and `center_x` and `center_y` for `ripple`. See the variants of
 /// [`CellEffect`] for what each parameter means; the text names are the field names without their
 /// unit suffix (`direction`, `period`, `rate`).
+///
+/// Every effect but `glyph_cycle` also takes `target=foreground`, `target=background`, or
+/// `target=both`. Without it, `flash` changes the background, `rainbow` the foreground, and
+/// `wave`, `pulse`, and `ripple` both colors.
 #[derive(Resource, Clone, Debug)]
 pub struct CellEffectRegistry {
     specifications: Vec<EffectSpecification>,
@@ -1349,6 +1622,17 @@ fn parse_value(
             },
             "true or false",
         ),
+        ParameterKind::ColorPart => (
+            match raw {
+                "foreground" => Some(ParameterValue::ColorPart(CellColorPart::Foreground)),
+                "background" => Some(ParameterValue::ColorPart(CellColorPart::Background)),
+                "both" => Some(ParameterValue::ColorPart(
+                    CellColorPart::ForegroundAndBackground,
+                )),
+                _ => None,
+            },
+            "foreground, background, or both",
+        ),
     };
     parsed.ok_or_else(|| CellEffectParseError::BadValue {
         effect,
@@ -1368,6 +1652,7 @@ mod tests {
 
     const RED: Color = Color::srgb(1.0, 0.0, 0.0);
     const BLUE: Color = Color::srgb(0.0, 0.0, 1.0);
+    const BOTH: CellColorPart = CellColorPart::ForegroundAndBackground;
 
     fn plain_cell() -> Cell {
         Cell::new('a', Color::WHITE, Color::BLACK)
@@ -1417,6 +1702,7 @@ mod tests {
             period_seconds: 2.0,
             color,
             strength: 1.0,
+            target: BOTH,
         }
     }
 
@@ -1428,6 +1714,7 @@ mod tests {
             direction_degrees: 0.0,
             color: RED,
             strength: 1.0,
+            target: BOTH,
         };
         let at_start = wave.apply(plain_cell(), context(0, 5, 3.0));
         assert_eq!(at_start, plain_cell());
@@ -1445,6 +1732,7 @@ mod tests {
             direction_degrees: 0.0,
             color: RED,
             strength: 1.0,
+            target: BOTH,
         };
         // After one second the start of the cycle moved from x 0 to x 4, so x 0 is the peak.
         let peak = moving.apply(plain_cell(), context(0, 0, 1.0));
@@ -1455,6 +1743,7 @@ mod tests {
             direction_degrees: 90.0,
             color: RED,
             strength: 1.0,
+            target: BOTH,
         };
         let peak = downward.apply(plain_cell(), context(9, 4, 0.0));
         assert_color_close(peak.foreground(), RED);
@@ -1471,6 +1760,7 @@ mod tests {
                 direction_degrees: 0.0,
                 color: RED,
                 strength: 1.0,
+                target: BOTH,
             },
             CellEffect::Wave {
                 speed: f32::NAN,
@@ -1478,17 +1768,20 @@ mod tests {
                 direction_degrees: 0.0,
                 color: RED,
                 strength: 1.0,
+                target: BOTH,
             },
             CellEffect::Pulse {
                 period_seconds: -1.0,
                 color: RED,
                 strength: 1.0,
+                target: BOTH,
             },
             CellEffect::Flash {
                 period_seconds: 0.0,
                 duty: 1.0,
                 spread: 0.0,
                 color: RED,
+                target: BOTH,
             },
             CellEffect::Rainbow {
                 speed: 1.0,
@@ -1496,7 +1789,7 @@ mod tests {
                 direction_degrees: 0.0,
                 lightness: 0.8,
                 chroma: 0.1,
-                paint_background: false,
+                target: BOTH,
             },
             CellEffect::GlyphCycle {
                 glyphs: Vec::new(),
@@ -1510,6 +1803,7 @@ mod tests {
                 width: 2.0,
                 color: RED,
                 strength: 1.0,
+                target: BOTH,
             },
         ];
         for effect in broken {
@@ -1539,6 +1833,7 @@ mod tests {
             period_seconds: 2.0,
             color: RED,
             strength: -3.0,
+            target: BOTH,
         };
         assert_eq!(effect.apply(plain_cell(), context(0, 0, 1.0)), plain_cell());
     }
@@ -1550,6 +1845,7 @@ mod tests {
             duty: 0.25,
             spread: 0.0,
             color: RED,
+            target: CellColorPart::Background,
         };
         let lit = flash.apply(plain_cell(), context(0, 0, 0.1));
         assert_eq!(lit.background(), RED);
@@ -1569,6 +1865,7 @@ mod tests {
             duty: 0.1,
             spread: 1.0,
             color: RED,
+            target: CellColorPart::Background,
         };
         let early = EffectContext {
             hash: 0,
@@ -1583,22 +1880,118 @@ mod tests {
     }
 
     #[test]
-    fn a_rainbow_paints_the_foreground_or_the_background() {
-        let rainbow = |paint_background| CellEffect::Rainbow {
+    fn a_rainbow_paints_the_foreground_the_background_or_both() {
+        let rainbow = |target| CellEffect::Rainbow {
             speed: 0.0,
             length: 12.0,
             direction_degrees: 0.0,
             lightness: 0.8,
             chroma: 0.15,
-            paint_background,
+            target,
         };
         let expected = oklch_in_srgb_gamut(0.8, 0.15, 90.0);
-        let foreground = rainbow(false).apply(plain_cell(), context(3, 0, 0.0));
+        let foreground = rainbow(CellColorPart::Foreground).apply(plain_cell(), context(3, 0, 0.0));
         assert_eq!(foreground.foreground(), expected);
         assert_eq!(foreground.background(), Color::BLACK);
-        let background = rainbow(true).apply(plain_cell(), context(3, 0, 0.0));
+        let background = rainbow(CellColorPart::Background).apply(plain_cell(), context(3, 0, 0.0));
         assert_eq!(background.background(), expected);
         assert_eq!(background.foreground(), Color::WHITE);
+        let both = rainbow(BOTH).apply(plain_cell(), context(3, 0, 0.0));
+        assert_eq!((both.foreground(), both.background()), (expected, expected));
+    }
+
+    #[test]
+    fn each_color_effect_changes_only_the_part_its_target_names() {
+        let effects = |target| {
+            [
+                CellEffect::Wave {
+                    speed: 0.0,
+                    length: 8.0,
+                    direction_degrees: 0.0,
+                    color: RED,
+                    strength: 1.0,
+                    target,
+                },
+                CellEffect::Pulse {
+                    period_seconds: 2.0,
+                    color: RED,
+                    strength: 1.0,
+                    target,
+                },
+                CellEffect::Flash {
+                    period_seconds: 1.0,
+                    duty: 1.0,
+                    spread: 0.0,
+                    color: RED,
+                    target,
+                },
+                CellEffect::Ripple {
+                    center: Vec2::ZERO,
+                    speed: 0.0,
+                    spacing: 10.0,
+                    width: 2.0,
+                    color: RED,
+                    strength: 1.0,
+                    target,
+                },
+            ]
+        };
+        // Wave peaks at x 4, pulse at 1 s, flash is lit from 0, and the ripple ring is at x 10.
+        let moments = [(4, 1.0), (0, 1.0), (0, 0.0), (10, 0.0)];
+        for (target, foreground_changes, background_changes) in [
+            (CellColorPart::Foreground, true, false),
+            (CellColorPart::Background, false, true),
+            (BOTH, true, true),
+        ] {
+            for (effect, (x, seconds)) in effects(target).iter().zip(moments) {
+                let result = effect.apply(plain_cell(), context(x, 0, seconds));
+                assert_eq!(
+                    result.foreground() != Color::WHITE,
+                    foreground_changes,
+                    "{effect:?}"
+                );
+                assert_eq!(
+                    result.background() != Color::BLACK,
+                    background_changes,
+                    "{effect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_without_a_target_keeps_the_look_each_effect_had_before_targets() {
+        let registry = CellEffectRegistry::default();
+        let cell = plain_cell();
+        let red = RED;
+        // A tint with no target changed both colors, a flash only the background, and a rainbow
+        // only the foreground.
+        let wave = registry
+            .parse("wave speed=0 length=8 color=#ff0000")
+            .unwrap();
+        let tinted = wave.apply(cell, context(4, 0, 0.0));
+        assert_color_close(tinted.foreground(), red);
+        assert_color_close(tinted.background(), red);
+        let pulse = registry.parse("pulse period=2 color=#ff0000").unwrap();
+        let tinted = pulse.apply(cell, context(0, 0, 1.0));
+        assert_color_close(tinted.foreground(), red);
+        assert_color_close(tinted.background(), red);
+        let ripple = registry
+            .parse("ripple center_x=0 center_y=0 speed=0 spacing=10 width=2 color=#ff0000")
+            .unwrap();
+        let tinted = ripple.apply(cell, context(10, 0, 0.0));
+        assert_color_close(tinted.foreground(), red);
+        assert_color_close(tinted.background(), red);
+        let flash = registry
+            .parse("flash period=1 duty=1 spread=0 color=#ff0000")
+            .unwrap();
+        let lit = flash.apply(cell, context(0, 0, 0.0));
+        assert_eq!(lit.foreground(), Color::WHITE);
+        assert_color_close(lit.background(), red);
+        let rainbow = registry.parse("rainbow length=12 speed=0").unwrap();
+        let painted = rainbow.apply(cell, context(3, 0, 0.0));
+        assert_eq!(painted.foreground(), oklch_in_srgb_gamut(0.8, 0.15, 90.0));
+        assert_eq!(painted.background(), Color::BLACK);
     }
 
     #[test]
@@ -1609,7 +2002,7 @@ mod tests {
             direction_degrees: 0.0,
             lightness: 0.8,
             chroma: 0.15,
-            paint_background: false,
+            target: CellColorPart::Foreground,
         };
         for effect in [rainbow(1.0, 1.0e-30), rainbow(f32::MAX, 1.0e-3)] {
             assert_eq!(
@@ -1627,7 +2020,7 @@ mod tests {
             direction_degrees: 0.0,
             lightness: 0.8,
             chroma: 0.15,
-            paint_background: false,
+            target: CellColorPart::Foreground,
         };
         let first = rainbow.apply(plain_cell(), context(2, 0, 0.0));
         let one_length_on = rainbow.apply(plain_cell(), context(14, 0, 0.0));
@@ -1692,6 +2085,7 @@ mod tests {
             width: 2.0,
             color: RED,
             strength: 1.0,
+            target: BOTH,
         };
         let on_ring = ripple.apply(plain_cell(), context(10, 0, 0.0));
         assert_color_close(on_ring.foreground(), RED);
@@ -1714,6 +2108,7 @@ mod tests {
             width: 1.0,
             color: RED,
             strength: 1.0,
+            target: BOTH,
         };
         let on_ring = ripple.apply(plain_cell(), context(8, 2, 2.0));
         assert_color_close(on_ring.foreground(), RED);
@@ -2068,12 +2463,34 @@ mod tests {
         .with_start_seconds(start_seconds);
         world.spawn((zone, clock, ChildOf(layer)));
         let grid = TerminalGrid::new(3, 1, plain_cell());
+        let store = CellEffects::default();
         world
             .run_system_once(move |zones: Query<CellEffectZoneData>| {
-                drawn_cells(&zones, layer, &grid, None, 0, 0, 3)
+                drawn_cells(&zones, &store, layer, &grid, None, 0, 0, 3)
             })
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn drawn_cells_include_the_effects_cells_carry() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        let layer = world.spawn_empty().id();
+        let mut store = CellEffects::default();
+        let id = store.add(foreground_pulse(RED));
+        store.clock.seek(1.0).unwrap();
+        let grid = grid_with_effect_cell(id);
+        let cells = world
+            .run_system_once(move |zones: Query<CellEffectZoneData>| {
+                drawn_cells(&zones, &store, layer, &grid, None, 0, 0, 3)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(cells[0], plain_cell());
+        assert_color_close(cells[1].foreground(), RED);
+        assert_eq!(cells[1].effect(), Some(id), "the cell keeps its id");
     }
 
     #[test]
@@ -2102,6 +2519,7 @@ mod tests {
                 direction_degrees: 0.0,
                 color: Color::WHITE,
                 strength: 1.0,
+                target: BOTH,
             }
         );
         assert!(matches!(
@@ -2111,11 +2529,19 @@ mod tests {
         ));
         assert!(matches!(
             registry.parse("flash period=1.5 duty=0.5").unwrap(),
-            CellEffect::Flash { duty, spread, .. } if duty == 0.5 && spread == 1.0
+            CellEffect::Flash { duty, spread, target: CellColorPart::Background, .. }
+                if duty == 0.5 && spread == 1.0
         ));
         assert!(matches!(
-            registry.parse("rainbow length=6 background=true").unwrap(),
-            CellEffect::Rainbow { length, paint_background: true, .. } if length == 6.0
+            registry.parse("rainbow length=6 target=background").unwrap(),
+            CellEffect::Rainbow { length, target: CellColorPart::Background, .. } if length == 6.0
+        ));
+        assert!(matches!(
+            registry.parse("rainbow length=6").unwrap(),
+            CellEffect::Rainbow {
+                target: CellColorPart::Foreground,
+                ..
+            }
         ));
         assert_eq!(
             registry.parse("glyph_cycle glyphs=.:# rate=2").unwrap(),
@@ -2210,7 +2636,8 @@ mod tests {
             "wave speed=NaN length=8",
             "wave speed=1 length=8 color=red",
             "wave speed=1 length=8 color=#12",
-            "rainbow length=8 background=yes",
+            "rainbow length=8 target=middle",
+            "flash period=1 target=yes",
         ] {
             assert!(
                 matches!(
@@ -2246,6 +2673,267 @@ mod tests {
             CellEffect::GlyphCycle { .. }
         ));
         assert!(registry.parse("wave speed=1").is_err());
+    }
+
+    #[test]
+    fn the_registry_reads_the_target_of_every_color_effect() {
+        let registry = CellEffectRegistry::default();
+        let targets = [
+            ("foreground", CellColorPart::Foreground),
+            ("background", CellColorPart::Background),
+            ("both", BOTH),
+        ];
+        for (text, expected) in targets {
+            for effect in [
+                "wave speed=1 length=4",
+                "pulse period=2",
+                "flash period=1",
+                "rainbow length=6",
+                "ripple center_x=0 center_y=0",
+            ] {
+                let parsed = registry.parse(&format!("{effect} target={text}")).unwrap();
+                let actual = match parsed {
+                    CellEffect::Wave { target, .. }
+                    | CellEffect::Pulse { target, .. }
+                    | CellEffect::Flash { target, .. }
+                    | CellEffect::Rainbow { target, .. }
+                    | CellEffect::Ripple { target, .. } => target,
+                    CellEffect::GlyphCycle { .. } => unreachable!("not in the list"),
+                };
+                assert_eq!(actual, expected, "{effect} target={text}");
+            }
+        }
+        assert!(matches!(
+            registry.parse("glyph_cycle glyphs=ab target=both"),
+            Err(CellEffectParseError::UnknownParameter { .. })
+        ));
+    }
+
+    fn effect_cell_with(id: CellEffectId) -> Cell {
+        plain_cell().with_effect(id)
+    }
+
+    fn foreground_pulse(color: Color) -> CellEffect {
+        CellEffect::Pulse {
+            period_seconds: 2.0,
+            color,
+            strength: 1.0,
+            target: CellColorPart::Foreground,
+        }
+    }
+
+    #[test]
+    fn adding_an_equal_effect_gives_back_the_same_id() {
+        let mut store = CellEffects::default();
+        let red = store.add(pulse(RED));
+        let blue = store.add(pulse(BLUE));
+        assert_ne!(red, blue);
+        assert_eq!(store.add(pulse(RED)), red);
+        assert_eq!(store.add(pulse(BLUE)), blue);
+        assert_eq!(store.effects.len(), 2);
+        assert_eq!(store.get(red), Some(&pulse(RED)));
+        assert_eq!(store.get(blue), Some(&pulse(BLUE)));
+    }
+
+    #[test]
+    fn a_full_store_logs_once_and_hands_out_the_inert_id() {
+        let mut store = CellEffects {
+            effects: (0..CellEffects::MAXIMUM_EFFECTS)
+                .map(|index| CellEffect::Pulse {
+                    period_seconds: index as f32 + 1.0,
+                    color: RED,
+                    strength: 1.0,
+                    target: BOTH,
+                })
+                .collect(),
+            ..CellEffects::default()
+        };
+        assert!(!store.full_reported);
+        let overflow = store.add(pulse(BLUE));
+        assert_eq!(overflow, CellEffectId::INERT);
+        assert!(store.full_reported);
+        assert_eq!(store.add(pulse(BLUE)), CellEffectId::INERT);
+        assert_eq!(store.effects.len(), CellEffects::MAXIMUM_EFFECTS);
+        assert!(store.get(CellEffectId::INERT).is_none());
+        let known = store.add(store.effects[7].clone());
+        assert_eq!(known.index(), 7, "an effect that is stored still dedupes");
+    }
+
+    #[test]
+    fn the_inert_id_draws_the_cell_as_it_is() {
+        let grid = grid_with_effect_cell(CellEffectId::INERT);
+        let mut layer = EffectedLayer::default();
+        let store = CellEffects::default();
+        layer.compute(&grid, None, []);
+        layer.add_cell_effects(&grid, &store);
+        assert!(layer.indices().is_empty());
+    }
+
+    fn grid_with_effect_cell(id: CellEffectId) -> TerminalGrid {
+        let mut canvas = crate::terminal::GridCanvas::new(3, 1, plain_cell());
+        canvas.set(IVec2::new(1, 0), effect_cell_with(id));
+        TerminalGrid::from(canvas)
+    }
+
+    #[test]
+    fn a_cell_effect_changes_only_the_cell_that_names_it_and_follows_the_clock() {
+        let mut store = CellEffects::default();
+        let id = store.add(foreground_pulse(RED));
+        let grid = grid_with_effect_cell(id);
+        let mut layer = EffectedLayer::default();
+        let mut foreground_at = |seconds: f32| {
+            store.clock.seek(seconds).unwrap();
+            layer.compute(&grid, None, []);
+            layer.add_cell_effects(&grid, &store);
+            assert_eq!(layer.indices(), [1], "only the tagged cell is effected");
+            layer.iter().next().map(|(_, cell)| cell.foreground())
+        };
+        assert_color_close(foreground_at(1.0).unwrap(), RED);
+        assert_color_close(foreground_at(2.0).unwrap(), Color::WHITE);
+        assert_color_close(foreground_at(3.0).unwrap(), RED);
+    }
+
+    #[test]
+    fn a_cell_effect_sees_its_grid_position_and_the_store_seconds() {
+        let mut store = CellEffects::default();
+        // The band peaks where x equals half a length, at 0 seconds.
+        let id = store.add(CellEffect::Wave {
+            speed: 0.0,
+            length: 2.0,
+            direction_degrees: 0.0,
+            color: RED,
+            strength: 1.0,
+            target: CellColorPart::Foreground,
+        });
+        let mut canvas = crate::terminal::GridCanvas::new(3, 1, plain_cell());
+        canvas.set(IVec2::new(1, 0), effect_cell_with(id));
+        canvas.set(IVec2::new(2, 0), effect_cell_with(id));
+        let grid = TerminalGrid::from(canvas);
+        let mut layer = EffectedLayer::default();
+        layer.compute(&grid, None, []);
+        layer.add_cell_effects(&grid, &store);
+        let cells: Vec<(usize, Cell)> = layer.iter().collect();
+        assert_color_close(cells[0].1.foreground(), RED);
+        assert_color_close(cells[1].1.foreground(), Color::WHITE);
+    }
+
+    #[test]
+    fn a_cell_effect_lies_on_top_of_the_zones_of_its_layer() {
+        let mut store = CellEffects::default();
+        let id = store.add(foreground_pulse(RED));
+        store.clock.seek(1.0).unwrap();
+        let grid = grid_with_effect_cell(id);
+        let zone = CellEffectZone::new(
+            ZoneShape::Rectangle(CellRectangle::new(0, 0, 3, 1)),
+            vec![pulse(BLUE)],
+        );
+        let mut layer = EffectedLayer::default();
+        layer.compute(
+            &grid,
+            None,
+            [ActiveZone {
+                zone: &zone,
+                seconds: 1.0,
+            }],
+        );
+        layer.add_cell_effects(&grid, &store);
+        assert_eq!(layer.indices(), [0, 1, 2]);
+        let cells: Vec<(usize, Cell)> = layer.iter().collect();
+        assert_color_close(cells[0].1.foreground(), BLUE);
+        assert_color_close(cells[1].1.foreground(), RED);
+        assert_color_close(cells[1].1.background(), BLUE);
+    }
+
+    #[test]
+    fn a_cell_effect_is_patched_to_the_drawing_every_frame_and_restored_when_it_ends() {
+        let (font, mut atlas) = roomy_test_font_with_atlas(&[Some('a'), Some('b'), Some('?')], '?');
+        let mut store = CellEffects::default();
+        let id = store.add(foreground_pulse(RED));
+        let grid = grid_with_effect_cell(id);
+        let mut data = pack_cells(grid.cells(), &font, &mut atlas);
+        let plain_data = data.clone();
+        let mut previous: Vec<usize> = Vec::new();
+        let mut draw_frame = |seconds: f32, data: &mut Vec<u8>| {
+            store.clock.seek(seconds).unwrap();
+            let mut layer = EffectedLayer::default();
+            layer.compute(&grid, None, []);
+            layer.add_cell_effects(&grid, &store);
+            for patch in patches_of(&grid, &layer, &previous) {
+                rewrite_cell(data, patch.index, &patch.cell, &font, &mut atlas);
+            }
+            previous = layer.indices().to_vec();
+        };
+        draw_frame(1.0, &mut data);
+        assert_ne!(
+            data, plain_data,
+            "the lit frame differs from the plain cells"
+        );
+        let lit_data = data.clone();
+        draw_frame(1.5, &mut data);
+        assert_ne!(data, lit_data, "the next frame draws the cell again");
+        draw_frame(2.0, &mut data);
+        assert_eq!(
+            data, plain_data,
+            "the bottom of the pulse is the plain look"
+        );
+    }
+
+    #[test]
+    fn the_store_clock_advances_by_the_frame_delta() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<CellEffects>();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(50));
+        world.insert_resource(time);
+        world.run_system_once(advance_cell_effect_clock).unwrap();
+        let seconds = world.resource::<CellEffects>().elapsed_seconds();
+        assert!((seconds - 0.05).abs() < 1.0e-4, "{seconds}");
+    }
+
+    fn run_clock_for(world: &mut World, milliseconds: u64) {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(milliseconds));
+        world.insert_resource(time);
+        world.run_system_once(advance_cell_effect_clock).unwrap();
+    }
+
+    #[test]
+    fn pausing_stops_the_store_clock_and_resuming_starts_it_again() {
+        let mut world = World::new();
+        world.init_resource::<CellEffects>();
+        run_clock_for(&mut world, 50);
+        world.resource_mut::<CellEffects>().pause();
+        assert!(world.resource::<CellEffects>().is_paused());
+        run_clock_for(&mut world, 50);
+        let held = world.resource::<CellEffects>().elapsed_seconds();
+        assert!((held - 0.05).abs() < 1.0e-4, "{held}");
+        world.resource_mut::<CellEffects>().resume();
+        assert!(!world.resource::<CellEffects>().is_paused());
+        run_clock_for(&mut world, 50);
+        let moved = world.resource::<CellEffects>().elapsed_seconds();
+        assert!((moved - 0.10).abs() < 1.0e-4, "{moved}");
+    }
+
+    #[test]
+    fn seeking_and_restarting_move_the_store_clock_even_when_paused() {
+        let mut store = CellEffects::default();
+        store.pause();
+        store.seek(1.5).unwrap();
+        assert_eq!(store.elapsed_seconds(), 1.5);
+        assert!(store.seek(-1.0).is_err());
+        assert!(store.seek(f32::NAN).is_err());
+        assert_eq!(
+            store.elapsed_seconds(),
+            1.5,
+            "a refused seek changes nothing"
+        );
+        store.restart();
+        assert_eq!(store.elapsed_seconds(), 0.0);
+        assert!(store.is_paused(), "restart keeps the pause");
     }
 
     #[test]

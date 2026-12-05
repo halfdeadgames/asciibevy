@@ -8,12 +8,18 @@
 //!
 //! [`TextStyles`] holds the names a game defines: styles (a name for a [`CellPaint`]) and custom
 //! colors. The 147 CSS color names and hex colors need no setup.
+//!
+//! An `[effect=...]` tag puts a per-cell effect on the tagged cells. It needs the effect store, so
+//! it works only through the [`StyledTextParser`] system parameter; [`TextStyles::parse`] shows it
+//! as a bad tag.
 
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Once};
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 use super::{
+    cell_effects::{CellEffectRegistry, CellEffects},
+    cell_style::CellEffectId,
     css_color_names::CSS_COLOR_NAMES,
     paint::CellPaint,
     text_paint::{TextHighlight, TextPaint, TypewriterReveal},
@@ -22,12 +28,17 @@ use super::{
 const COLOR_TAG: &str = "color";
 const BACKGROUND_TAG: &str = "background";
 const WAIT_TAG: &str = "wait";
+const EFFECT_TAG: &str = "effect";
 
 /// What was wrong with a tag that stayed in the text as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkupProblemKind {
-    /// A `[name=value]` tag whose name is not `color`, `background`, or `wait`, or an empty `[]`.
+    /// A `[name=value]` tag whose name is not `color`, `background`, `wait`, or (with a
+    /// [`StyledTextParser`]) `effect`, or an empty `[]`.
     UnknownTag,
+    /// An `[effect=...]` tag whose text the effect registry did not understand. The problem's
+    /// [`detail`](MarkupProblem::detail) says why.
+    BadEffect,
     /// A shorthand tag `[name]` that is neither a named style nor a color name.
     UnknownName,
     /// The value of `color=` or `background=` is not a known color name.
@@ -51,12 +62,19 @@ pub struct MarkupProblem {
     kind: MarkupProblemKind,
     position: usize,
     tag: String,
+    detail: Option<String>,
 }
 
 impl MarkupProblem {
     /// What was wrong.
     pub fn kind(&self) -> MarkupProblemKind {
         self.kind
+    }
+
+    /// A sentence that says more about the problem, or `None` when the kind says it all. Today
+    /// only [`MarkupProblemKind::BadEffect`] has one: the reason the effect text was refused.
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
     }
 
     /// Where the tag starts in the markup, counted in characters (not bytes) from 0.
@@ -84,8 +102,14 @@ impl MarkupProblem {
 /// | `[background=VALUE]...[/background]` | color behind the glyphs |
 /// | `[NAME]...[/NAME]` | a named style (its colors), else a color name (glyph color) |
 /// | `[wait=SECONDS]` | a typewriter pause at that spot; no closing tag |
+/// | `[effect=NAME P=V ...]...[/effect]` | a per-cell effect; only with a [`StyledTextParser`] |
 /// | `[/]` | closes the most recently opened tag |
 /// | `[[` | a literal `[` |
+///
+/// An effect tag holds the text that [`CellEffectRegistry::parse`] reads, for example
+/// `[effect=rainbow length=8 target=background]Sunblade[/effect]`. The text may not hold a `]`.
+/// Parsing it through [`TextStyles::parse`] (or [`StyledText::new`]) leaves the tag in the text as
+/// a bad tag and logs one warning that names [`StyledTextParser`].
 ///
 /// A `VALUE` is a color name or hex `#rgb`, `#rrggbb`, or `#rrggbbaa`. Names ignore case, spaces,
 /// underscores, and hyphens, so `Alice Blue`, `alice_blue`, and `ALICEBLUE` are the same. A lone
@@ -212,9 +236,18 @@ impl TextStyles {
     }
 
     /// Parses `markup` with the built-in names and hex colors plus the names added here.
+    ///
+    /// An `[effect=...]` tag is not understood here, because registering its effect needs the
+    /// effect store: it stays in the text as a bad tag. Use a [`StyledTextParser`] for those.
     pub fn parse(&self, markup: &str) -> StyledText {
+        self.parse_with(markup, None)
+    }
+
+    /// Parses `markup`, understanding effect tags when `effects` is given.
+    fn parse_with(&self, markup: &str, effects: Option<EffectTags<'_>>) -> StyledText {
         let mut parser = Parser {
             styles: self,
+            effects,
             plain_text: String::new(),
             plain_count: 0,
             highlights: Vec::new(),
@@ -239,6 +272,60 @@ impl TextStyles {
         self.color_for_key(&normalized_name(trimmed))
             .ok_or(MarkupProblemKind::UnknownColor)
     }
+}
+
+/// Parses styled text in a system, with the names of [`TextStyles`] and with effect tags.
+///
+/// It bundles the three resources an effect tag needs: the [`TextStyles`], the
+/// [`CellEffectRegistry`] that reads the tag's text, and the [`CellEffects`] store that keeps the
+/// effect. Each effect tag registers its effect in the store (an equal effect is stored once) and
+/// puts the id on the tagged cells, through [`TextHighlight::with_effect`].
+///
+/// ```ignore
+/// fn show_loot(mut text: StyledTextParser, mut grids: Query<GridWriter, With<LogGrid>>) {
+///     let line = text.parse("You found the [effect=rainbow target=background]Sunblade[/effect]!");
+///     // Write `line` with the styled text writers, like any StyledText.
+/// }
+/// ```
+///
+/// A tag the registry does not understand stays in the text as a [`MarkupProblemKind::BadEffect`]
+/// problem. Parse the text once and keep the [`StyledText`], rather than every frame: each effect
+/// tag looks its effect up in the store, which compares against every stored effect.
+#[derive(SystemParam)]
+pub struct StyledTextParser<'w> {
+    styles: Res<'w, TextStyles>,
+    registry: Res<'w, CellEffectRegistry>,
+    effects: ResMut<'w, CellEffects>,
+}
+
+impl StyledTextParser<'_> {
+    /// Parses `markup` like [`TextStyles::parse`], and also understands
+    /// `[effect=NAME PARAMETER=VALUE ...]...[/effect]` tags.
+    pub fn parse(&mut self, markup: &str) -> StyledText {
+        let tags = EffectTags {
+            registry: &self.registry,
+            store: &mut self.effects,
+        };
+        self.styles.parse_with(markup, Some(tags))
+    }
+}
+
+/// What the parser needs to turn an effect tag into an id.
+struct EffectTags<'a> {
+    registry: &'a CellEffectRegistry,
+    store: &'a mut CellEffects,
+}
+
+/// Logs that effect tags need a [`StyledTextParser`], once per run, so a loop over many texts does
+/// not flood the log.
+fn warn_that_effect_tags_need_the_parser() {
+    static WARNED: Once = Once::new();
+    WARNED.call_once(|| {
+        warn!(
+            "an [effect=...] tag was left as text: TextStyles::parse and StyledText::new cannot \
+             register effects, so parse with the StyledTextParser system parameter instead"
+        );
+    });
 }
 
 fn warn_when_css_name(key: &str, what: &str) {
@@ -303,6 +390,7 @@ struct PendingHighlight {
     end: Option<usize>,
     foreground: Option<Color>,
     background: Option<Color>,
+    effect: Option<CellEffectId>,
 }
 
 struct OpenTag {
@@ -310,8 +398,10 @@ struct OpenTag {
     highlight: usize,
 }
 
-struct Parser<'styles> {
-    styles: &'styles TextStyles,
+struct Parser<'a> {
+    styles: &'a TextStyles,
+    /// `None` when the text is parsed without an effect store, which leaves effect tags as text.
+    effects: Option<EffectTags<'a>>,
     plain_text: String,
     plain_count: usize,
     /// In the order the tags were opened, so an inner tag comes after the tag around it.
@@ -371,15 +461,38 @@ impl Parser<'_> {
     fn open_valued_tag(&mut self, key: &str, value: &str, tag_text: &str, position: usize) {
         match key {
             COLOR_TAG | BACKGROUND_TAG => match self.styles.resolve_color(value) {
-                Ok(color) if key == COLOR_TAG => self.open_tag(key, Some(color), None),
-                Ok(color) => self.open_tag(key, None, Some(color)),
+                Ok(color) if key == COLOR_TAG => self.open_tag(key, Some(color), None, None),
+                Ok(color) => self.open_tag(key, None, Some(color), None),
                 Err(kind) => self.keep_literal(tag_text, kind, position),
             },
             WAIT_TAG => match parse_seconds(value) {
                 Some(seconds) => self.pauses.push((self.plain_count, seconds)),
                 None => self.keep_literal(tag_text, MarkupProblemKind::BadSeconds, position),
             },
+            EFFECT_TAG => self.open_effect_tag(value, tag_text, position),
             _ => self.keep_literal(tag_text, MarkupProblemKind::UnknownTag, position),
+        }
+    }
+
+    /// Opens an effect tag: the text after `effect=` goes to the registry, and the effect it
+    /// builds is stored. Without an effect store the tag stays as text.
+    fn open_effect_tag(&mut self, value: &str, tag_text: &str, position: usize) {
+        let Some(tags) = self.effects.as_mut() else {
+            warn_that_effect_tags_need_the_parser();
+            self.keep_literal(tag_text, MarkupProblemKind::UnknownTag, position);
+            return;
+        };
+        match tags.registry.parse(value) {
+            Ok(effect) => {
+                let id = tags.store.add(effect);
+                self.open_tag(EFFECT_TAG, None, None, Some(id));
+            }
+            Err(error) => self.keep_literal_with_detail(
+                tag_text,
+                MarkupProblemKind::BadEffect,
+                position,
+                Some(error.to_string()),
+            ),
         }
     }
 
@@ -387,15 +500,26 @@ impl Parser<'_> {
         if key.is_empty() {
             self.keep_literal(tag_text, MarkupProblemKind::UnknownTag, position);
         } else if let Some(paint) = self.styles.styles.get(key) {
-            self.open_tag(key, paint.foreground_color(), paint.background_color());
+            self.open_tag(
+                key,
+                paint.foreground_color(),
+                paint.background_color(),
+                None,
+            );
         } else if let Some(color) = self.styles.color_for_key(key) {
-            self.open_tag(key, Some(color), None);
+            self.open_tag(key, Some(color), None, None);
         } else {
             self.keep_literal(tag_text, MarkupProblemKind::UnknownName, position);
         }
     }
 
-    fn open_tag(&mut self, key: &str, foreground: Option<Color>, background: Option<Color>) {
+    fn open_tag(
+        &mut self,
+        key: &str,
+        foreground: Option<Color>,
+        background: Option<Color>,
+        effect: Option<CellEffectId>,
+    ) {
         self.open.push(OpenTag {
             key: key.to_owned(),
             highlight: self.highlights.len(),
@@ -405,6 +529,7 @@ impl Parser<'_> {
             end: None,
             foreground,
             background,
+            effect,
         });
     }
 
@@ -431,6 +556,16 @@ impl Parser<'_> {
     }
 
     fn keep_literal(&mut self, tag_text: &str, kind: MarkupProblemKind, position: usize) {
+        self.keep_literal_with_detail(tag_text, kind, position, None);
+    }
+
+    fn keep_literal_with_detail(
+        &mut self,
+        tag_text: &str,
+        kind: MarkupProblemKind,
+        position: usize,
+        detail: Option<String>,
+    ) {
         for character in tag_text.chars() {
             self.push_character(character);
         }
@@ -438,6 +573,7 @@ impl Parser<'_> {
             kind,
             position,
             tag: tag_text.to_owned(),
+            detail,
         });
     }
 
@@ -450,7 +586,9 @@ impl Parser<'_> {
                 let end = pending.end.unwrap_or(plain_count);
                 let characters: Range<usize> = pending.start..end;
                 if characters.is_empty()
-                    || (pending.foreground.is_none() && pending.background.is_none())
+                    || (pending.foreground.is_none()
+                        && pending.background.is_none()
+                        && pending.effect.is_none())
                 {
                     return None;
                 }
@@ -460,6 +598,9 @@ impl Parser<'_> {
                 }
                 if let Some(background) = pending.background {
                     highlight = highlight.with_background(background);
+                }
+                if let Some(effect) = pending.effect {
+                    highlight = highlight.with_effect(effect);
                 }
                 Some(highlight)
             })
@@ -478,7 +619,9 @@ mod tests {
     use bevy::color::palettes::css;
 
     use super::*;
-    use crate::terminal::{Cell, DrawTarget, GridCanvas, TextPaintError, WrapRules};
+    use crate::terminal::{
+        Cell, CellColorPart, CellEffect, DrawTarget, GridCanvas, TextPaintError, WrapRules,
+    };
 
     fn css_color_of(color: Srgba) -> Color {
         Color::from(color)
@@ -723,6 +866,161 @@ mod tests {
                 MarkupProblemKind::UnmatchedClose
             ]
         );
+    }
+
+    fn world_with_effects() -> World {
+        let mut world = World::new();
+        world.init_resource::<TextStyles>();
+        world.init_resource::<CellEffectRegistry>();
+        world.init_resource::<CellEffects>();
+        world
+    }
+
+    fn parse_with_parser(world: &mut World, markup: &'static str) -> StyledText {
+        use bevy::ecs::system::RunSystemOnce;
+
+        world
+            .run_system_once(move |mut parser: StyledTextParser| parser.parse(markup))
+            .expect("the parser system runs")
+    }
+
+    fn effects_of(text: &StyledText) -> Vec<Option<CellEffectId>> {
+        text.highlights()
+            .iter()
+            .map(TextHighlight::effect)
+            .collect()
+    }
+
+    #[test]
+    fn an_effect_tag_registers_its_effect_once_and_marks_exactly_the_tagged_cells() {
+        let mut world = world_with_effects();
+        let text = parse_with_parser(
+            &mut world,
+            "ab[effect=pulse period=2 target=foreground]cd[/effect]e\
+             [effect=pulse period=2 target=foreground]f[/effect]",
+        );
+        assert!(text.problems().is_empty());
+        assert_eq!(text.plain_text(), "abcdef");
+        let ids = effects_of(&text);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], ids[1], "the equal effect is stored once");
+        let first = ids[0].expect("the highlights carry an effect");
+        let store = world.resource::<CellEffects>();
+        assert_eq!(
+            store.get(first),
+            Some(&CellEffect::Pulse {
+                period_seconds: 2.0,
+                color: Color::WHITE,
+                strength: 1.0,
+                target: CellColorPart::Foreground,
+            })
+        );
+        assert!(
+            CellEffectId::from_index(1).is_some_and(|next| store.get(next).is_none()),
+            "only one effect was stored"
+        );
+        let mut canvas = GridCanvas::new(8, 1, Cell::new(' ', Color::WHITE, Color::BLACK));
+        canvas.write_text(IVec2::ZERO, text.plain_text(), text.paint(Color::WHITE));
+        let marked: Vec<bool> = (0..6)
+            .map(|x| {
+                canvas
+                    .get(IVec2::new(x, 0))
+                    .is_some_and(|cell| cell.effect() == Some(first))
+            })
+            .collect();
+        assert_eq!(marked, [false, false, true, true, false, true]);
+    }
+
+    #[test]
+    fn different_effect_tags_get_different_ids() {
+        let mut world = world_with_effects();
+        let text = parse_with_parser(
+            &mut world,
+            "[effect=pulse period=2]a[/effect][effect=pulse period=3]b[/effect]",
+        );
+        let ids = effects_of(&text);
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn the_target_in_an_effect_tag_picks_the_colors_and_each_effect_has_its_default() {
+        let mut world = world_with_effects();
+        let text = parse_with_parser(
+            &mut world,
+            "[effect=flash period=1]a[/effect]\
+             [effect=flash period=1 target=both]b[/effect]\
+             [effect=rainbow length=4 target=background]c[/effect]",
+        );
+        assert!(text.problems().is_empty());
+        let store = world.resource::<CellEffects>();
+        let effects: Vec<Option<&CellEffect>> = effects_of(&text)
+            .into_iter()
+            .map(|id| id.and_then(|id| store.get(id)))
+            .collect();
+        assert!(matches!(
+            effects[0],
+            Some(CellEffect::Flash {
+                target: CellColorPart::Background,
+                ..
+            })
+        ));
+        assert!(matches!(
+            effects[1],
+            Some(CellEffect::Flash {
+                target: CellColorPart::ForegroundAndBackground,
+                ..
+            })
+        ));
+        assert!(matches!(
+            effects[2],
+            Some(CellEffect::Rainbow {
+                target: CellColorPart::Background,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_malformed_effect_tag_stays_as_text_with_a_problem_and_registers_nothing() {
+        let mut world = world_with_effects();
+        let text = parse_with_parser(&mut world, "a[effect=sparkle]b[/effect]c");
+        assert_eq!(text.plain_text(), "a[effect=sparkle]b[/effect]c");
+        assert!(text.highlights().is_empty());
+        assert_eq!(
+            kinds(&text),
+            [
+                MarkupProblemKind::BadEffect,
+                MarkupProblemKind::UnmatchedClose
+            ]
+        );
+        let problem = text.problems().first().expect("the bad tag is listed");
+        assert_eq!(problem.tag(), "[effect=sparkle]");
+        assert!(
+            problem
+                .detail()
+                .is_some_and(|detail| detail.contains("sparkle"))
+        );
+        let store = world.resource::<CellEffects>();
+        assert!(CellEffectId::from_index(0).is_some_and(|first| store.get(first).is_none()));
+        let missing = parse_with_parser(&mut world, "[effect=wave speed=1]x[/effect]");
+        assert_eq!(kinds(&missing).first(), Some(&MarkupProblemKind::BadEffect));
+    }
+
+    #[test]
+    fn an_effect_tag_through_plain_parsing_is_a_bad_tag() {
+        let markup = "[effect=wave speed=1 length=2]x[/effect]";
+        for text in [StyledText::new(markup), TextStyles::default().parse(markup)] {
+            assert_eq!(text.plain_text(), markup);
+            assert!(text.highlights().is_empty());
+            assert_eq!(
+                kinds(&text),
+                [
+                    MarkupProblemKind::UnknownTag,
+                    MarkupProblemKind::UnmatchedClose
+                ]
+            );
+        }
     }
 
     #[test]

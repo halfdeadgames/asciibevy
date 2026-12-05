@@ -107,21 +107,19 @@ pub enum WideCharacters {
     TwoCells,
 }
 
-/// Names one registered per-cell effect. Ids come from the effect store a later task adds;
-/// for now callers cannot make one.
+/// Names one registered per-cell effect. Ids come from
+/// [`CellEffects::add`](super::CellEffects::add), and a cell carries one with
+/// [`Cell::with_effect`](super::Cell::with_effect).
 ///
 /// The id is never zero inside, so `Option<CellEffectId>` is as small as the id itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
 pub struct CellEffectId(NonZeroU16);
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the effect store that makes ids comes in a later task"
-    )
-)]
 impl CellEffectId {
+    /// The id of the last slot, which the effect store never fills: an effect that is looked up
+    /// by it is not found, so it draws nothing.
+    pub(crate) const INERT: Self = Self(NonZeroU16::MAX);
+
     /// The id for the effect at `index` (counting from 0), or `None` for `u16::MAX`, which has no
     /// room left after the shift by one.
     pub(crate) const fn from_index(index: u16) -> Option<Self> {
@@ -178,5 +176,14 @@ mod tests {
         assert_eq!(last.index(), usize::from(u16::MAX - 1));
         assert!(CellEffectId::from_index(u16::MAX).is_none());
         assert_eq!(size_of::<Option<CellEffectId>>(), 2);
+    }
+
+    #[test]
+    fn the_inert_id_is_the_last_index_that_fits() {
+        assert_eq!(CellEffectId::INERT.index(), usize::from(u16::MAX - 1));
+        assert_eq!(
+            CellEffectId::from_index(u16::MAX - 1),
+            Some(CellEffectId::INERT)
+        );
     }
 }

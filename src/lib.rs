@@ -180,12 +180,18 @@
 //! | `[background=VALUE]...[/background]` | color behind the glyphs |
 //! | `[NAME]...[/NAME]` | a named style, else a color name (glyph color) |
 //! | `[wait=SECONDS]` | a typewriter pause at that spot |
+//! | `[effect=NAME P=V ...]...[/effect]` | a per-cell effect; parse with [`StyledTextParser`] |
 //! | `[/]` | closes the most recently opened tag |
 //! | `[[` | a literal `[` |
 //!
 //! A `VALUE` is a CSS color name or hex `#rgb`, `#rrggbb`, or `#rrggbbaa`; names ignore case,
 //! spaces, underscores, and hyphens. A tag that is not understood stays in the text as written
 //! and is listed in [`StyledText::problems`] as a [`MarkupProblem`]; parsing never panics.
+//!
+//! An effect tag holds the text of [`CellEffectRegistry::parse`], such as
+//! `[effect=rainbow length=8 target=background]Sunblade[/effect]`. It registers the effect in the
+//! [`CellEffects`] store, so it works only through the [`StyledTextParser`] system parameter
+//! (`parser.parse(markup)`); [`TextStyles::parse`] leaves it as a bad tag.
 //!
 //! Game text that may hold a `[` (a player named "[Bob]") goes through [`StyledText::escape`], so
 //! it shows exactly as written:
@@ -214,7 +220,12 @@
 //! A [`CellEffectZone`] child of a layer animates the colors and glyphs of a [`ZoneShape`] of
 //! cells (wave, pulse, flash, rainbow, glyph cycle, ripple) as they are packed for the GPU, so the
 //! grid's own cells never change and removing the zone needs no cleanup. See [`CellEffect`] and
-//! [`CellEffectRegistry`], which builds effects from text.
+//! [`CellEffectRegistry`], which builds effects from text. Every effect that changes colors has a
+//! `target` ([`CellColorPart`]): the glyph color, the background, or both.
+//!
+//! A single cell can run an effect with no zone: [`CellEffects::add`] stores an effect and returns
+//! a [`CellEffectId`], and `Cell::with_effect(id)` (or `CellPaint::with_effect(id)`) puts it on
+//! the cell. Text can carry one too, through an `[effect=...]` tag and [`StyledTextParser`].
 //!
 //! # Pixel fit
 //!
@@ -252,7 +263,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 51 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 54 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -280,8 +291,8 @@ pub mod prelude {
 
     // Text
     pub use crate::{
-        GradientSpan, StyledText, TextForeground, TextHighlight, TextLine, TextOverlay, TextPaint,
-        TextStyles, TypewriterReveal, WrapLayout, WrapRules,
+        GradientSpan, StyledText, StyledTextParser, TextForeground, TextHighlight, TextLine,
+        TextOverlay, TextPaint, TextStyles, TypewriterReveal, WrapLayout, WrapRules,
     };
 
     // Map view
@@ -291,7 +302,10 @@ pub mod prelude {
     pub use crate::{GridPointer, LayerHit};
 
     // Effects
-    pub use crate::{CellEffect, CellEffectZone, ColorEffect, LayerEffect, ScreenEffect};
+    pub use crate::{
+        CellColorPart, CellEffect, CellEffectZone, CellEffects, ColorEffect, LayerEffect,
+        ScreenEffect,
+    };
 }
 
 /// Not public API: for this repository's drive checks; may change at any time.

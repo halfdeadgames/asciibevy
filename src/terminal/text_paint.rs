@@ -14,7 +14,12 @@ use std::{fmt, ops::Range};
 
 use bevy::prelude::*;
 
-use super::{cell_style::CellStyle, color::OklabGradient, grid::Cell, paint::CellPaint};
+use super::{
+    cell_style::{CellEffectId, CellStyle},
+    color::OklabGradient,
+    grid::Cell,
+    paint::CellPaint,
+};
 
 /// How a gradient spreads over the lines of a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +46,7 @@ pub enum TextForeground {
     },
 }
 
-/// A range of characters of the source text with colors of its own.
+/// A range of characters of the source text with colors and a per-cell effect of its own.
 ///
 /// Characters are counted in `char`s of the text given to the writer: not cells, not bytes. For
 /// wrapped text they are indices into the text given to `WrapLayout::lay_out`, so a hyphen that
@@ -51,15 +56,26 @@ pub struct TextHighlight {
     characters: Range<usize>,
     foreground: Option<Color>,
     background: Option<Color>,
+    effect: Option<CellEffectId>,
 }
 
 impl TextHighlight {
-    /// A highlight of `characters` that changes nothing until a color is added.
+    /// A highlight of `characters` that changes nothing until a color or an effect is added.
     pub fn new(characters: Range<usize>) -> Self {
         Self {
             characters,
             foreground: None,
             background: None,
+            effect: None,
+        }
+    }
+
+    /// The same highlight that puts the per-cell effect `effect` on every cell it covers.
+    #[must_use]
+    pub fn with_effect(self, effect: CellEffectId) -> Self {
+        Self {
+            effect: Some(effect),
+            ..self
         }
     }
 
@@ -95,6 +111,11 @@ impl TextHighlight {
     pub fn background(&self) -> Option<Color> {
         self.background
     }
+
+    /// The per-cell effect the covered cells get, or `None` to keep the paint's.
+    pub fn effect(&self) -> Option<CellEffectId> {
+        self.effect
+    }
 }
 
 /// The colors of a painted text, and the text decorations (style) and effect its cells get.
@@ -105,7 +126,9 @@ impl TextHighlight {
 /// the foreground, [`with_background`](Self::with_background) sets the background, and a
 /// [`CellPaint`] without a foreground gives a paint that keeps each cell's foreground.
 /// Highlights come next: when several cover a character, the latest one that sets a color wins,
-/// separately for the foreground and the background. An [`inverted`](Self::inverted) paint swaps
+/// separately for the foreground and the background, and the latest one that names an effect puts
+/// it on the cell (over the effect change of the paint itself). An [`inverted`](Self::inverted)
+/// paint swaps
 /// the foreground and background of each written cell last.
 ///
 /// ```ignore
@@ -281,6 +304,7 @@ impl TextPaint {
             }
         });
         let mut background = self.background;
+        let mut effect = None;
         if let Some(index) = placed.source_index {
             for highlight in self
                 .highlights
@@ -289,10 +313,14 @@ impl TextPaint {
             {
                 foreground = highlight.foreground.or(foreground);
                 background = highlight.background.or(background);
+                effect = highlight.effect.or(effect);
             }
         }
-        self.cell_paint(foreground, background)
-            .apply(existing, Some(placed.glyph))
+        let mut paint = self.cell_paint(foreground, background);
+        if let Some(effect) = effect {
+            paint = paint.with_effect(effect);
+        }
+        paint.apply(existing, Some(placed.glyph))
     }
 
     /// The cell to write where the paint has no character: a space in the paint's colors. A
@@ -832,6 +860,32 @@ mod tests {
         let removed = paint.with_style_removed(CellStyle::STRIKETHROUGH);
         target.write_truncated_text(line(4), "abc", &removed);
         assert_eq!(cell(&target, 0, 0).style(), CellStyle::NONE);
+    }
+
+    #[test]
+    fn a_highlight_effect_marks_only_its_cells_and_beats_the_paints_own_effect() {
+        let own = CellEffectId::from_index(1).expect("index 1 fits");
+        let highlighted = CellEffectId::from_index(2).expect("index 2 fits");
+        let paint = TextPaint::from(CellPaint::new(RED, BLUE).with_effect(own))
+            .with_highlight(TextHighlight::new(1..3).with_effect(highlighted));
+        assert_eq!(
+            paint.highlights().first().and_then(TextHighlight::effect),
+            Some(highlighted)
+        );
+        let mut target = canvas();
+        target.write_truncated_text(line(6), "abcd", &paint);
+        let effects: Vec<Option<CellEffectId>> =
+            (0..4).map(|x| cell(&target, x, 0).effect()).collect();
+        assert_eq!(
+            effects,
+            [Some(own), Some(highlighted), Some(highlighted), Some(own)]
+        );
+        let plain = TextPaint::solid(RED).with_highlight(TextHighlight::new(1..2).with_effect(own));
+        let mut fresh = canvas();
+        fresh.write_truncated_text(line(6), "abcd", &plain);
+        assert_eq!(cell(&fresh, 0, 0).effect(), None);
+        assert_eq!(cell(&fresh, 1, 0).effect(), Some(own));
+        assert_eq!(cell(&fresh, 2, 0).effect(), None);
     }
 
     #[test]

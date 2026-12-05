@@ -1,14 +1,20 @@
 //! Cell effects: animated colors and glyphs over shapes of cells, drawn without changing the cells.
 //!
+//! Mocks caller task R2 (targeting and effects): zones for the area effects, and a few single cells
+//! around a target that glow with `Cell::with_effect`, with no zone at all.
+//!
 //! Each labeled block shows one built-in effect on its own shape (a rectangle, an oval, a one-row
 //! line, a diamond, or a circle). One circle stacks two effects, and one block is anchored to map
 //! cells: the grid layer has a map view, and Left and Right move that view so the block's wave
-//! stays on the same map cells while the pattern under it scrolls.
+//! stays on the same map cells while the pattern under it scrolls. Below the "About" words, four
+//! cells around an `@` pulse their background and the `@` itself runs a rainbow on its glyph; those
+//! cells carry an effect id from the [`CellEffects`] store.
 //!
-//! Space pauses, Comma and Period seek by half a second (backward too), and R restarts. The zones
-//! carry their own clocks, which a savestate saves. The grid's cells hold only the plain pattern,
-//! so reading them shows no effect. Words go on the text layer, which has twice as many columns as
-//! the art layer under it.
+//! Space pauses, Comma and Period seek by half a second (backward too), and R restarts; each key
+//! moves the zones and the store's clock together, so the single cells follow the zones. The zones
+//! carry their own clocks, which a savestate saves, and the store with its clock is saved too. The
+//! grid's cells hold only the plain pattern and the effect ids, so reading them shows no color
+//! change. Words go on the text layer, which has twice as many columns as the art layer under it.
 
 use std::fmt;
 
@@ -89,7 +95,7 @@ static BLOCKS: [BlockDefinition; 9] = [
         name: "Rainbow band zone",
         shape: ZoneShape::Rectangle(CellRectangle::new(1, 15, BLOCK_WIDTH, 4)),
         effects: &[
-            "rainbow length=8 speed=-3 direction=90 lightness=0.5 chroma=0.12 background=true",
+            "rainbow length=8 speed=-3 direction=90 lightness=0.5 chroma=0.12 target=background",
         ],
         map_anchored: false,
         hash_seed: 4,
@@ -147,8 +153,16 @@ const PLAIN_BLOCKS: [(i32, i32); 7] = [
     (1, 23),
 ];
 
+/// The `@` that the single-cell effects surround, in drawing cells.
+const TARGET_CELL: IVec2 = IVec2::new(65, 28);
+/// The four cells next to the target that glow.
+const GLOW_OFFSETS: [IVec2; 4] = [IVec2::NEG_X, IVec2::X, IVec2::NEG_Y, IVec2::Y];
+const GLOW_COLOR: Color = Color::srgb(1.0, 0.55, 0.2);
+const TARGET_FOREGROUND: Color = Color::WHITE;
+const RING_FOREGROUND: Color = Color::srgb(0.9, 0.9, 0.95);
+
 /// Labels over the blocks: the drawing column, the row, and the words.
-const LABELS: [(i32, i32, &str); 12] = [
+const LABELS: [(i32, i32, &str); 13] = [
     (1, 2, "Wave"),
     (27, 2, "Pulse (oval)"),
     (53, 2, "Flash"),
@@ -161,6 +175,7 @@ const LABELS: [(i32, i32, &str); 12] = [
     (53, 23, "Cells keep their plain"),
     (53, 24, "values. Effects only change"),
     (53, 25, "how they are drawn."),
+    (53, 26, "Single cells with effects"),
 ];
 
 /// What went wrong while building or running the scene.
@@ -209,12 +224,16 @@ pub fn register(app: &mut App) {
     );
 }
 
-fn spawn_scene(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
+fn spawn_scene(
+    mut commands: Commands,
+    fonts: Res<GlyphFonts>,
+    mut effects: ResMut<CellEffects>,
+) -> Result {
     let mut text = TextOverlay::new(&fonts, &DRAWING_FONT, COLUMNS, ROWS)?;
     for (column, row, words) in LABELS {
         text.label(IVec2::new(column, row), words);
     }
-    let art = build_art()?;
+    let art = build_art(&mut effects)?;
     commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
@@ -249,7 +268,35 @@ fn draw_map_block(target: &mut impl DrawTarget, view: &MapView) -> Result<(), Gr
     Ok(())
 }
 
-fn build_art() -> Result<GridCanvas, DemoError> {
+/// Draws the `@` and the four cells around it, each carrying the id of an effect from the store.
+/// The grid keeps the plain cells and the ids; the effects only change how they are drawn.
+fn draw_single_cell_effects(
+    canvas: &mut GridCanvas,
+    effects: &mut CellEffects,
+) -> Result<(), GridError> {
+    let glow = effects.add(CellEffect::Pulse {
+        period_seconds: 1.5,
+        color: GLOW_COLOR,
+        strength: 0.8,
+        target: CellColorPart::Background,
+    });
+    let sparkle = effects.add(CellEffect::Rainbow {
+        speed: 6.0,
+        length: 4.0,
+        direction_degrees: 0.0,
+        lightness: 0.85,
+        chroma: 0.15,
+        target: CellColorPart::Foreground,
+    });
+    for offset in GLOW_OFFSETS {
+        let ring = Cell::new('+', RING_FOREGROUND, ART_BACKGROUND).with_effect(glow);
+        canvas.set_checked(TARGET_CELL + offset, ring)?;
+    }
+    let target = Cell::new('@', TARGET_FOREGROUND, ART_BACKGROUND).with_effect(sparkle);
+    canvas.set_checked(TARGET_CELL, target)
+}
+
+fn build_art(effects: &mut CellEffects) -> Result<GridCanvas, DemoError> {
     let mut canvas = GridCanvas::new(COLUMNS, ROWS, ART_FILL);
     for (x, y) in PLAIN_BLOCKS {
         let rectangle = CellRectangle::new(x, y, BLOCK_WIDTH, BLOCK_HEIGHT);
@@ -262,6 +309,7 @@ fn build_art() -> Result<GridCanvas, DemoError> {
         canvas.fill_rectangle(rectangle, glyph, paint);
     }
     draw_map_block(&mut canvas, &MapView::new(MAP_START))?;
+    draw_single_cell_effects(&mut canvas, effects)?;
     Ok(canvas)
 }
 
@@ -302,34 +350,56 @@ fn spawn_zones(
     Ok(())
 }
 
-fn toggle_pause(mut zones: Query<&mut CellEffectZone>) {
+/// Pauses or resumes the zones and the single cells together.
+fn toggle_pause(mut zones: Query<&mut CellEffectZone>, mut effects: ResMut<CellEffects>) {
     let paused = zones.iter().next().is_some_and(CellEffectZone::is_paused);
     for mut zone in &mut zones {
         zone.set_paused(!paused);
     }
+    if paused {
+        effects.resume();
+    } else {
+        effects.pause();
+    }
 }
 
-fn restart(mut clocks: Query<&mut TweenClock, With<CellEffectZone>>) -> Result {
+fn restart(
+    mut clocks: Query<&mut TweenClock, With<CellEffectZone>>,
+    mut effects: ResMut<CellEffects>,
+) -> Result {
     for mut clock in &mut clocks {
         clock.seek(0.0)?;
     }
+    effects.restart();
     Ok(())
 }
 
-fn seek_by(mut clocks: Query<&mut TweenClock, With<CellEffectZone>>, step_seconds: f32) -> Result {
+fn seek_by(
+    mut clocks: Query<&mut TweenClock, With<CellEffectZone>>,
+    mut effects: ResMut<CellEffects>,
+    step_seconds: f32,
+) -> Result {
     for mut clock in &mut clocks {
         let target = (clock.elapsed_seconds() + step_seconds).max(0.0);
         clock.seek(target)?;
     }
+    let target = (effects.elapsed_seconds() + step_seconds).max(0.0);
+    effects.seek(target)?;
     Ok(())
 }
 
-fn seek_backward(mut clocks: Query<&mut TweenClock, With<CellEffectZone>>) -> Result {
-    seek_by(clocks.reborrow(), -SEEK_STEP_SECONDS)
+fn seek_backward(
+    mut clocks: Query<&mut TweenClock, With<CellEffectZone>>,
+    effects: ResMut<CellEffects>,
+) -> Result {
+    seek_by(clocks.reborrow(), effects, -SEEK_STEP_SECONDS)
 }
 
-fn seek_forward(mut clocks: Query<&mut TweenClock, With<CellEffectZone>>) -> Result {
-    seek_by(clocks.reborrow(), SEEK_STEP_SECONDS)
+fn seek_forward(
+    mut clocks: Query<&mut TweenClock, With<CellEffectZone>>,
+    effects: ResMut<CellEffects>,
+) -> Result {
+    seek_by(clocks.reborrow(), effects, SEEK_STEP_SECONDS)
 }
 
 /// Replaces the view with one moved by `step` columns. The layer's cells stay where they are, and

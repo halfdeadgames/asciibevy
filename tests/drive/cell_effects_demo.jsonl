@@ -22,6 +22,11 @@
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":12,"column":106,"length":16},"equals":"Ripple (diamond)"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":22,"column":2,"length":28},"equals":"Two stacked effects (circle)"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":22,"column":54,"length":17},"equals":"Map-anchored wave"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":26,"column":106,"length":25},"equals":"Single cells with effects"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":28,"column":64,"length":3},"equals":"+@+"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":27,"column":65,"length":1},"equals":"+"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":29,"column":65,"length":1},"equals":"+"}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Cell effects","row":28,"column":64,"length":3},"equals":"+@+"}
 {"command":"time_fixed_step","milliseconds":15.625}
 {"command":"key_tap","key":"KeyR"}
 {"command":"wait_frames","frames":63}
@@ -37,6 +42,7 @@
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":31,"column":1,"length":18},"equals":"Time 0.0 s, paused"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":13,"column":27,"length":3},"equals":"..."}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Cell effects","row":28,"column":64,"length":3,"part":"background"},"equals":["#141424ff","#141424ff","#141424ff"]}
 {"command":"screenshot","path":"screenshots/cell-effects-demo/02-time-zero.png"}
 {"command":"key_tap","key":"Period"}
 {"command":"wait_frames","frames":3}
@@ -71,6 +77,9 @@
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects text","row":32,"column":1,"length":22},"equals":"Map origin 1001, 500  "}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":23,"column":27,"length":4},"equals":".+.."}
 {"command":"screenshot","path":"screenshots/cell-effects-demo/06-after-load.png"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":28,"column":64,"length":3},"equals":"+@+"}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Cell effects","row":28,"column":64,"length":3},"equals":"+@+"}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/07-single-cells.png"}
 {"command":"time_real"}
 {"command":"key_tap","key":"Escape"}
 {"command":"wait_frames","frames":3}

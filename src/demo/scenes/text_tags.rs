@@ -1,9 +1,12 @@
 //! Text tags: colored, highlighted, and paused text written from tags in one string.
 //!
-//! Mocks two caller tasks. S1 (dialogue box): a placeholder portrait panel, the speaker's name in
+//! Mocks three caller tasks. S1 (dialogue box): a placeholder portrait panel, the speaker's name in
 //! gold, and typewriter text that highlights a key word and pauses at a `[wait]` spot; Space
 //! restarts the reveal. R1 (map window and HUD): a message log of five lines with red names and
-//! yellow numbers, plus a line whose bad tag stays visible as text.
+//! yellow numbers, plus a line whose bad tag stays visible as text. R2 (targeting and effects): a
+//! loot line whose word "Sunblade" carries an `[effect=rainbow target=background]` tag, parsed with
+//! a [`StyledTextParser`], so the word's cells run a rainbow behind the letters. The log box has no
+//! free row, so that line sits under the dialogue.
 //!
 //! All words go on the text layer, which has twice as many columns as the drawing under it; the
 //! drawing holds only the boxes and the portrait panel.
@@ -33,6 +36,7 @@ const LOG_BOX: CellRectangle = CellRectangle::new(0, 9, 40, 7);
 /// Positions on the text layer, in text columns and rows.
 const PORTRAIT_LABEL: IVec2 = IVec2::new(6, 3);
 const DIALOGUE_POSITION: IVec2 = IVec2::new(20, 1);
+const LOOT_POSITION: IVec2 = IVec2::new(20, 4);
 const DIALOGUE_WIDTH: u32 = 58;
 const LOG_LABEL: IVec2 = IVec2::new(2, 8);
 const LOG_FIRST_LINE: IVec2 = IVec2::new(2, 10);
@@ -52,6 +56,9 @@ const LOG_LINES: [&str; 4] = [
 /// A name with brackets, to show that escaping keeps it as written.
 const BITER_NAME: &str = "[Bat]";
 const BAD_TAG_MARKUP: &str = "A bad tag stays visible: [colr=red]oops[/colr]";
+/// The effect tag registers a rainbow behind the word; the black glyphs stay readable on it.
+const LOOT_MARKUP: &str = "You found the [effect=rainbow length=8 speed=4 target=background]\
+                           [black]Sunblade[/black][/effect]!";
 
 /// The time of the dialogue reveal, in seconds. Saved, so a load shows the same characters.
 #[derive(Component, Reflect, Default, Debug, PartialEq)]
@@ -71,11 +78,12 @@ struct SceneText {
     dialogue_layout: WrapLayout,
     log_lines: Vec<StyledText>,
     bad_tag_line: StyledText,
+    loot_line: StyledText,
 }
 
 impl SceneText {
-    fn new(styles: &TextStyles) -> Self {
-        let dialogue = styles.parse(DIALOGUE);
+    fn new(parser: &mut StyledTextParser<'_>) -> Self {
+        let dialogue = parser.parse(DIALOGUE);
         let mut dialogue_layout = WrapLayout::default();
         dialogue_layout.lay_out(dialogue.plain_text(), &WrapRules::width(DIALOGUE_WIDTH));
         Self {
@@ -89,7 +97,8 @@ impl SceneText {
                     StyledText::escape(BITER_NAME)
                 ))])
                 .collect(),
-            bad_tag_line: styles.parse(BAD_TAG_MARKUP),
+            bad_tag_line: parser.parse(BAD_TAG_MARKUP),
+            loot_line: parser.parse(LOOT_MARKUP),
         }
     }
 }
@@ -158,15 +167,17 @@ fn restart(mut clocks: Query<&mut TextTagsClock>) -> Result {
 }
 
 fn draw_text(
-    styles: Res<TextStyles>,
+    mut parser: StyledTextParser,
     clocks: Query<&TextTagsClock>,
-    mut scene_text: Local<Option<SceneText>>,
     mut layers: Query<GridWriter, With<TextTagsLayer>>,
 ) -> Result {
     let clock = clocks.single()?;
     let mut writer = layers.single_mut()?;
-    let scene_text = scene_text.get_or_insert_with(|| SceneText::new(&styles));
-    draw_scene(&mut writer, scene_text, clock.seconds)
+    // Parsed every frame on purpose: the effect ids it holds name entries of the saved effect store,
+    // and a savestate load can change that store, so a cached text could point at other effects.
+    // An equal effect is found in the store again, so this adds nothing after the first frame.
+    let scene_text = SceneText::new(&mut parser);
+    draw_scene(&mut writer, &scene_text, clock.seconds)
 }
 
 fn draw_scene(target: &mut impl DrawTarget, scene_text: &SceneText, seconds: f32) -> Result {
@@ -180,6 +191,13 @@ fn draw_scene(target: &mut impl DrawTarget, scene_text: &SceneText, seconds: f32
         &scene_text.dialogue_layout,
         dialogue.paint(TEXT_COLOR),
         visible,
+    );
+
+    target.write_styled_wrapped_text(
+        LOOT_POSITION,
+        &scene_text.loot_line,
+        WrapRules::width(DIALOGUE_WIDTH),
+        TEXT_COLOR,
     );
 
     target.write_truncated_text(
@@ -215,14 +233,40 @@ fn draw_scene(target: &mut impl DrawTarget, scene_text: &SceneText, seconds: f32
 
 #[cfg(test)]
 mod tests {
+    use asciibevy::{CellEffectRegistry, CellEffects};
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
 
     fn drawn(seconds: f32) -> Result<GridCanvas> {
+        let mut world = World::new();
         let mut styles = TextStyles::default();
         styles.add("highlight", HIGHLIGHT_STYLE);
+        world.insert_resource(styles);
+        world.init_resource::<CellEffectRegistry>();
+        world.init_resource::<CellEffects>();
+        let scene_text = world
+            .run_system_once(|mut parser: StyledTextParser| SceneText::new(&mut parser))
+            .expect("the scene text parser runs once in a plain world");
         let mut canvas = GridCanvas::new(80, ROWS, Cell::new(' ', Color::WHITE, Color::NONE));
-        draw_scene(&mut canvas, &SceneText::new(&styles), seconds)?;
+        draw_scene(&mut canvas, &scene_text, seconds)?;
         Ok(canvas)
+    }
+
+    #[test]
+    fn the_effect_tag_marks_exactly_the_word_sunblade() -> Result {
+        let canvas = drawn(0.0)?;
+        assert_eq!(text_at(&canvas, 20, 4, 23), "You found the Sunblade!");
+        let effects: Vec<bool> = (20..43)
+            .map(|x| {
+                canvas
+                    .get(IVec2::new(x, 4))
+                    .is_some_and(|cell| cell.effect().is_some())
+            })
+            .collect();
+        let expected: Vec<bool> = (20..43).map(|x| (34..42).contains(&x)).collect();
+        assert_eq!(effects, expected);
+        Ok(())
     }
 
     fn text_at(canvas: &GridCanvas, x: i32, y: i32, length: i32) -> String {

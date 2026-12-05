@@ -13,6 +13,8 @@ use bevy::{
     prelude::*,
 };
 
+use super::grid::Cell;
+
 /// How far a linear channel may lie outside 0 to 1 and still count as inside the sRGB gamut.
 /// It absorbs the rounding error of the Oklab conversion, far below what 8 bits can show.
 const GAMUT_TOLERANCE: f32 = 1.0e-4;
@@ -240,8 +242,8 @@ pub enum GradientDirection {
     BottomToTop,
 }
 
-/// Which colors of a cell a painting helper changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which colors of a cell a painting helper or a cell effect changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 #[non_exhaustive]
 pub enum CellColorPart {
     /// The glyph's color.
@@ -250,6 +252,20 @@ pub enum CellColorPart {
     Background,
     /// Both colors.
     ForegroundAndBackground,
+}
+
+impl CellColorPart {
+    /// `cell` with each color this part names replaced by `change` applied to that color. The
+    /// glyph and every other part of the cell stay.
+    pub(super) fn recolor(self, cell: Cell, change: impl Fn(Color) -> Color) -> Cell {
+        let foreground = change_if(self != Self::Background, cell.foreground(), &change);
+        let background = change_if(self != Self::Foreground, cell.background(), &change);
+        cell.with_foreground(foreground).with_background(background)
+    }
+}
+
+fn change_if(applies: bool, color: Color, change: &impl Fn(Color) -> Color) -> Color {
+    if applies { change(color) } else { color }
 }
 
 #[cfg(test)]
