@@ -1623,14 +1623,7 @@ fn parse_value(
             "true or false",
         ),
         ParameterKind::ColorPart => (
-            match raw {
-                "foreground" => Some(ParameterValue::ColorPart(CellColorPart::Foreground)),
-                "background" => Some(ParameterValue::ColorPart(CellColorPart::Background)),
-                "both" => Some(ParameterValue::ColorPart(
-                    CellColorPart::ForegroundAndBackground,
-                )),
-                _ => None,
-            },
+            CellColorPart::from_target_name(raw).map(ParameterValue::ColorPart),
             "foreground, background, or both",
         ),
     };

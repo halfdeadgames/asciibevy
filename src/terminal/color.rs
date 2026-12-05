@@ -255,6 +255,16 @@ pub enum CellColorPart {
 }
 
 impl CellColorPart {
+    /// The part a text `target=` value names: `foreground`, `background`, or `both`, in any case.
+    pub(crate) fn from_target_name(name: &str) -> Option<Self> {
+        match name.to_lowercase().as_str() {
+            "foreground" => Some(Self::Foreground),
+            "background" => Some(Self::Background),
+            "both" => Some(Self::ForegroundAndBackground),
+            _ => None,
+        }
+    }
+
     /// `cell` with each color this part names replaced by `change` applied to that color. The
     /// glyph and every other part of the cell stay.
     pub(super) fn recolor(self, cell: Cell, change: impl Fn(Color) -> Color) -> Cell {

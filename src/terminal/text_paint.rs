@@ -16,7 +16,7 @@ use bevy::prelude::*;
 
 use super::{
     cell_style::{CellEffectId, CellStyle},
-    color::OklabGradient,
+    color::{CellColorPart, OklabGradient},
     grid::Cell,
     paint::CellPaint,
 };
@@ -59,6 +59,7 @@ pub struct TextHighlight {
     effect: Option<CellEffectId>,
     style: CellStyle,
     removed_style: CellStyle,
+    gradient: Option<(OklabGradient, CellColorPart)>,
 }
 
 impl TextHighlight {
@@ -72,6 +73,23 @@ impl TextHighlight {
             effect: None,
             style: CellStyle::NONE,
             removed_style: CellStyle::NONE,
+            gradient: None,
+        }
+    }
+
+    /// The same highlight that colors the `target` colors of its characters from `gradient`: the
+    /// first character gets the gradient's start, the last one its end, and the ones between
+    /// are spread evenly over the highlight's own characters. A highlight of one character gets
+    /// the start color. Spaces and line breaks in the span count as characters. Unlike a
+    /// [`TextPaint`] gradient, which follows the whole text or each line, this one follows the
+    /// highlight's own span. A plain color of this highlight (from
+    /// [`with_foreground`](Self::with_foreground) or [`with_background`](Self::with_background))
+    /// wins over the gradient on the same color.
+    #[must_use]
+    pub fn with_gradient(self, gradient: OklabGradient, target: CellColorPart) -> Self {
+        Self {
+            gradient: Some((gradient, target)),
+            ..self
         }
     }
 
@@ -153,6 +171,13 @@ impl TextHighlight {
     /// The decorations the covered cells get on top of their own, or an empty style for none.
     pub fn style(&self) -> CellStyle {
         self.style
+    }
+
+    /// The gradient and the colors it paints, or `None` for no gradient.
+    pub fn gradient(&self) -> Option<(&OklabGradient, CellColorPart)> {
+        self.gradient
+            .as_ref()
+            .map(|(gradient, target)| (gradient, *target))
     }
 
     /// The decorations the covered cells lose, or an empty style for none. They come off before
@@ -357,6 +382,18 @@ impl TextPaint {
                 .iter()
                 .filter(|highlight| highlight.characters.contains(&index))
             {
+                if let Some((gradient, target)) = &highlight.gradient {
+                    let color = gradient.sample(span_position(
+                        index - highlight.characters.start,
+                        highlight.characters.len(),
+                    ));
+                    if *target != CellColorPart::Background {
+                        foreground = Some(color);
+                    }
+                    if *target != CellColorPart::Foreground {
+                        background = Some(color);
+                    }
+                }
                 foreground = highlight.foreground.or(foreground);
                 background = highlight.background.or(background);
                 effect = highlight.effect.or(effect);

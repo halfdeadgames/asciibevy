@@ -178,6 +178,7 @@
 //! | --- | --- |
 //! | `[color=VALUE]...[/color]` | glyph color |
 //! | `[background=VALUE]...[/background]` | color behind the glyphs |
+//! | `[gradient=VALUE VALUE ... target=PART]...[/gradient]` | colors fading over the span |
 //! | `[underline]...[/underline]` | an underline under the glyphs |
 //! | `[strikethrough]...[/strikethrough]` | a line through the glyphs |
 //! | `[NAME]...[/NAME]` | a named style (colors and decorations), else a color name |
@@ -185,6 +186,10 @@
 //! | `[effect=NAME P=V ...]...[/effect]` | a per-cell effect; parse with [`StyledTextParser`] |
 //! | `[/]` | closes the most recently opened tag |
 //! | `[[` | a literal `[` |
+//!
+//! A gradient tag has two or more colors separated by spaces and an optional `target=foreground`,
+//! `target=background`, or `target=both` (default foreground): `[gradient=gold red]Run![/gradient]`
+//! fades the span's own characters from the first color to the last.
 //!
 //! A `VALUE` is a CSS color name or hex `#rgb`, `#rrggbb`, or `#rrggbbaa`; names ignore case,
 //! spaces, underscores, and hyphens. A tag that is not understood stays in the text as written

@@ -6,7 +6,8 @@
 //! stays visible in the plain text exactly as written, so a typo shows on screen instead of
 //! vanishing, and parsing never panics.
 //!
-//! `[underline]` and `[strikethrough]` tags add those decorations to the tagged cells.
+//! `[underline]` and `[strikethrough]` tags add those decorations to the tagged cells, and a
+//! `[gradient=red blue]` tag fades the colors of its span from the first color to the last.
 //!
 //! [`TextStyles`] holds the names a game defines: styles (a name for a [`CellPaint`], with its
 //! colors and the decorations it adds) and custom colors. The 147 CSS color names and hex colors need no setup.
@@ -22,6 +23,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use super::{
     cell_effects::{CellEffectRegistry, CellEffects},
     cell_style::{CellEffectId, CellStyle},
+    color::{CellColorPart, OklabGradient},
     css_color_names::CSS_COLOR_NAMES,
     paint::CellPaint,
     text_paint::{TextHighlight, TextPaint, TypewriterReveal},
@@ -31,18 +33,24 @@ const COLOR_TAG: &str = "color";
 const BACKGROUND_TAG: &str = "background";
 const WAIT_TAG: &str = "wait";
 const EFFECT_TAG: &str = "effect";
+const GRADIENT_TAG: &str = "gradient";
 const UNDERLINE_TAG: &str = "underline";
 const STRIKETHROUGH_TAG: &str = "strikethrough";
 
 /// What was wrong with a tag that stayed in the text as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkupProblemKind {
-    /// A `[name=value]` tag whose name is not `color`, `background`, `wait`, or (with a
+    /// A `[name=value]` tag whose name is not `color`, `background`, `gradient`, `wait`, or (with a
     /// [`StyledTextParser`]) `effect`, or an empty `[]`.
     UnknownTag,
     /// An `[effect=...]` tag whose text the effect registry did not understand. The problem's
     /// [`detail`](MarkupProblem::detail) says why.
     BadEffect,
+    /// A `[gradient=...]` tag with fewer than two colors, an unknown or repeated `target=`, or
+    /// another `name=value` word. The problem's [`detail`](MarkupProblem::detail) says which. A
+    /// color that is not understood reports [`UnknownColor`](Self::UnknownColor) or
+    /// [`BadHex`](Self::BadHex) instead, with a detail that names the word.
+    BadGradient,
     /// A shorthand tag `[name]` that is neither a named style nor a color name.
     UnknownName,
     /// The value of `color=` or `background=` is not a known color name.
@@ -76,7 +84,8 @@ impl MarkupProblem {
     }
 
     /// A sentence that says more about the problem, or `None` when the kind says it all. Today
-    /// only [`MarkupProblemKind::BadEffect`] has one: the reason the effect text was refused.
+    /// only [`MarkupProblemKind::BadEffect`] and [`MarkupProblemKind::BadGradient`] have one: the
+    /// reason the tag's text was refused.
     pub fn detail(&self) -> Option<&str> {
         self.detail.as_deref()
     }
@@ -104,6 +113,7 @@ impl MarkupProblem {
 /// | --- | --- |
 /// | `[color=VALUE]...[/color]` | glyph color |
 /// | `[background=VALUE]...[/background]` | color behind the glyphs |
+/// | `[gradient=VALUE VALUE ... target=PART]...[/gradient]` | colors fading over the span |
 /// | `[underline]...[/underline]` | an underline under the glyphs |
 /// | `[strikethrough]...[/strikethrough]` | a line through the glyphs |
 /// | `[NAME]...[/NAME]` | a named style (its colors and decorations), else a color name |
@@ -116,6 +126,20 @@ impl MarkupProblem {
 /// `[effect=rainbow length=8 target=background]Sunblade[/effect]`. The text may not hold a `]`.
 /// Parsing it through [`TextStyles::parse`] (or [`StyledText::new`]) leaves the tag in the text as
 /// a bad tag and logs one warning that names [`StyledTextParser`].
+///
+/// A gradient tag lists two or more colors separated by spaces (so a name with a space is written
+/// with an underscore or hyphen: `alice_blue`), then optionally `target=foreground`,
+/// `target=background`, or `target=both` (default foreground). The colors spread evenly over the
+/// tag's own characters, blended in Oklab: the first character gets the first color and the last
+/// one the last color, and a one-character span gets the first. Spaces and line breaks inside the
+/// span count as characters. The stops are color names, custom colors, or hex, not style names. A
+/// plain color tag inside it wins on the characters it covers. A tag gradient follows its own
+/// span, while a [`TextPaint`] gradient follows the whole text or each line. The `target=` value
+/// ignores case.
+///
+/// ```ignore
+/// let line = StyledText::new("[gradient=red yellow target=background]Sunblade[/gradient]");
+/// ```
 ///
 /// The underline and strikethrough tags add their decoration to the cells' own style and to the
 /// paint's, so `[underline]` inside `[strikethrough]` gives both. A style with such a name that a
@@ -281,6 +305,49 @@ impl TextStyles {
         self.colors.get(key).copied().or_else(|| css_color(key))
     }
 
+    /// The gradient a `gradient=` value stands for: two or more color words and an optional
+    /// `target=` word. On failure, the problem kind and a sentence that says why.
+    fn resolve_gradient(
+        &self,
+        value: &str,
+    ) -> Result<(OklabGradient, CellColorPart), (MarkupProblemKind, Option<String>)> {
+        let bad = |reason: String| (MarkupProblemKind::BadGradient, Some(reason));
+        let mut colors = Vec::new();
+        let mut target = None;
+        for word in value.split_whitespace() {
+            let Some((name, raw)) = word.split_once('=') else {
+                let color = self.resolve_color(word).map_err(|kind| {
+                    let detail = format!(
+                        "unknown color \"{word}\" in the gradient; write multi-word names \
+                         with _ or -"
+                    );
+                    (kind, Some(detail))
+                })?;
+                colors.push(color);
+                continue;
+            };
+            if normalized_name(name) != "target" {
+                return Err(bad(format!("unknown gradient parameter \"{name}\"")));
+            }
+            if target.is_some() {
+                return Err(bad("the gradient has more than one target".to_owned()));
+            }
+            let part = CellColorPart::from_target_name(raw).ok_or_else(|| {
+                bad(format!(
+                    "target must be foreground, background, or both, not \"{raw}\""
+                ))
+            })?;
+            target = Some(part);
+        }
+        if colors.len() < 2 {
+            return Err(bad("a gradient needs at least two colors".to_owned()));
+        }
+        Ok((
+            OklabGradient::evenly_spaced(colors),
+            target.unwrap_or(CellColorPart::Foreground),
+        ))
+    }
+
     /// The color a `color=` or `background=` value stands for.
     fn resolve_color(&self, value: &str) -> Result<Color, MarkupProblemKind> {
         let trimmed = value.trim();
@@ -405,16 +472,24 @@ fn parse_seconds(value: &str) -> Option<f32> {
 
 /// What one tag changes in the cells it covers. A new kind of change is a new field here, so
 /// `open_tag` keeps its signature.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct HighlightChange {
     foreground: Option<Color>,
     background: Option<Color>,
     effect: Option<CellEffectId>,
     style: CellStyle,
     removed_style: CellStyle,
+    gradient: Option<(OklabGradient, CellColorPart)>,
 }
 
 impl HighlightChange {
+    fn gradient(gradient: OklabGradient, target: CellColorPart) -> Self {
+        Self {
+            gradient: Some((gradient, target)),
+            ..Self::default()
+        }
+    }
+
     fn foreground(color: Color) -> Self {
         Self {
             foreground: Some(color),
@@ -450,6 +525,7 @@ impl HighlightChange {
             && self.effect.is_none()
             && self.style.is_empty()
             && self.removed_style.is_empty()
+            && self.gradient.is_none()
     }
 }
 
@@ -538,6 +614,14 @@ impl Parser<'_> {
                 None => self.keep_literal(tag_text, MarkupProblemKind::BadSeconds, position),
             },
             EFFECT_TAG => self.open_effect_tag(value, tag_text, position),
+            GRADIENT_TAG => match self.styles.resolve_gradient(value) {
+                Ok((gradient, target)) => {
+                    self.open_tag(key, HighlightChange::gradient(gradient, target));
+                }
+                Err((kind, detail)) => {
+                    self.keep_literal_with_detail(tag_text, kind, position, detail);
+                }
+            },
             _ => self.keep_literal(tag_text, MarkupProblemKind::UnknownTag, position),
         }
     }
@@ -669,6 +753,9 @@ impl Parser<'_> {
                 }
                 if let Some(effect) = change.effect {
                     highlight = highlight.with_effect(effect);
+                }
+                if let Some((gradient, target)) = change.gradient {
+                    highlight = highlight.with_gradient(gradient, target);
                 }
                 Some(highlight)
             })
@@ -924,6 +1011,184 @@ mod tests {
         assert_eq!(style_at(&canvas, 0), CellStyle::UNDERLINE);
         assert_eq!(style_at(&canvas, 1), CellStyle::UNDERLINE);
         assert_eq!(style_at(&canvas, 2), CellStyle::NONE);
+    }
+
+    fn gradient_canvas(markup: &str, width: u32) -> (StyledText, GridCanvas) {
+        let text = StyledText::new(markup);
+        let mut canvas = GridCanvas::new(width, 1, Cell::new(' ', Color::WHITE, Color::BLACK));
+        canvas.write_text(IVec2::ZERO, text.plain_text(), text.paint(Color::WHITE));
+        (text, canvas)
+    }
+
+    fn colors_of(canvas: &GridCanvas, width: i32) -> Vec<(Color, Color)> {
+        (0..width)
+            .map(|x| {
+                canvas
+                    .get(IVec2::new(x, 0))
+                    .map_or((Color::NONE, Color::NONE), |cell| {
+                        (cell.foreground(), cell.background())
+                    })
+            })
+            .collect()
+    }
+
+    fn evenly(colors: &[Srgba]) -> OklabGradient {
+        OklabGradient::evenly_spaced(colors.iter().copied().map(Color::from))
+    }
+
+    #[test]
+    fn a_gradient_tag_with_two_stops_fades_the_foreground_over_its_own_characters() {
+        let (text, canvas) = gradient_canvas("a[gradient=red blue]bcd[/gradient]e", 5);
+        assert!(text.problems().is_empty());
+        assert_eq!(text.plain_text(), "abcde");
+        let gradient = evenly(&[css::RED, css::BLUE]);
+        let colors = colors_of(&canvas, 5);
+        let foregrounds: Vec<Color> = colors.iter().map(|pair| pair.0).collect();
+        assert_eq!(
+            foregrounds,
+            [
+                Color::WHITE,
+                gradient.sample(0.0),
+                gradient.sample(0.5),
+                gradient.sample(1.0),
+                Color::WHITE
+            ]
+        );
+        assert!(colors.iter().all(|pair| pair.1 == Color::BLACK));
+    }
+
+    #[test]
+    fn a_gradient_tag_with_three_stops_passes_through_the_middle_color() {
+        let (_, canvas) = gradient_canvas("[gradient=red lime blue]abc[/gradient]", 3);
+        let gradient = evenly(&[css::RED, css::LIME, css::BLUE]);
+        let foregrounds: Vec<Color> = colors_of(&canvas, 3).iter().map(|pair| pair.0).collect();
+        assert_eq!(
+            foregrounds,
+            [
+                gradient.sample(0.0),
+                gradient.sample(0.5),
+                gradient.sample(1.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn each_gradient_target_changes_only_the_colors_it_names() {
+        let gradient = evenly(&[css::RED, css::BLUE]);
+        for (target, foreground_changes, background_changes) in [
+            ("foreground", true, false),
+            ("background", false, true),
+            ("both", true, true),
+        ] {
+            let markup = format!("[gradient=red blue target={target}]ab[/gradient]");
+            let (text, canvas) = gradient_canvas(&markup, 2);
+            assert!(text.problems().is_empty(), "{target}");
+            let last = colors_of(&canvas, 2)[1];
+            assert_eq!(
+                last.0 == gradient.sample(1.0),
+                foreground_changes,
+                "{target}"
+            );
+            assert_eq!(
+                last.1 == gradient.sample(1.0),
+                background_changes,
+                "{target}"
+            );
+        }
+        let (_, default_target) = gradient_canvas("[gradient=red blue]ab[/gradient]", 2);
+        assert_eq!(colors_of(&default_target, 2)[1].1, Color::BLACK);
+    }
+
+    #[test]
+    fn a_one_character_gradient_span_uses_the_first_stop() {
+        let (_, canvas) = gradient_canvas("[gradient=red blue]a[/gradient]", 1);
+        let gradient = evenly(&[css::RED, css::BLUE]);
+        assert_eq!(colors_of(&canvas, 1)[0].0, gradient.sample(0.0));
+    }
+
+    #[test]
+    fn an_inner_color_tag_wins_over_a_gradient_and_an_underline_nests_with_it() {
+        let (text, canvas) = gradient_canvas(
+            "[gradient=red blue][underline]a[color=lime]b[/color]c[/underline]",
+            3,
+        );
+        assert!(text.problems().is_empty());
+        let gradient = evenly(&[css::RED, css::BLUE]);
+        let foregrounds: Vec<Color> = colors_of(&canvas, 3).iter().map(|pair| pair.0).collect();
+        assert_eq!(
+            foregrounds,
+            [
+                gradient.sample(0.0),
+                css_color_of(css::LIME),
+                gradient.sample(1.0)
+            ]
+        );
+        assert_eq!(style_at(&canvas, 0), CellStyle::UNDERLINE);
+        assert_eq!(style_at(&canvas, 2), CellStyle::UNDERLINE);
+    }
+
+    #[test]
+    fn a_bad_gradient_tag_stays_visible_with_a_problem() {
+        let cases = [
+            ("[gradient=red]x[/gradient]", MarkupProblemKind::BadGradient),
+            ("[gradient=]x[/gradient]", MarkupProblemKind::BadGradient),
+            (
+                "[gradient=red nosuchcolor]x[/gradient]",
+                MarkupProblemKind::UnknownColor,
+            ),
+            ("[gradient=red #12]x[/gradient]", MarkupProblemKind::BadHex),
+            (
+                "[gradient=red blue target=sideways]x[/gradient]",
+                MarkupProblemKind::BadGradient,
+            ),
+            (
+                "[gradient=red blue speed=2]x[/gradient]",
+                MarkupProblemKind::BadGradient,
+            ),
+            (
+                "[gradient=red blue target=both target=both]x[/gradient]",
+                MarkupProblemKind::BadGradient,
+            ),
+        ];
+        for (markup, kind) in cases {
+            let text = StyledText::new(markup);
+            assert_eq!(kinds(&text).first(), Some(&kind), "{markup}");
+            assert_eq!(text.plain_text(), markup, "{markup}");
+            assert!(text.highlights().is_empty(), "{markup}");
+        }
+        let text = StyledText::new("[gradient=red]x");
+        assert!(
+            text.problems()
+                .first()
+                .and_then(MarkupProblem::detail)
+                .is_some_and(|detail| detail.contains("two colors"))
+        );
+        for (markup, word) in [
+            ("[gradient=red nosuchcolor]x", "nosuchcolor"),
+            ("[gradient=red #12]x", "#12"),
+        ] {
+            let text = StyledText::new(markup);
+            let detail = text.problems().first().and_then(MarkupProblem::detail);
+            assert!(
+                detail.is_some_and(|detail| detail.contains(word) && detail.contains("_ or -")),
+                "{markup}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_values_ignore_case() {
+        for (name, part) in [
+            ("foreground", CellColorPart::Foreground),
+            ("Foreground", CellColorPart::Foreground),
+            ("BACKGROUND", CellColorPart::Background),
+            ("Both", CellColorPart::ForegroundAndBackground),
+        ] {
+            assert_eq!(CellColorPart::from_target_name(name), Some(part), "{name}");
+        }
+        assert_eq!(CellColorPart::from_target_name("sideways"), None);
+        let text = StyledText::new("[gradient=red blue target=BOTH]ab[/gradient]");
+        assert!(text.problems().is_empty());
     }
 
     #[test]

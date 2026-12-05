@@ -1,5 +1,7 @@
 //! Text tags: colored, highlighted, and paused text written from tags in one string.
 //!
+//! A shouted line under the loot line fades from gold to red with a `[gradient]` tag (S1).
+//!
 //! Mocks four caller tasks. T1 (menu hotkeys): a menu line under the loot line whose hotkey letters
 //! are underlined with `[underline]` and whose sold-out entry is struck through with
 //! `[strikethrough]`. S1 (dialogue box): a placeholder portrait panel, the speaker's name in
@@ -39,6 +41,7 @@ const LOG_BOX: CellRectangle = CellRectangle::new(0, 9, 40, 7);
 const PORTRAIT_LABEL: IVec2 = IVec2::new(6, 3);
 const DIALOGUE_POSITION: IVec2 = IVec2::new(20, 1);
 const LOOT_POSITION: IVec2 = IVec2::new(20, 4);
+const CRY_POSITION: IVec2 = IVec2::new(20, 5);
 const MENU_POSITION: IVec2 = IVec2::new(20, 6);
 const DIALOGUE_WIDTH: u32 = 58;
 const LOG_LABEL: IVec2 = IVec2::new(2, 8);
@@ -62,6 +65,9 @@ const BAD_TAG_MARKUP: &str = "A bad tag stays visible: [colr=red]oops[/colr]";
 /// The effect tag registers a rainbow behind the word; the black glyphs stay readable on it.
 const LOOT_MARKUP: &str = "You found the [effect=rainbow length=8 speed=4 target=background]\
                            [black]Sunblade[/black][/effect]!";
+
+/// A shouted line whose words fade from gold to red.
+const CRY_MARKUP: &str = "Mira cries: [gradient=gold red]Run, now![/gradient]";
 
 /// Menu entries with the hotkey letter underlined, and a struck-through entry that is sold out.
 const MENU_MARKUP: &str = "[underline]O[/underline]pen   [underline]T[/underline]alk   \
@@ -87,6 +93,7 @@ struct SceneText {
     bad_tag_line: StyledText,
     loot_line: StyledText,
     menu_line: StyledText,
+    cry_line: StyledText,
 }
 
 impl SceneText {
@@ -108,6 +115,7 @@ impl SceneText {
             bad_tag_line: parser.parse(BAD_TAG_MARKUP),
             loot_line: parser.parse(LOOT_MARKUP),
             menu_line: parser.parse(MENU_MARKUP),
+            cry_line: parser.parse(CRY_MARKUP),
         }
     }
 }
@@ -205,6 +213,13 @@ fn draw_scene(target: &mut impl DrawTarget, scene_text: &SceneText, seconds: f32
     target.write_styled_wrapped_text(
         LOOT_POSITION,
         &scene_text.loot_line,
+        WrapRules::width(DIALOGUE_WIDTH),
+        TEXT_COLOR,
+    );
+
+    target.write_styled_wrapped_text(
+        CRY_POSITION,
+        &scene_text.cry_line,
         WrapRules::width(DIALOGUE_WIDTH),
         TEXT_COLOR,
     );
