@@ -31,13 +31,38 @@ use super::{
 
 const BYTES_PER_PIXEL: usize = 4;
 
+/// Which part of a character's glyph an atlas spot holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum GlyphHalf {
+    /// The whole glyph, drawn in one cell.
+    Whole,
+    /// The left half of a wide glyph that was drawn at twice the cell width.
+    Left,
+    /// The right half of a wide glyph that was drawn at twice the cell width.
+    Right,
+}
+
 /// What fills one atlas spot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GlyphKey {
     /// The glyph in this slot of the font's sheet copy.
     SheetSlot(u32),
-    /// The glyph the font's generator draws for this character.
-    Generated(char),
+    /// The glyph the font's generator draws for this character, or one half of it.
+    Generated(char, GlyphHalf),
+}
+
+/// Cuts a glyph drawn `2 * cell_size.x` pixels wide into its left and right halves, each
+/// `cell_size` pixels. Both halves are RGBA, row by row from the top.
+pub(super) fn split_halves(doubled: &[u8], cell_size: UVec2) -> (Vec<u8>, Vec<u8>) {
+    let half_row = cell_size.x as usize * BYTES_PER_PIXEL;
+    let mut left = Vec::with_capacity(half_row * cell_size.y as usize);
+    let mut right = Vec::with_capacity(half_row * cell_size.y as usize);
+    for row in doubled.chunks_exact(half_row * 2) {
+        let (left_row, right_row) = row.split_at(half_row);
+        left.extend_from_slice(left_row);
+        right.extend_from_slice(right_row);
+    }
+    (left, right)
 }
 
 /// The atlas image after growth, ready to replace the old one.
@@ -66,6 +91,9 @@ pub struct FontAtlas {
     generator: Option<SharedGenerator>,
     // Characters the generator declined, so they are not offered to it again.
     declined_characters: HashSet<char>,
+    // Characters the generator declined at double width, so wide drawing falls back to the whole
+    // glyph without asking again.
+    declined_wide_characters: HashSet<char>,
     fallback_spot: u32,
     image: Handle<Image>,
     pending_uploads: Vec<GlyphUpload>,
@@ -138,7 +166,11 @@ fn fallback_glyph(
     let (character, slot) = fallback;
     let drawn = generator.and_then(|generator| generator.draw(font_name, character, cell_size));
     if let Some(pixels) = drawn {
-        return Ok((GlyphKey::Generated(character), pixels, false));
+        return Ok((
+            GlyphKey::Generated(character, GlyphHalf::Whole),
+            pixels,
+            false,
+        ));
     }
     let glyph_bytes = cell_size.x as usize * cell_size.y as usize * BYTES_PER_PIXEL;
     let pixels = cut_glyph(slot_pixels, glyph_bytes, slot)?.to_vec();
@@ -188,6 +220,7 @@ impl FontAtlas {
             } else {
                 HashSet::new()
             },
+            declined_wide_characters: HashSet::new(),
             fallback_spot: added.glyph_index,
             image,
             pending_uploads: Vec::new(),
@@ -253,11 +286,98 @@ impl FontAtlas {
         self.spot_for_slot(font.slot_for(character))
     }
 
+    /// The atlas spot that draws one half of the wide character `character`.
+    ///
+    /// A generated font draws the glyph once at twice the cell width and keeps its left and right
+    /// halves in two spots, added together. `GlyphHalf::Whole` is the same as
+    /// [`spot_for_character`](Self::spot_for_character). When the font has no generator, or its
+    /// generator declines the character, there are no halves: the left half is the whole glyph
+    /// drawn in one cell, as for a narrow character, and the right half is a blank cell.
+    pub(crate) fn spot_for_half(
+        &mut self,
+        font: &LoadedFont,
+        character: char,
+        half: GlyphHalf,
+    ) -> u32 {
+        if half == GlyphHalf::Whole {
+            return self.spot_for_character(font, character);
+        }
+        if let Some(spot) = self.wide_spot(character, half) {
+            return spot;
+        }
+        match half {
+            GlyphHalf::Right => self.spot_for_character(font, ' '),
+            GlyphHalf::Left | GlyphHalf::Whole => self.spot_for_character(font, character),
+        }
+    }
+
+    /// The spot of `half` of the double-width drawing of `character`, adding both halves on first
+    /// use, or `None` when the font has no generator or the generator declines the character.
+    fn wide_spot(&mut self, character: char, half: GlyphHalf) -> Option<u32> {
+        let key = GlyphKey::Generated(character, half);
+        if let Some(spot) = self.spot_by_key.get(&key) {
+            return Some(*spot);
+        }
+        let generator = self.generator.as_ref()?;
+        if self.declined_wide_characters.contains(&character) {
+            return None;
+        }
+        let cell_size = self.sent_cell_size();
+        let doubled_size = UVec2::new(cell_size.x.saturating_mul(2), cell_size.y);
+        let Some(doubled) = generator.draw(&self.font_name, character, doubled_size) else {
+            self.declined_wide_characters.insert(character);
+            return None;
+        };
+        let (left, right) = split_halves(&doubled, cell_size);
+        match self.add_wide_pair(character, left, right) {
+            Ok((left_spot, right_spot)) => Some(if half == GlyphHalf::Right {
+                right_spot
+            } else {
+                left_spot
+            }),
+            Err(error) => {
+                // All or nothing: the character is not offered at double width again, and it
+                // draws like a character without halves.
+                self.declined_wide_characters.insert(character);
+                self.warn_once(&error);
+                None
+            }
+        }
+    }
+
+    /// Adds the left and right halves of `character` as two neighboring spots, or neither: when
+    /// the glyph budget lacks room for both, or the second add fails, no half is remembered.
+    /// (A spot already taken by the first half stays blank, because spots never move.)
+    fn add_wide_pair(
+        &mut self,
+        character: char,
+        left: Vec<u8>,
+        right: Vec<u8>,
+    ) -> Result<(u32, u32), AddGlyphError> {
+        let has_room = self
+            .atlas
+            .budget()
+            .maximum_glyphs
+            .is_none_or(|maximum| self.atlas.glyph_count().saturating_add(2) <= maximum);
+        if !has_room {
+            return Err(AddGlyphError::AtlasFull);
+        }
+        let left_key = GlyphKey::Generated(character, GlyphHalf::Left);
+        let left_spot = self.add_glyph(left_key, left)?;
+        match self.add_glyph(GlyphKey::Generated(character, GlyphHalf::Right), right) {
+            Ok(right_spot) => Ok((left_spot, right_spot)),
+            Err(error) => {
+                self.spot_by_key.remove(&left_key);
+                Err(error)
+            }
+        }
+    }
+
     /// The spot of a glyph the generator draws for `character`, or `None` when the font has no
     /// generator or the generator declines the character.
     fn generated_spot(&mut self, character: char) -> Option<u32> {
         let generator = self.generator.as_ref()?;
-        let key = GlyphKey::Generated(character);
+        let key = GlyphKey::Generated(character, GlyphHalf::Whole);
         if let Some(spot) = self.spot_by_key.get(&key) {
             return Some(*spot);
         }
@@ -559,7 +679,7 @@ mod tests {
 
     use super::*;
     use crate::terminal::{
-        font::{test_font_with_atlas, test_generated_font_with_atlas},
+        font::{roomy_test_font_with_atlas, test_font_with_atlas, test_generated_font_with_atlas},
         glyph_generator::{GlyphGenerator, GlyphPixels},
     };
 
@@ -880,6 +1000,134 @@ mod tests {
         assert_eq!(generator.call_count() - baseline, 2);
         assert_eq!(atlas.glyph_count(), 2);
         assert_eq!(atlas.pending_uploads[0].pixels, vec![1; 16]);
+    }
+
+    /// Draws '中' with value 10 in the left half of its canvas and 20 in the right half, and counts
+    /// every call. Other characters are declined.
+    #[derive(Default)]
+    struct WideGenerator {
+        calls: AtomicU32,
+    }
+
+    impl GlyphGenerator for WideGenerator {
+        fn draw_glyph(&self, character: char, pixels: &mut GlyphPixels) -> bool {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if character != '中' {
+                return false;
+            }
+            let width = pixels.size().x as usize;
+            for (index, pixel) in pixels.rgba_bytes_mut().chunks_mut(4).enumerate() {
+                pixel.fill(if index % width < width / 2 { 10 } else { 20 });
+            }
+            true
+        }
+    }
+
+    fn wide_font_and_atlas() -> (LoadedFont, FontAtlas, Arc<WideGenerator>) {
+        let generator = Arc::new(WideGenerator::default());
+        let (font, mut atlas) = test_generated_font_with_atlas(
+            UVec2::new(2, 2),
+            &SLOTS,
+            generator.clone(),
+            small_limits(),
+            None,
+        );
+        atlas.records_uploads = true;
+        atlas.take_uploads();
+        (font, atlas, generator)
+    }
+
+    #[test]
+    fn split_halves_cuts_each_row_in_two() {
+        let doubled: Vec<u8> = (0..16).collect();
+        // A 1x2 cell: the doubled drawing is 2 pixels (8 bytes) wide and 2 rows tall.
+        let (left, right) = split_halves(&doubled, UVec2::new(1, 2));
+        // Rows of 8 bytes: the first 4 bytes of each row are the left half.
+        assert_eq!(left, [0, 1, 2, 3, 8, 9, 10, 11]);
+        assert_eq!(right, [4, 5, 6, 7, 12, 13, 14, 15]);
+    }
+
+    #[test]
+    fn the_halves_of_a_wide_glyph_get_two_spots_from_one_drawing() {
+        let (font, mut atlas, generator) = wide_font_and_atlas();
+        let baseline = generator.calls.load(Ordering::SeqCst);
+        let left = atlas.spot_for_half(&font, '中', GlyphHalf::Left);
+        let right = atlas.spot_for_half(&font, '中', GlyphHalf::Right);
+        assert_eq!((left, right), (1, 2));
+        assert_eq!(atlas.spot_for_half(&font, '中', GlyphHalf::Left), 1);
+        assert_eq!(atlas.spot_for_half(&font, '中', GlyphHalf::Right), 2);
+        assert_eq!(generator.calls.load(Ordering::SeqCst) - baseline, 1);
+        assert_eq!(atlas.pending_uploads.len(), 2);
+        assert_eq!(atlas.pending_uploads[0].pixels, vec![10; 16]);
+        assert_eq!(atlas.pending_uploads[1].pixels, vec![20; 16]);
+        assert_eq!(
+            atlas.key_by_spot[1..],
+            [
+                GlyphKey::Generated('中', GlyphHalf::Left),
+                GlyphKey::Generated('中', GlyphHalf::Right)
+            ]
+        );
+    }
+
+    #[test]
+    fn halves_are_all_or_nothing_when_the_atlas_has_room_for_only_one_spot() {
+        let generator = Arc::new(WideGenerator::default());
+        // The fallback glyph takes spot 0, so only one more glyph fits.
+        let (font, mut atlas) = test_generated_font_with_atlas(
+            UVec2::new(2, 2),
+            &SLOTS,
+            generator.clone(),
+            small_limits(),
+            Some(2),
+        );
+        let left = atlas.spot_for_half(&font, '中', GlyphHalf::Left);
+        // No half was added; the left half is the whole glyph in the one free spot.
+        assert_eq!(atlas.glyph_count(), 2);
+        assert_eq!(left, atlas.spot_for_character(&font, '中'));
+        assert!(
+            !atlas
+                .spot_by_key
+                .contains_key(&GlyphKey::Generated('中', GlyphHalf::Left))
+        );
+        assert!(
+            !atlas
+                .spot_by_key
+                .contains_key(&GlyphKey::Generated('中', GlyphHalf::Right))
+        );
+        // The right half is the blank spot, and the failed pair is not tried again.
+        let blank = atlas.spot_for_character(&font, ' ');
+        assert_eq!(atlas.spot_for_half(&font, '中', GlyphHalf::Right), blank);
+        assert_eq!(atlas.glyph_count(), 2);
+    }
+
+    #[test]
+    fn a_whole_glyph_and_its_halves_are_different_spots() {
+        let (font, mut atlas, _generator) = wide_font_and_atlas();
+        let whole = atlas.spot_for_half(&font, '中', GlyphHalf::Whole);
+        let left = atlas.spot_for_half(&font, '中', GlyphHalf::Left);
+        assert_eq!(whole, atlas.spot_for_character(&font, '中'));
+        assert_ne!(whole, left);
+    }
+
+    #[test]
+    fn a_declined_wide_character_draws_whole_on_the_left_and_blank_on_the_right() {
+        let (font, mut atlas, generator) = wide_font_and_atlas();
+        let baseline = generator.calls.load(Ordering::SeqCst);
+        let left = atlas.spot_for_half(&font, 'a', GlyphHalf::Left);
+        assert_eq!(left, atlas.spot_for_character(&font, 'a'));
+        atlas.spot_for_half(&font, 'a', GlyphHalf::Right);
+        atlas.spot_for_half(&font, 'a', GlyphHalf::Left);
+        // One wide ask, one whole ask, and one ask for the space; none repeated.
+        assert!(generator.calls.load(Ordering::SeqCst) - baseline <= 3);
+    }
+
+    #[test]
+    fn a_font_without_a_generator_has_no_halves() {
+        let (font, mut atlas) = roomy_test_font_with_atlas(&[Some('a'), Some('?')], '?');
+        let whole = atlas.spot_for_character(&font, 'a');
+        assert_eq!(atlas.spot_for_half(&font, 'a', GlyphHalf::Left), whole);
+        let blank = atlas.spot_for_character(&font, ' ');
+        assert_eq!(atlas.spot_for_half(&font, 'a', GlyphHalf::Right), blank);
     }
 
     /// Draws 'x' as a solid glyph, panics on 'p', declines everything else, and counts calls.

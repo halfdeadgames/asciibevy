@@ -154,10 +154,13 @@ pub enum DemoScene {
     DropShadows,
     /// Underlined menu hotkeys, an underlined typing preview, and struck-through list items.
     TextStyles,
+    /// Wrapped Latin and CJK text and a text field with a caret, on a grid that gives wide
+    /// characters two cells.
+    WideCharacters,
 }
 
 impl DemoScene {
-    const ALL: [Self; 35] = [
+    const ALL: [Self; 36] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -193,6 +196,7 @@ impl DemoScene {
         Self::TextTags,
         Self::DropShadows,
         Self::TextStyles,
+        Self::WideCharacters,
     ];
 }
 
@@ -424,6 +428,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Text paint", DemoScene::TextPaint),
                 scene("Text tags", DemoScene::TextTags),
                 scene("Text styles", DemoScene::TextStyles),
+                scene("Wide characters", DemoScene::WideCharacters),
             ],
         },
         MenuNode {

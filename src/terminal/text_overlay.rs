@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::{
     Cell, CellPaint, CellRectangle, DrawTarget, FontLookupError, GlyphFonts, GridCanvas, GridFont,
-    TerminalGrid, TextLine,
+    TerminalGrid, TextLine, WideCharacters,
 };
 
 /// Text columns per drawing column when the text font is half as wide as the drawing font.
@@ -99,6 +99,21 @@ impl TextOverlay {
             font: text_font,
             columns_per_drawing_column,
         }
+    }
+
+    /// The same overlay whose text canvas gives wide characters the cells `wide_characters` says.
+    /// Use [`WideCharacters::TwoCells`] with a half-width text font that draws CJK text, so each
+    /// wide character takes two text columns. The grid keeps the setting for life. Call it right
+    /// after building the overlay, before writing text.
+    ///
+    /// ```ignore
+    /// let text = TextOverlay::from_text_font(font, 2, 40, 12)
+    ///     .with_wide_characters(WideCharacters::TwoCells);
+    /// ```
+    #[must_use]
+    pub fn with_wide_characters(mut self, wide_characters: WideCharacters) -> Self {
+        self.canvas = self.canvas.with_wide_characters(wide_characters);
+        self
     }
 
     /// The font the overlay writes in.
@@ -210,6 +225,25 @@ mod tests {
         };
         assert_eq!(glyph_at(6, 1), Some('H'));
         assert_eq!(glyph_at(7, 1), Some('i'));
+    }
+
+    #[test]
+    fn a_two_cell_overlay_stores_a_wide_character_as_a_pair() {
+        let mut overlay = half_width_overlay(10, 1).with_wide_characters(WideCharacters::TwoCells);
+        assert_eq!(overlay.canvas.wide_characters(), WideCharacters::TwoCells);
+        overlay.write(
+            IVec2::ZERO,
+            "中a",
+            CellPaint::new(Color::WHITE, Color::NONE),
+        );
+        let at = |x| overlay.canvas.get(IVec2::new(x, 0)).copied();
+        assert_eq!(at(0).map(|cell| cell.glyph()), Some('中'));
+        assert_eq!(at(1).map(|cell| cell.glyph()), Some(' '));
+        assert_eq!(at(2).map(|cell| cell.glyph()), Some('a'));
+        assert_eq!(
+            half_width_overlay(2, 1).canvas.wide_characters(),
+            WideCharacters::OneCell
+        );
     }
 
     #[test]

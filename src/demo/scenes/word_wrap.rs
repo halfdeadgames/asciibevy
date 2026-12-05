@@ -202,20 +202,31 @@ fn requested_move(keys: &ButtonInput<KeyCode>) -> Option<CaretMove> {
     .map(|(_, caret_move)| caret_move)
 }
 
-fn move_caret(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<WordWrapState>) -> Result {
+fn move_caret(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut state: ResMut<WordWrapState>,
+    grids: Query<(&Name, &TerminalGrid)>,
+) -> Result {
     let Some(caret_move) = requested_move(&keys) else {
         return Ok(());
     };
-    state.caret_index = moved_index(state.caret_index, state.affinity, caret_move)?;
+    let (_, grid) = grids
+        .iter()
+        .find(|(name, _)| name.as_str() == TEXT_NAME)
+        .ok_or(WordWrapError::GridMissing)?;
+    let mut layout = WrapLayout::default();
+    layout.lay_out_for(grid, CARET_TEXT, &caret_rules());
+    state.caret_index = moved_index(state.caret_index, state.affinity, caret_move, &layout)?;
     Ok(())
 }
 
-/// The caret position after `caret_move`. At the first or last character, or the first or last
-/// line, the caret stays.
+/// The caret position after `caret_move`, with lines taken from `layout` of the caret text. At the
+/// first or last character, or the first or last line, the caret stays.
 fn moved_index(
     index: usize,
     affinity: WrapAffinity,
     caret_move: CaretMove,
+    layout: &WrapLayout,
 ) -> Result<usize, WordWrapError> {
     match caret_move {
         CaretMove::Left => {
@@ -237,8 +248,6 @@ fn moved_index(
                 .map_or(index, |character| index + character.len_utf8()))
         }
         CaretMove::Up | CaretMove::Down => {
-            let mut layout = WrapLayout::default();
-            layout.lay_out(CARET_TEXT, &caret_rules());
             let line = layout
                 .line_of_index(index, affinity)
                 .ok_or(WordWrapError::CaretOutsideText)?;
@@ -293,7 +302,9 @@ fn draw_scene(
     layouts.character.lay_out(WORD_TEXT, &character_rules());
     layouts.limited.lay_out(WORD_TEXT, &limited_rules());
     layouts.hanging.lay_out(WORD_TEXT, &hanging_rules());
-    layouts.caret.lay_out(CARET_TEXT, &caret_rules());
+    layouts
+        .caret
+        .lay_out_for(&*target, CARET_TEXT, &caret_rules());
 
     let left = |row| IVec2::new(LEFT_START, row);
     let right = |row| IVec2::new(RIGHT_START, row);
@@ -502,14 +513,17 @@ mod tests {
     #[test]
     fn the_caret_moves_by_characters_and_lines() {
         let next = WrapAffinity::NextLineStart;
-        assert_eq!(moved_index(22, next, CaretMove::Right).ok(), Some(23));
-        assert_eq!(moved_index(22, next, CaretMove::Left).ok(), Some(21));
-        assert_eq!(moved_index(0, next, CaretMove::Left).ok(), Some(0));
+        let mut layout = WrapLayout::default();
+        layout.lay_out(CARET_TEXT, &caret_rules());
+        let moved = |index, caret_move| moved_index(index, next, caret_move, &layout).ok();
+        assert_eq!(moved(22, CaretMove::Right), Some(23));
+        assert_eq!(moved(22, CaretMove::Left), Some(21));
+        assert_eq!(moved(0, CaretMove::Left), Some(0));
         let last = CARET_TEXT.len();
-        assert_eq!(moved_index(last, next, CaretMove::Right).ok(), Some(last));
-        assert_eq!(moved_index(23, next, CaretMove::Up).ok(), Some(1));
-        assert_eq!(moved_index(23, next, CaretMove::Down).ok(), Some(45));
-        assert_eq!(moved_index(2, next, CaretMove::Up).ok(), Some(2));
-        assert_eq!(moved_index(last, next, CaretMove::Down).ok(), Some(last));
+        assert_eq!(moved(last, CaretMove::Right), Some(last));
+        assert_eq!(moved(23, CaretMove::Up), Some(1));
+        assert_eq!(moved(23, CaretMove::Down), Some(45));
+        assert_eq!(moved(2, CaretMove::Up), Some(2));
+        assert_eq!(moved(last, CaretMove::Down), Some(last));
     }
 }

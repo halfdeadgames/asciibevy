@@ -1,0 +1,33 @@
+{"command":"wait_until_drawn"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":8,"column":1,"length":17},"equals":"> Wide characters"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wide characters text","row":0,"column":34,"length":12},"equals":"Journal 日 記 "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wide characters text","row":3,"column":2,"length":34},"equals":"Day 3: 今 日 は 雨 で し た 。 The road to"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wide characters text","row":3,"column":46,"length":23},"equals":"Caret: byte 0, column 0"}
+{"command":"screenshot","path":"screenshots/wide_characters/01-start.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wide characters text","row":3,"column":46,"length":23},"equals":"Caret: byte 2, column 2"}
+{"command":"screenshot","path":"screenshots/wide_characters/02-caret-moved.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Wide characters text","row":10,"column":8}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wide characters text","row":3,"column":46,"length":23},"equals":"Caret: byte 5, column 5"}
+{"command":"screenshot","path":"screenshots/wide_characters/03-clicked.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

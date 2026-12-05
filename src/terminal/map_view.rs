@@ -25,7 +25,8 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     cell_layout::GridCellSize,
-    draw::{CellRectangle, DrawTarget, cell_position, sealed},
+    cell_style::WideCharacters,
+    draw::{CellRectangle, DrawTarget, HasWideCharacters, cell_position, sealed},
     grid::{Cell, CellEdit, DirtyCells, GridError, TerminalGrid},
     layers::{self, LayerOffset},
 };
@@ -386,6 +387,12 @@ impl MapViewWriterItem<'_, '_> {
             self.offset.set(pixels);
         }
     }
+
+    /// Whether wide characters take two cells on this view's grid. The text writers use it to
+    /// count columns.
+    pub fn wide_characters(&self) -> WideCharacters {
+        self.grid.wide_characters()
+    }
 }
 
 impl sealed::Sealed for MapViewWriterItem<'_, '_> {}
@@ -409,6 +416,12 @@ impl DrawTarget for MapViewWriterItem<'_, '_> {
 
     fn update(&mut self, position: IVec2, change: impl FnOnce(Cell) -> Cell) -> bool {
         MapViewWriterItem::update(self, position, change)
+    }
+}
+
+impl HasWideCharacters for MapViewWriterItem<'_, '_> {
+    fn wide_characters(&self) -> WideCharacters {
+        MapViewWriterItem::wide_characters(self)
     }
 }
 
@@ -571,6 +584,43 @@ mod tests {
         assert!(grid.effect_cell_indices().is_empty());
         let dirty = world.get::<DirtyCells>(entity).unwrap();
         assert_eq!(dirty.changed_indices(), Some([1, 2, 2].as_slice()));
+    }
+
+    #[test]
+    fn wrapped_text_drawn_to_a_two_cell_map_view_follows_the_grids_setting() {
+        use crate::terminal::{
+            cell_style::{CellWidth, WideCharacters},
+            paint::CellPaint,
+            text_layout::{WrapLayout, WrapRules},
+        };
+
+        let mut world = World::new();
+        let canvas = GridCanvas::new(8, 2, BLANK).with_wide_characters(WideCharacters::TwoCells);
+        world.spawn((TerminalGrid::from(canvas), MapView::new(IVec2::ZERO)));
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                let mut view = views.single_mut().unwrap();
+                assert_eq!(view.wide_characters(), WideCharacters::TwoCells);
+                // The rules are left at their default on purpose: the grid's setting wins.
+                let mut layout = WrapLayout::default();
+                layout.lay_out("中文字", &WrapRules::width(4));
+                view.write_wrapped_text(
+                    IVec2::ZERO,
+                    &layout,
+                    CellPaint::new(Color::WHITE, Color::BLACK),
+                );
+            })
+            .unwrap();
+        let mut grids = world.query::<&TerminalGrid>();
+        let grid = grids.single(&world).unwrap();
+        let at = |x: i32, y: i32| *grid.get(IVec2::new(x, y)).unwrap();
+        assert_eq!(
+            (at(0, 0).glyph(), at(0, 0).width()),
+            ('中', CellWidth::WideLead)
+        );
+        assert_eq!(at(1, 0).width(), CellWidth::WideContinuation);
+        assert_eq!(at(2, 0).glyph(), '文');
+        assert_eq!(at(0, 1).glyph(), '字');
     }
 
     fn drain(world: &mut World) -> Vec<IVec2> {

@@ -460,9 +460,25 @@ pub(super) struct PlacedCharacter {
     order: usize,
     line_order: usize,
     line_length: usize,
+    /// How many cells the character takes, from `column` on: 2 for a wide character on a grid
+    /// that stores wide pairs. The next character of the line is placed that many columns on.
+    width_cells: usize,
 }
 
 impl PlacedCharacter {
+    /// A copy that takes `width_cells` cells (1 or 2) starting at its column.
+    pub(super) fn with_width_cells(self, width_cells: usize) -> Self {
+        Self {
+            width_cells,
+            ..self
+        }
+    }
+
+    /// How many cells the character takes, starting at its column.
+    pub(super) fn width_cells(&self) -> usize {
+        self.width_cells
+    }
+
     /// A character of the source text at `source_index`.
     pub(super) fn from_source(
         glyph: char,
@@ -535,6 +551,7 @@ impl PlacedCharacter {
             order: 0,
             line_order: 0,
             line_length: 0,
+            width_cells: 1,
         }
     }
 

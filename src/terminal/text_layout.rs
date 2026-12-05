@@ -13,13 +13,20 @@
 //! block's first cell), never from the grid. The writer adds its position, so a layout draws
 //! the same shape anywhere.
 //!
-//! Every character takes one cell. Text positions are byte offsets into the `&str` that was laid
-//! out, always on character boundaries; a mapping method returns `None` for an offset that is out
-//! of range or inside a character.
+//! Every character takes one cell, unless the rules say [`WideCharacters::TwoCells`]: then a
+//! character that Unicode lists as two columns wide (for example 中) takes two cells, and every
+//! column count in this module counts those two. Text positions are byte offsets into the `&str`
+//! that was laid out, always on character boundaries; a mapping method returns `None` for an
+//! offset that is out of range or inside a character.
 
 use bevy::prelude::*;
+use unicode_width::UnicodeWidthChar;
 
-use super::{draw::CellRectangle, hyphenation::Hyphenator};
+use super::{
+    cell_style::WideCharacters,
+    draw::{CellRectangle, HasWideCharacters},
+    hyphenation::Hyphenator,
+};
 
 /// The character drawn where text is cut off, unless the rules or the line name another one.
 pub const DEFAULT_ELLIPSIS: char = '…';
@@ -29,6 +36,27 @@ pub(super) const HYPHEN: char = '-';
 
 /// Two letters and the hyphen: the narrowest line that can hold a hyphenated piece.
 const MINIMUM_HYPHENATED_WIDTH: usize = 3;
+
+/// How many cells `glyph` takes on a grid with `wide_characters`: 2 for a character that Unicode
+/// lists as two columns wide on a [`WideCharacters::TwoCells`] grid, otherwise 1. Zero-width and
+/// unknown characters count as one, the same rule the grid uses when it stores a wide pair.
+pub(super) fn character_cells(glyph: char, wide_characters: WideCharacters) -> usize {
+    match wide_characters {
+        WideCharacters::TwoCells if glyph.width() == Some(2) => 2,
+        _ => 1,
+    }
+}
+
+/// How many cells `text` takes on a grid with `wide_characters`.
+pub(super) fn text_cells(text: &str, wide_characters: WideCharacters) -> usize {
+    match wide_characters {
+        WideCharacters::TwoCells => text
+            .chars()
+            .map(|glyph| character_cells(glyph, wide_characters))
+            .sum(),
+        _ => text.chars().count(),
+    }
+}
 
 /// Where a wrapped line may break.
 ///
@@ -67,7 +95,8 @@ pub enum WrapAffinity {
 /// reaches the right edge leaves the line its last cell.
 ///
 /// Defaults: no indents, no line limit, the break mode is [`BreakMode::Word`], the ellipsis is
-/// [`DEFAULT_ELLIPSIS`], and [`BreakMode::Hyphenate`] uses [`Hyphenator::english_us`].
+/// [`DEFAULT_ELLIPSIS`], [`BreakMode::Hyphenate`] uses [`Hyphenator::english_us`], and every
+/// character takes one cell ([`WideCharacters::OneCell`]).
 ///
 /// ```ignore
 /// // A 30-cell block with a 2-cell hanging indent, at most 4 lines.
@@ -84,6 +113,7 @@ pub struct WrapRules {
     break_mode: BreakMode,
     ellipsis: char,
     hyphenator: Option<&'static Hyphenator>,
+    wide_characters: WideCharacters,
 }
 
 impl WrapRules {
@@ -97,7 +127,43 @@ impl WrapRules {
             break_mode: BreakMode::default(),
             ellipsis: DEFAULT_ELLIPSIS,
             hyphenator: None,
+            wide_characters: WideCharacters::OneCell,
         }
+    }
+
+    /// A copy that counts wide characters the way `wide_characters` says. With
+    /// [`WideCharacters::TwoCells`], a character that Unicode lists as two columns wide (for
+    /// example 中) takes two cells: a line holds fewer of them, a wide character that would
+    /// straddle the right edge moves to the next line, and every column of the layout counts two
+    /// cells for it. The default is [`WideCharacters::OneCell`].
+    ///
+    /// Drawing a layout or styled text on a grid (see
+    /// [`write_wrapped_text`](super::DrawTarget::write_wrapped_text)) uses the grid's own setting
+    /// instead of this one, so callers who only draw never need to set it. Set it when laying
+    /// text out without a grid at hand, for example to find a caret column:
+    ///
+    /// ```ignore
+    /// let rules = WrapRules::width(30).with_wide_characters(WideCharacters::TwoCells);
+    /// ```
+    ///
+    /// A layout whose setting differs from the target grid's is laid out again when it is drawn,
+    /// with the grid's setting. Caret or click math (`column_of_index`, `index_at`) must therefore
+    /// use a [`WrapLayout`] built with the grid's own setting, or it will not match what is drawn.
+    ///
+    /// A character that is wider than the whole line still takes a line by itself, so a line
+    /// never stays empty.
+    #[must_use]
+    pub fn with_wide_characters(self, wide_characters: WideCharacters) -> Self {
+        Self {
+            wide_characters,
+            ..self
+        }
+    }
+
+    /// How these rules count wide characters.
+    #[must_use]
+    pub fn wide_characters(&self) -> WideCharacters {
+        self.wide_characters
     }
 
     /// A copy that starts the very first line `cells` cells right of the block's left edge, for a
@@ -283,7 +349,12 @@ pub struct WrappedLine {
 /// - `'\n'` ends a line and is not drawn; `"\r\n"` counts as one newline. Spaces after a newline
 ///   are kept, so paragraph indents survive. Consecutive newlines give empty lines. A newline at
 ///   the very end adds no extra line. Empty text gives no lines.
-/// - Only the space `' '` breaks a word. Every other character is a glyph and takes one cell.
+/// - Only the space `' '` breaks a word. Every other character is a glyph and takes one cell, or
+///   two cells for a wide character when the rules say [`WideCharacters::TwoCells`]. A wide
+///   character that does not fit the room left on a line starts the next line; if that leaves a
+///   word break behind it, the line breaks there as usual. In hyphenation mode a word that mixes
+///   wide characters in is split only where the piece fits by cell count, else it wraps as in
+///   word mode.
 /// - In [`BreakMode::Word`] a line takes as many whole words as fit, and a word longer than the
 ///   line is split at a character. In [`BreakMode::Character`] a line takes as many characters as
 ///   fit. In both modes the spaces at a wrap are dropped: the trailing spaces of the wrapped line
@@ -319,6 +390,9 @@ pub struct WrapLayout {
     truncated: bool,
     // The characters of `text` with their byte offsets, so lines are found by character index.
     glyphs: Vec<(usize, char)>,
+    // Cells taken by all characters before each character index, one entry more than `glyphs`.
+    // Only filled for `WideCharacters::TwoCells`; empty means every character takes one cell.
+    cells_before: Vec<usize>,
 }
 
 impl WrapLayout {
@@ -333,6 +407,15 @@ impl WrapLayout {
         self.truncated = false;
         self.glyphs.clear();
         self.glyphs.extend(text.char_indices());
+        self.cells_before.clear();
+        if rules.wide_characters == WideCharacters::TwoCells {
+            let mut total = 0;
+            self.cells_before.push(total);
+            for &(_, glyph) in &self.glyphs {
+                total += character_cells(glyph, rules.wide_characters);
+                self.cells_before.push(total);
+            }
+        }
         let mut position = 0;
         let mut word_cache = None;
         while position < self.glyphs.len() {
@@ -342,6 +425,28 @@ impl WrapLayout {
             }
             position = self.lay_out_line(rules, position, &mut word_cache);
         }
+    }
+
+    /// Like [`lay_out`](Self::lay_out), but counts wide characters the way `source` does: the
+    /// rules' own wide-character setting is replaced by the grid's. `source` is a
+    /// [`TerminalGrid`](super::TerminalGrid), a [`GridCanvas`](super::GridCanvas), or the item of a
+    /// writer query, anything that is a [`HasWideCharacters`]. Build every layout that code maps
+    /// carets or clicks with (`column_of_index`, `index_at`) this way, so the mapping matches what
+    /// is drawn on that grid. You do not need to import the trait.
+    ///
+    /// ```ignore
+    /// layout.lay_out_for(&grid, text, &WrapRules::width(30));
+    /// let column = layout.column_of_index(caret, WrapAffinity::default());
+    /// ```
+    pub fn lay_out_for(&mut self, source: &impl HasWideCharacters, text: &str, rules: &WrapRules) {
+        self.lay_out(text, &rules.with_wide_characters(source.wide_characters()));
+    }
+
+    /// How this layout counts wide characters, from the rules of the last `lay_out`. A layout
+    /// that was never laid out reports [`WideCharacters::OneCell`].
+    pub fn wide_characters(&self) -> WideCharacters {
+        self.rules
+            .map_or(WideCharacters::OneCell, |rules| rules.wide_characters)
     }
 
     /// The number of laid-out lines: 0 before the first `lay_out` and for empty text.
@@ -386,7 +491,8 @@ impl WrapLayout {
     /// The column, counted from the left edge of the text block, of the cell where a caret at a
     /// text position is drawn: the start column of its line (see
     /// [`line_of_index`](Self::line_of_index)) plus the number of characters between the line
-    /// start and the position. Add the writer's x position to get the grid column. A position at
+    /// start and the position (a wide character on a [`WideCharacters::TwoCells`] layout counts
+    /// two). Add the writer's x position to get the grid column. A position at
     /// or past the end of a line's content gets the column right after the content, which is one
     /// past the line's end column for a full line. Empty text gives the first-line indent of the
     /// rules. Callers who do not care about soft wraps pass [`WrapAffinity::default`].
@@ -402,19 +508,51 @@ impl WrapLayout {
         }
         let line = self.lines.get(self.line_for(index, affinity))?;
         let clamped = index.clamp(line.start, line.end);
-        let cells = self.text.get(line.start..clamped)?.chars().count();
+        let cells = text_cells(self.text.get(line.start..clamped)?, rules.wide_characters);
         Some(column_after(line.start_column, cells))
+    }
+
+    /// The column of a text position, as [`column_of_index`](Self::column_of_index) gives it, and
+    /// how many cells the character at that position takes: 2 for a wide character on a
+    /// [`WideCharacters::TwoCells`] layout, otherwise 1. A position at or past the end of its
+    /// line's content (the end of the text, or a newline) has no character, so it takes 1 cell,
+    /// where a caret sits on a blank. It takes the same affinity as `column_of_index`, because the
+    /// two must find the same line.
+    ///
+    /// ```ignore
+    /// // Draw a caret over the character at `caret`, whatever its width.
+    /// let (column, cells) = layout.cells_of_index(caret, WrapAffinity::default())?;
+    /// let caret_window = TextLine::new(IVec2::new(origin.x + column, origin.y), cells);
+    /// ```
+    ///
+    /// Returns `None` in the cases where `column_of_index` is `None`.
+    pub fn cells_of_index(&self, index: usize, affinity: WrapAffinity) -> Option<(i32, u32)> {
+        let column = self.column_of_index(index, affinity)?;
+        let wide_characters = self.wide_characters();
+        let character = self
+            .lines
+            .get(self.line_for(index, affinity))
+            .filter(|line| index < line.end)
+            .and_then(|_| self.text.get(index..))
+            .and_then(|rest| rest.chars().next());
+        let cells = match character {
+            Some(glyph) if character_cells(glyph, wide_characters) == 2 => 2,
+            _ => 1,
+        };
+        Some((column, cells))
     }
 
     /// The text position at a line and column, counted from the left edge of the text block (the
     /// grid column minus the writer's x position): the byte offset of the character drawn at that
     /// column, held to the line's content. A column left of the line's start column gives the
-    /// line's start, and a column at or past the end of the content gives the line's end.
+    /// line's start, and a column at or past the end of the content gives the line's end. On a
+    /// [`WideCharacters::TwoCells`] layout, either column of a wide character gives that
+    /// character's position.
     ///
     /// Returns `None` before the first `lay_out` and for a line that does not exist. For empty
     /// text after `lay_out`, line 0 is accepted and gives 0.
     pub fn index_at(&self, line: usize, column: i32) -> Option<usize> {
-        self.rules?;
+        let rules = self.rules.as_ref()?;
         if self.lines.is_empty() && line == 0 {
             return Some(0);
         }
@@ -422,12 +560,15 @@ impl WrapLayout {
         let cells_to_skip = i64::from(column) - i64::from(line.start_column);
         let skip = usize::try_from(cells_to_skip).unwrap_or(0);
         let content = self.text.get(line.start..line.end)?;
-        Some(
-            content
-                .char_indices()
-                .nth(skip)
-                .map_or(line.end, |(offset, _)| line.start + offset),
-        )
+        let mut covered = 0usize;
+        for (offset, glyph) in content.char_indices() {
+            covered = covered.saturating_add(character_cells(glyph, rules.wide_characters));
+            // A column on the second cell of a wide character maps to that character.
+            if skip < covered {
+                return Some(line.start + offset);
+            }
+        }
+        Some(line.end)
     }
 
     /// The index, counted in characters of the text, of the first character of `line`'s content.
@@ -508,7 +649,9 @@ impl WrapLayout {
                 self.append_line(start, index, start_column, end_column);
                 return index + newline_length;
             }
-            if cells == width {
+            let glyph_cells = self.cells_at(index);
+            // An empty line takes any character, so a wide one on a 1-cell line cannot loop.
+            if cells > 0 && cells + glyph_cells > width {
                 if let Some(hyphen_break) =
                     self.find_hyphen_break(rules, start, index, width, word_cache)
                 {
@@ -528,7 +671,7 @@ impl WrapLayout {
                 last_space_break = Some(index);
             }
             index += 1;
-            cells += 1;
+            cells += glyph_cells;
         }
         self.append_line(start, self.glyphs.len(), start_column, end_column);
         self.glyphs.len()
@@ -574,7 +717,26 @@ impl WrapLayout {
         } else {
             Some(&*word_cache.insert(self.word_breaks(hyphenator, overflow_index)))
         }?;
-        word.best_break(line_start, width)
+        let break_index = word.best_break(line_start, width)?;
+        if self.cells_before.is_empty() {
+            return Some(break_index);
+        }
+        // The break was chosen by character count; wide characters may need more cells.
+        let hyphen_cells = usize::from(self.glyph_at(break_index - 1) != HYPHEN);
+        (self.cells_between(line_start, break_index) + hyphen_cells <= width).then_some(break_index)
+    }
+
+    /// The cells taken by the characters from index `from` up to, not including, `to`.
+    fn cells_between(&self, from: usize, to: usize) -> usize {
+        match (self.cells_before.get(from), self.cells_before.get(to)) {
+            (Some(before), Some(after)) => after - before,
+            _ => to.saturating_sub(from),
+        }
+    }
+
+    /// The cells the character at `index` takes.
+    fn cells_at(&self, index: usize) -> usize {
+        self.cells_between(index, index + 1)
     }
 
     /// Finds the bounds and the hyphenation points of the word that holds `overflow_index`, once,
@@ -754,15 +916,24 @@ impl WrapLayout {
         if !has_glyph {
             return;
         }
+        let wide_characters = self
+            .rules
+            .map_or(WideCharacters::OneCell, |rules| rules.wide_characters);
         let Some(last) = self.lines.last_mut() else {
             return;
         };
         let room = column_width(last.start_column, last.end_column) - 1;
         let content = self.text.get(last.start..last.end).unwrap_or_default();
-        let kept = content
-            .char_indices()
-            .nth(room)
-            .map_or(content.len(), |(offset, _)| offset);
+        // Keep the characters that fit the room; a wide one that would cross it goes too.
+        let mut used = 0usize;
+        let mut kept = content.len();
+        for (offset, glyph) in content.char_indices() {
+            used = used.saturating_add(character_cells(glyph, wide_characters));
+            if used > room {
+                kept = offset;
+                break;
+            }
+        }
         last.end = last.start + content[..kept].trim_end_matches(' ').len();
         last.hyphenated = false;
         self.truncated = true;
@@ -1215,6 +1386,147 @@ mod tests {
         let layout = laid_out(text, &WrapRules::width(2));
         assert_eq!(line_texts(&layout, text), ["😀😁", "😂"]);
         assert_eq!(layout.line(0).map(|line| line.end), Some(8));
+    }
+
+    fn two_cells(width_cells: u32) -> WrapRules {
+        WrapRules::width(width_cells).with_wide_characters(WideCharacters::TwoCells)
+    }
+
+    #[test]
+    fn lay_out_for_takes_the_wide_setting_of_the_target() {
+        use crate::terminal::grid::{Cell, GridCanvas};
+
+        let blank = Cell::default();
+        let one = GridCanvas::new(8, 1, blank);
+        let two = GridCanvas::new(8, 1, blank).with_wide_characters(WideCharacters::TwoCells);
+        let mut layout = WrapLayout::default();
+        assert_eq!(layout.wide_characters(), WideCharacters::OneCell);
+        layout.lay_out_for(&two, "中文字", &WrapRules::width(4));
+        assert_eq!(layout.wide_characters(), WideCharacters::TwoCells);
+        assert_eq!(layout.line_count(), 2);
+        layout.lay_out_for(&one, "中文字", &two_cells(4));
+        assert_eq!(layout.wide_characters(), WideCharacters::OneCell);
+        assert_eq!(layout.line_count(), 1);
+    }
+
+    #[test]
+    fn cells_of_index_gives_the_column_and_the_width_of_the_character() {
+        let text = "a中b";
+        let next = WrapAffinity::NextLineStart;
+        let two = laid_out(text, &two_cells(10));
+        assert_eq!(two.cells_of_index(0, next), Some((0, 1)));
+        assert_eq!(two.cells_of_index(1, next), Some((1, 2)));
+        assert_eq!(two.cells_of_index(4, next), Some((3, 1)));
+        // The end of the text has no character: a blank cell.
+        assert_eq!(two.cells_of_index(5, next), Some((4, 1)));
+        let one = laid_out(text, &WrapRules::width(10));
+        assert_eq!(one.cells_of_index(1, next), Some((1, 1)));
+        assert_eq!(one.cells_of_index(5, next), Some((3, 1)));
+        // Inside a character, or before a layout, there is no answer.
+        assert_eq!(two.cells_of_index(2, next), None);
+        assert_eq!(WrapLayout::default().cells_of_index(0, next), None);
+    }
+
+    #[test]
+    fn cells_of_index_at_a_newline_or_an_empty_text_takes_one_cell() {
+        let next = WrapAffinity::NextLineStart;
+        let lines = laid_out("中\n文", &two_cells(10));
+        assert_eq!(lines.cells_of_index(3, next), Some((2, 1)));
+        assert_eq!(lines.cells_of_index(4, next), Some((0, 2)));
+        let empty = laid_out("", &two_cells(10));
+        assert_eq!(empty.cells_of_index(0, next), Some((0, 1)));
+    }
+
+    #[test]
+    fn lay_out_for_accepts_a_terminal_grid() {
+        use crate::terminal::grid::{Cell, GridCanvas, TerminalGrid};
+
+        let canvas =
+            GridCanvas::new(8, 1, Cell::default()).with_wide_characters(WideCharacters::TwoCells);
+        let grid = TerminalGrid::from(canvas);
+        let mut layout = WrapLayout::default();
+        layout.lay_out_for(&grid, "中文字", &WrapRules::width(4));
+        assert_eq!(layout.wide_characters(), WideCharacters::TwoCells);
+        assert_eq!(layout.line_count(), 2);
+    }
+
+    #[test]
+    fn rules_count_one_cell_per_character_unless_told_otherwise() {
+        assert_eq!(
+            WrapRules::width(4).wide_characters(),
+            WideCharacters::OneCell
+        );
+        assert_eq!(two_cells(4).wide_characters(), WideCharacters::TwoCells);
+        assert_eq!(wrap("中文字", &WrapRules::width(4)), ["中文字"]);
+    }
+
+    #[test]
+    fn wide_characters_take_two_cells_of_a_line() {
+        assert_eq!(wrap("中文字", &two_cells(4)), ["中文", "字"]);
+    }
+
+    #[test]
+    fn a_wide_character_that_would_straddle_the_edge_starts_the_next_line() {
+        assert_eq!(wrap("a中中", &two_cells(4)), ["a中", "中"]);
+        assert_eq!(wrap("a中中", &WrapRules::width(4)), ["a中中"]);
+        let character_mode = two_cells(4).with_break_mode(BreakMode::Character);
+        assert_eq!(wrap("abc中d", &character_mode), ["abc", "中d"]);
+    }
+
+    #[test]
+    fn a_wide_character_wider_than_the_line_still_takes_a_line() {
+        assert_eq!(wrap("中a", &two_cells(1)), ["中", "a"]);
+    }
+
+    #[test]
+    fn a_wide_word_wraps_at_spaces_by_cell_count() {
+        assert_eq!(wrap("中文 字字", &two_cells(5)), ["中文", "字字"]);
+    }
+
+    #[test]
+    fn columns_count_two_for_a_wide_character_and_map_back() {
+        let text = "a中b";
+        let layout = laid_out(text, &two_cells(10));
+        let next = WrapAffinity::NextLineStart;
+        assert_position(&layout, 0, next, 0, 0);
+        assert_position(&layout, 1, next, 0, 1);
+        assert_position(&layout, 4, next, 0, 3);
+        assert_position(&layout, 5, next, 0, 4);
+        assert_eq!(layout.index_at(0, 0), Some(0));
+        assert_eq!(layout.index_at(0, 1), Some(1));
+        // The continuation column maps to the wide character.
+        assert_eq!(layout.index_at(0, 2), Some(1));
+        assert_eq!(layout.index_at(0, 3), Some(4));
+        assert_eq!(layout.index_at(0, 4), Some(5));
+        for index in [0, 1, 4, 5] {
+            let column = layout.column_of_index(index, next).expect("on a line");
+            assert_eq!(layout.index_at(0, column), Some(index));
+        }
+    }
+
+    #[test]
+    fn one_cell_layouts_count_a_wide_character_once() {
+        let layout = laid_out("a中b", &WrapRules::width(10));
+        assert_eq!(layout.column_of_index(4, WrapAffinity::default()), Some(2));
+        assert_eq!(layout.index_at(0, 2), Some(4));
+    }
+
+    #[test]
+    fn truncation_drops_a_wide_character_that_would_cross_the_ellipsis_cell() {
+        let text = "中中中";
+        let layout = laid_out(text, &two_cells(4).with_maximum_lines(1));
+        assert!(layout.is_truncated());
+        assert_eq!(line_texts(&layout, text), ["中"]);
+        let wider = laid_out(text, &two_cells(5).with_maximum_lines(1));
+        assert_eq!(line_texts(&wider, text), ["中中"]);
+    }
+
+    #[test]
+    fn a_wide_word_is_not_hyphenated_past_the_line() {
+        let rules = two_cells(4).with_break_mode(BreakMode::Hyphenate);
+        for line in wrap("abc中文 defghij", &rules) {
+            assert!(text_cells(&line, WideCharacters::TwoCells) <= 4, "{line}");
+        }
     }
 
     #[test]

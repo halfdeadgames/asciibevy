@@ -24,6 +24,7 @@ use super::{
     cell_layout::GridCellSize,
     cell_style::{CellEffectId, CellStyle, CellWidth, WideCharacters},
     paint::CellPaint,
+    text_layout::character_cells,
     text_paint::{PlacedCharacter, TextPaint},
 };
 
@@ -787,10 +788,12 @@ impl TerminalGrid {
         paint: impl Into<TextPaint>,
     ) -> usize {
         let size = UVec2::new(self.width, self.height);
+        let wide_characters = self.wide_characters;
         write_text_with(
             size,
             position,
             text,
+            wide_characters,
             &paint.into(),
             |cell_position, repaint| {
                 let existing = self.get(cell_position).copied();
@@ -880,12 +883,20 @@ fn shifted(coordinate: u32, shift: i32) -> u32 {
 /// grid writes nothing. Column math runs in `i64`, so no start position overflows. A gradient
 /// spreads over the whole text, clipped characters included, so clipping does not shift colors.
 ///
+/// With `wide_characters` set to [`WideCharacters::TwoCells`], a character that is two columns wide
+/// advances the column by 2, so the next character does not land on its continuation cell. The
+/// grid's edit stores the pair itself, so only the lead cell is passed to `edit_cell`. A wide
+/// character that starts left of the grid is skipped whole, and one in the last column is stored
+/// as a single cell, counting 1 written cell.
+///
 /// `edit_cell` receives a position and a function that turns the cell there into the cell to
-/// write, and returns whether the cell was written.
+/// write, and returns whether the cell was written. The result counts the cells written, a wide
+/// pair as 2.
 fn write_text_with(
     size: UVec2,
     position: IVec2,
     text: &str,
+    wide_characters: WideCharacters,
     paint: &TextPaint,
     mut edit_cell: impl FnMut(IVec2, &dyn Fn(Cell) -> Cell) -> bool,
 ) -> usize {
@@ -895,8 +906,11 @@ fn write_text_with(
     }
     let total = text.chars().count();
     let mut written = 0;
-    for (offset, glyph) in (0i64..).zip(text.chars()) {
-        let column = i64::from(position.x) + offset;
+    let mut next_column = i64::from(position.x);
+    for (index, glyph) in text.chars().enumerate() {
+        let column = next_column;
+        let glyph_cells = character_cells(glyph, wide_characters);
+        next_column = next_column.saturating_add(i64::try_from(glyph_cells).unwrap_or(1));
         if column < 0 {
             continue;
         }
@@ -906,14 +920,20 @@ fn write_text_with(
         let Ok(column_position) = i32::try_from(column) else {
             break;
         };
-        let index = usize::try_from(offset).unwrap_or(usize::MAX);
         let placed =
             PlacedCharacter::in_single_line(glyph, column, i64::from(position.y), index, total);
-        let repaint = |existing: Cell| paint.painted_cell(&placed, total, existing);
+        // The width of the old cell must not leak into the write, or a wide glyph written over the
+        // same wide glyph would keep its old continuation cell and its colors.
+        let repaint = |existing: Cell| {
+            paint
+                .painted_cell(&placed, total, existing)
+                .with_width(CellWidth::Single)
+        };
         if !edit_cell(IVec2::new(column_position, position.y), &repaint) {
             break;
         }
-        written += 1;
+        let room = usize::try_from(i64::from(size.x) - column).unwrap_or(1);
+        written += glyph_cells.min(room);
     }
     written
 }
@@ -1058,6 +1078,13 @@ impl GridCanvas {
     /// columns at the left uses `shift` `IVec2::new(2, 0)`. Every cell is redrawn.
     pub fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
         self.grid.resize_shifted(width, height, shift, fill);
+    }
+
+    /// Whether wide characters take two cells on this canvas, as set with
+    /// [`with_wide_characters`](Self::with_wide_characters). The text writers use it to count
+    /// columns.
+    pub fn wide_characters(&self) -> WideCharacters {
+        self.grid.wide_characters()
     }
 }
 
@@ -1283,10 +1310,12 @@ impl GridWriterItem<'_, '_> {
         paint: impl Into<TextPaint>,
     ) -> usize {
         let size = UVec2::new(self.grid.width(), self.grid.height());
+        let wide_characters = self.grid.wide_characters();
         write_text_with(
             size,
             position,
             text,
+            wide_characters,
             &paint.into(),
             |cell_position, repaint| {
                 let existing = self.get(cell_position).copied();
@@ -1309,6 +1338,12 @@ impl GridWriterItem<'_, '_> {
     pub fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
         self.grid.resize_shifted(width, height, shift, fill);
         self.dirty_cells.mark_all();
+    }
+
+    /// Whether wide characters take two cells on this grid. The text writers use it to count
+    /// columns.
+    pub fn wide_characters(&self) -> WideCharacters {
+        self.grid.wide_characters()
     }
 }
 
@@ -2092,6 +2127,85 @@ mod tests {
             marked_cell('a').with_width(CellWidth::WideContinuation),
         );
         assert_eq!(canvas_cell(&canvas, 1).width(), CellWidth::Single);
+    }
+
+    fn glyph_and_width(canvas: &GridCanvas, x: i32) -> (char, CellWidth) {
+        let cell = canvas_cell(canvas, x);
+        (cell.glyph(), cell.width())
+    }
+
+    #[test]
+    fn writing_wide_text_on_a_two_cell_grid_advances_two_columns_per_character() {
+        let mut canvas = wide_canvas(6);
+        assert_eq!(canvas.write_text(IVec2::ZERO, "中文", white_on_black()), 4);
+        assert_eq!(glyph_and_width(&canvas, 0), ('中', CellWidth::WideLead));
+        assert_eq!(
+            glyph_and_width(&canvas, 1),
+            (' ', CellWidth::WideContinuation)
+        );
+        assert_eq!(glyph_and_width(&canvas, 2), ('文', CellWidth::WideLead));
+        assert_eq!(
+            glyph_and_width(&canvas, 3),
+            (' ', CellWidth::WideContinuation)
+        );
+        assert_eq!(canvas_cell(&canvas, 4), fill_cell());
+    }
+
+    #[test]
+    fn writing_mixed_text_on_a_two_cell_grid_packs_narrow_and_wide_characters() {
+        let mut canvas = wide_canvas(6);
+        assert_eq!(canvas.write_text(IVec2::ZERO, "a中b", white_on_black()), 4);
+        assert_eq!(glyph_and_width(&canvas, 0), ('a', CellWidth::Single));
+        assert_eq!(glyph_and_width(&canvas, 1), ('中', CellWidth::WideLead));
+        assert_eq!(
+            glyph_and_width(&canvas, 2),
+            (' ', CellWidth::WideContinuation)
+        );
+        assert_eq!(glyph_and_width(&canvas, 3), ('b', CellWidth::Single));
+    }
+
+    #[test]
+    fn writing_wide_text_on_a_one_cell_grid_uses_one_cell_per_character() {
+        let mut canvas = GridCanvas::new(6, 1, fill_cell());
+        assert_eq!(canvas.write_text(IVec2::ZERO, "a中b", white_on_black()), 3);
+        assert_eq!(glyph_and_width(&canvas, 1), ('中', CellWidth::Single));
+        assert_eq!(glyph_and_width(&canvas, 2), ('b', CellWidth::Single));
+    }
+
+    #[test]
+    fn a_wide_character_in_the_last_column_is_one_cell_and_ends_the_write() {
+        let mut canvas = wide_canvas(3);
+        assert_eq!(
+            canvas.write_text(IVec2::ZERO, "ab中文", white_on_black()),
+            3
+        );
+        assert_eq!(glyph_and_width(&canvas, 2), ('中', CellWidth::Single));
+    }
+
+    #[test]
+    fn a_wide_character_that_starts_left_of_the_grid_is_skipped_whole() {
+        let mut canvas = wide_canvas(4);
+        canvas.write_text(IVec2::new(-1, 0), "中文", white_on_black());
+        assert_eq!(canvas_cell(&canvas, 0), fill_cell());
+        assert_eq!(glyph_and_width(&canvas, 1), ('文', CellWidth::WideLead));
+    }
+
+    #[test]
+    fn writing_the_same_wide_text_again_in_new_colors_recolors_both_halves() {
+        let mut canvas = wide_canvas(4);
+        canvas.write_text(IVec2::ZERO, "中", CellPaint::new(RED, BLUE));
+        canvas.write_text(IVec2::ZERO, "中", CellPaint::new(BLUE, RED));
+        assert_pair_at_glyph(&canvas, 0, '中');
+        assert_eq!(canvas_cell(&canvas, 1).foreground(), BLUE);
+        assert_eq!(canvas_cell(&canvas, 1).background(), RED);
+    }
+
+    fn assert_pair_at_glyph(canvas: &GridCanvas, x: i32, glyph: char) {
+        assert_eq!(glyph_and_width(canvas, x), (glyph, CellWidth::WideLead));
+        assert_eq!(
+            glyph_and_width(canvas, x + 1),
+            (' ', CellWidth::WideContinuation)
+        );
     }
 
     #[test]

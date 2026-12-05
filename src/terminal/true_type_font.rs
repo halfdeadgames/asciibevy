@@ -386,6 +386,31 @@ mod tests {
     }
 
     #[test]
+    fn a_double_width_canvas_splits_into_halves_that_rejoin_to_the_same_pixels() {
+        use crate::terminal::font_atlas::split_halves;
+
+        let generator = fira(TrueTypeSettings::new(16));
+        let cell = generator.cell_size();
+        let doubled_size = UVec2::new(cell.x * 2, cell.y);
+        let mut doubled = vec![0; doubled_size.x as usize * doubled_size.y as usize * 4];
+        let drawn = {
+            let mut pixels = GlyphPixels::new(doubled_size, &mut doubled);
+            generator.draw_glyph('W', &mut pixels)
+        };
+        assert!(drawn);
+        let (left, right) = split_halves(&doubled, cell);
+        let half_row = cell.x as usize * 4;
+        let rejoined: Vec<u8> = left
+            .chunks(half_row)
+            .zip(right.chunks(half_row))
+            .flat_map(|(left_row, right_row)| left_row.iter().chain(right_row).copied())
+            .collect();
+        assert_eq!(rejoined, doubled);
+        // The glyph is not clipped or centered into one cell: it starts at the canvas's left.
+        assert!(alphas(&left).iter().any(|alpha| *alpha > 0));
+    }
+
+    #[test]
     fn positions_outside_the_cell_are_clipped() {
         assert_eq!(clipped_position(-2, 1, 4), None);
         assert_eq!(clipped_position(-2, 2, 4), Some(0));

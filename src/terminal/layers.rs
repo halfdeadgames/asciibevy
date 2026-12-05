@@ -13,10 +13,11 @@ use bevy_save_state::{RebuiltChild, SaveStateAppExt};
 use super::{
     atlas::AtlasLayout,
     cell_data::{cell_data_image, pack_cells, rewrite_cell},
+    cell_style::CellWidth,
     effects::effects_in_world,
     font::{GlyphFonts, GridFont, LoadedFont},
     font_atlas::{FontAtlas, FontAtlases},
-    grid::{DirtyCells, PendingCells, TerminalGrid},
+    grid::{Cell, DirtyCells, PendingCells, TerminalGrid},
     grid_material::GridMaterial,
 };
 
@@ -373,8 +374,50 @@ impl CellPatcher<'_, '_> {
             .ok_or(MissingDrawingPart::CellDataImage)?;
         let data = image.data.as_mut().ok_or(MissingDrawingPart::CellData)?;
         let mut any_byte_changed = false;
+        // A wide continuation draws the right half of the glyph of the cell to its left, so it
+        // needs the patched lead when there is one. An effect that swaps a lead's glyph thus
+        // swaps both halves together.
+        let grid_cells = grid.cells();
+        let row_width = grid.width() as usize;
+        // Only patches of wide cells need a look at their neighbors, so a layer without wide
+        // pairs takes no extra work.
+        let has_wide_patch = patches
+            .iter()
+            .any(|patch| patch.cell.width() != CellWidth::Single);
         for patch in patches {
-            any_byte_changed |= rewrite_cell(data, patch.index, &patch.cell, loaded, font_atlas);
+            let grid_left = left_of(grid_cells, patch.index, row_width);
+            let left = match grid_left {
+                Some(_) if has_wide_patch && patch.cell.width() == CellWidth::WideContinuation => {
+                    patch_cell_at(patches, patch.index - 1).or(grid_left)
+                }
+                other => other,
+            };
+            any_byte_changed |=
+                rewrite_cell(data, patch.index, &patch.cell, left, loaded, font_atlas);
+        }
+        if has_wide_patch {
+            // A patched lead whose continuation is not patched still moves the continuation's
+            // half, so it is repacked from the grid's own cell.
+            for lead_patch in patches
+                .iter()
+                .filter(|patch| patch.cell.width() == CellWidth::WideLead)
+            {
+                let next_index = lead_patch.index + 1;
+                let in_row = row_width != 0 && next_index % row_width != 0;
+                if !in_row || patch_cell_at(patches, next_index).is_some() {
+                    continue;
+                }
+                if let Some(next) = grid_cells.get(next_index) {
+                    any_byte_changed |= rewrite_cell(
+                        data,
+                        next_index,
+                        next,
+                        Some(&lead_patch.cell),
+                        loaded,
+                        font_atlas,
+                    );
+                }
+            }
         }
         if any_byte_changed {
             flag_modified(
@@ -445,7 +488,7 @@ fn replace_all_cell_data(
     font_atlas: &mut FontAtlas,
     data: &mut Vec<u8>,
 ) -> bool {
-    let wanted = pack_cells(grid.cells(), loaded, font_atlas);
+    let wanted = pack_cells(grid.cells(), grid.width() as usize, loaded, font_atlas);
     if wanted == *data {
         return false;
     }
@@ -466,9 +509,40 @@ fn rewrite_dirty_cell_data(
         let Some(cell) = grid.cells().get(cell_index) else {
             continue;
         };
-        any_byte_changed |= rewrite_cell(data, cell_index, cell, loaded, font_atlas);
+        let row_width = grid.width() as usize;
+        let left = left_of(grid.cells(), cell_index, row_width);
+        any_byte_changed |= rewrite_cell(data, cell_index, cell, left, loaded, font_atlas);
+        // A wide lead and its continuation draw two halves of one glyph, so the next cell is
+        // repacked when this one is a lead, and also when it is a stored continuation, so a stale
+        // right half never stays. A cell in the last column has no next cell in its row.
+        let next_index = cell_index + 1;
+        if row_width != 0
+            && next_index % row_width != 0
+            && let Some(next) = grid.cells().get(next_index)
+            && (cell.width() == CellWidth::WideLead || next.width() == CellWidth::WideContinuation)
+        {
+            any_byte_changed |=
+                rewrite_cell(data, next_index, next, Some(cell), loaded, font_atlas);
+        }
     }
     any_byte_changed
+}
+
+/// The cell left of `index` in the same row of a grid `row_width` cells wide, or `None` at the
+/// start of a row, where the previous cell belongs to the row above.
+fn left_of(cells: &[Cell], index: usize, row_width: usize) -> Option<&Cell> {
+    if row_width == 0 || index.is_multiple_of(row_width) {
+        return None;
+    }
+    cells.get(index - 1)
+}
+
+/// The cell of the patch for `index`, if the patches have one.
+fn patch_cell_at(patches: &[CellPatch], index: usize) -> Option<&Cell> {
+    patches
+        .iter()
+        .find(|patch| patch.index == index)
+        .map(|patch| &patch.cell)
 }
 
 fn rebuild_grid_drawing(world: &mut World, grid_entity: Entity) -> Result {
@@ -746,13 +820,70 @@ fn packed_cell_data(
     font_atlas: &mut FontAtlas,
 ) -> Option<Vec<u8>> {
     grid.is_consistent()
-        .then(|| pack_cells(grid.cells(), loaded, font_atlas))
+        .then(|| pack_cells(grid.cells(), grid.width() as usize, loaded, font_atlas))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::terminal::{cell_data::CELL_BYTES, font::roomy_test_font_with_atlas, grid::Cell};
+
+    #[test]
+    fn the_left_neighbor_stops_at_the_start_of_a_row() {
+        let cells = [Cell::default(); 6];
+        assert!(left_of(&cells, 0, 3).is_none());
+        assert!(left_of(&cells, 3, 3).is_none());
+        assert!(left_of(&cells, 4, 3).is_some());
+        assert!(left_of(&cells, 1, 0).is_none());
+    }
+
+    struct WideOnly;
+
+    impl crate::terminal::glyph_generator::GlyphGenerator for WideOnly {
+        fn draw_glyph(
+            &self,
+            character: char,
+            pixels: &mut crate::terminal::glyph_generator::GlyphPixels,
+        ) -> bool {
+            if character == '中' {
+                pixels.rgba_bytes_mut().fill(9);
+            }
+            character == '中'
+        }
+    }
+
+    #[test]
+    fn marking_only_a_wide_lead_dirty_repacks_its_continuation_too() {
+        use crate::terminal::{cell_style::WideCharacters, grid::GridCanvas};
+
+        let limits = crate::terminal::atlas::AtlasLimits {
+            maximum_dimension: 64,
+            maximum_layers: 2,
+        };
+        let (font, mut atlas) = crate::terminal::font::test_generated_font_with_atlas(
+            UVec2::new(2, 2),
+            &[Some('a'), Some('?')],
+            std::sync::Arc::new(WideOnly),
+            limits,
+            None,
+        );
+        let blank_cell = Cell::new(' ', Color::WHITE, Color::BLACK);
+        let mut canvas =
+            GridCanvas::new(2, 1, blank_cell).with_wide_characters(WideCharacters::TwoCells);
+        canvas.set(IVec2::ZERO, Cell::new('中', Color::WHITE, Color::BLACK));
+        let grid = TerminalGrid::from(canvas);
+        // The bytes start as if the pair were two blanks, so both halves are stale.
+        let mut data = pack_cells(&[blank_cell, blank_cell], 2, &font, &mut atlas);
+        assert!(rewrite_dirty_cell_data(
+            &grid,
+            &font,
+            &mut atlas,
+            &[0],
+            &mut data
+        ));
+        let right = atlas.spot_for_half(&font, '中', crate::terminal::font_atlas::GlyphHalf::Right);
+        assert_eq!(data[CELL_BYTES], u8::try_from(right).unwrap());
+    }
 
     /// The fallback glyph '?' is sheet slot 4 and atlas spot 0; other glyphs get spots in the
     /// order a test first draws them.

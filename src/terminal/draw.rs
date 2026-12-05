@@ -12,7 +12,10 @@
 //! glyph these helpers draw, the custom junction formula, and all of its code points, for anyone
 //! restyling a font.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use bevy::{
     color::{LinearRgba, Mix, Srgba},
@@ -20,14 +23,17 @@ use bevy::{
 };
 
 use super::{
-    cell_style::CellEffectId,
+    cell_style::{CellEffectId, CellWidth, WideCharacters},
     color::{CellColorPart, GradientDirection, OklabGradient},
-    grid::{Cell, GridCanvas, GridError, GridWriterItem},
+    grid::{Cell, GridCanvas, GridError, GridWriterItem, TerminalGrid},
     line::{LineSteps, line_cells},
     paint::CellPaint,
     shadow::CellSizeMismatch,
     shape::{CellShape, ShapeFill, shape_cells_within},
-    text_layout::{DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules},
+    text_layout::{
+        DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules, character_cells,
+        text_cells,
+    },
     text_markup::StyledText,
     text_paint::{PlacedCharacter, TextPaint, number_placements},
 };
@@ -321,17 +327,49 @@ impl BarDirection {
     }
 }
 
-/// The private supertrait of `DrawTarget`. Only the three grid types the library owns implement
-/// it, which keeps callers from implementing `DrawTarget` for their own types.
+/// The private supertrait of `DrawTarget` and `HasWideCharacters`. Only the grid types the library
+/// owns implement it, which keeps callers from implementing those traits for their own types.
 pub(super) mod sealed {
-    /// Implemented for `GridCanvas`, `GridWriterItem`, and `MapViewWriterItem`, and for nothing
-    /// else.
+    /// Implemented for `GridCanvas`, `GridWriterItem`, `MapViewWriterItem`, and `TerminalGrid`, and
+    /// for nothing else.
     pub trait Sealed {}
 }
 
 impl sealed::Sealed for GridCanvas {}
 
 impl sealed::Sealed for GridWriterItem<'_, '_> {}
+
+impl sealed::Sealed for TerminalGrid {}
+
+/// Something that knows whether wide characters take two cells: a [`TerminalGrid`], a
+/// [`GridCanvas`], or the item of a [`GridWriter`](super::GridWriter) or
+/// [`MapViewWriter`](super::MapViewWriter) query. Every [`DrawTarget`] is one.
+///
+/// Its use is [`WrapLayout::lay_out_for`], which lays text out the way that grid draws it, so caret
+/// and click math matches the cells. You do not need to import this trait to call that method.
+/// The trait is sealed, so callers cannot implement it.
+pub trait HasWideCharacters: sealed::Sealed {
+    /// Whether wide characters take two cells on this grid.
+    fn wide_characters(&self) -> WideCharacters;
+}
+
+impl HasWideCharacters for TerminalGrid {
+    fn wide_characters(&self) -> WideCharacters {
+        TerminalGrid::wide_characters(self)
+    }
+}
+
+impl HasWideCharacters for GridCanvas {
+    fn wide_characters(&self) -> WideCharacters {
+        GridCanvas::wide_characters(self)
+    }
+}
+
+impl HasWideCharacters for GridWriterItem<'_, '_> {
+    fn wide_characters(&self) -> WideCharacters {
+        GridWriterItem::wide_characters(self)
+    }
+}
 
 /// A grid that cells can be read from and written to, plus drawing helpers built on that.
 ///
@@ -346,7 +384,7 @@ impl sealed::Sealed for GridWriterItem<'_, '_> {}
 /// position or size. Positions off the grid are skipped silently; use
 /// [`set_checked`](Self::set_checked) when a write must be known to land (see the "Errors" section
 /// of the crate docs).
-pub trait DrawTarget: sealed::Sealed {
+pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
     /// Width in cells.
     fn width(&self) -> u32;
 
@@ -418,6 +456,22 @@ pub trait DrawTarget: sealed::Sealed {
         for position in cells {
             self.set_effect(position, effect);
         }
+    }
+
+    /// How many cells `text` takes on this grid: one per character, or two for each wide character
+    /// when [`wide_characters`](HasWideCharacters::wide_characters) is
+    /// [`WideCharacters::TwoCells`]. The text writers use the same setting to count columns, so
+    /// wrapped and one-line text lands on the right cells without the caller setting it again (see
+    /// [`WrapRules::with_wide_characters`]). Use it to
+    /// size or center text:
+    ///
+    /// ```ignore
+    /// let title = "你好, world";
+    /// let x = (grid.width().saturating_sub(grid.text_width_cells(title)) / 2) as i32;
+    /// grid.write_text(IVec2::new(x, 0), title, paint);
+    /// ```
+    fn text_width_cells(&self, text: &str) -> u32 {
+        u32::try_from(text_cells(text, self.wide_characters())).unwrap_or(u32::MAX)
     }
 
     /// Like [`set`](Self::set), but reports a position outside the grid as an error, for callers
@@ -724,6 +778,9 @@ pub trait DrawTarget: sealed::Sealed {
     /// A gradient spreads over the characters shown (the ellipsis included, the filling spaces
     /// not). Highlight indices count characters of `text`.
     ///
+    /// On a grid with [`WideCharacters::TwoCells`] a wide character takes two cells. One that
+    /// would cross into the ellipsis cell is dropped, and the cell it leaves free is cleared.
+    ///
     /// An inverted paint without a background also swaps the cleared cells against their old
     /// colors, so redrawing it every frame toggles them. Set both colors for a stable inverted
     /// line, the same rule as [`CellPaint::inverted`].
@@ -777,35 +834,58 @@ pub trait DrawTarget: sealed::Sealed {
         paint: impl Into<TextPaint>,
     ) {
         let paint = paint.into();
-        let text_cells = text.chars().count();
+        let wide_characters = self.wide_characters();
+        let text_length = text_cells(text, wide_characters);
         let width = line.width_cells() as usize;
-        if text_cells <= width {
+        if text_length <= width {
             write_one_line(self, line, text, &paint, None);
             return;
         }
-        let offset = scroll.offset_cells(text_cells, width, seconds_since_start);
-        let strip = scroll.strip_cells(text_cells);
-        let hidden_before = scroll.has_text_before(offset, text_cells);
-        let hidden_after = scroll.has_text_after(offset, width, text_cells);
+        let offset = scroll.offset_cells(text_length, width, seconds_since_start);
+        let strip = scroll.strip_cells(text_length);
+        let hidden_before = scroll.has_text_before(offset, text_length);
+        let hidden_after = scroll.has_text_after(offset, width, text_length);
         let row = i64::from(line.position().y);
-        let characters: Vec<char> = text.chars().collect();
+        let text_strip = text_strip_cells(text, wide_characters);
+        let is_ellipsis_cell = |window_cell: usize| {
+            (window_cell == 0 && hidden_before) || (window_cell + 1 == width && hidden_after)
+        };
         let mut strip_cell = offset % strip;
         let mut placements = Vec::with_capacity(width);
+        let mut covered_by_wide_lead = false;
         for window_cell in 0..width {
+            let this_strip_cell = strip_cell;
+            strip_cell = (strip_cell + 1) % strip;
+            if covered_by_wide_lead {
+                // The wide character before this cell writes the cell itself.
+                covered_by_wide_lead = false;
+                continue;
+            }
             let cell_offset = i64::try_from(window_cell).unwrap_or(i64::MAX);
             let column = i64::from(line.position().x).saturating_add(cell_offset);
-            let is_ellipsis =
-                (window_cell == 0 && hidden_before) || (window_cell + 1 == width && hidden_after);
             // Strip cells past the text are the blank gap of a looping scroll.
-            let glyph = characters.get(strip_cell).copied();
-            placements.push(match (is_ellipsis, glyph) {
-                (true, _) => PlacedCharacter::added(line.ellipsis(), column, row, 0, window_cell),
-                (false, Some(glyph)) => {
-                    PlacedCharacter::from_source(glyph, column, row, 0, strip_cell)
+            let strip_entry = text_strip.get(this_strip_cell).copied();
+            placements.push(if is_ellipsis_cell(window_cell) {
+                PlacedCharacter::added(line.ellipsis(), column, row, 0, window_cell)
+            } else {
+                match strip_entry {
+                    Some(StripCell::Single {
+                        glyph,
+                        source_index,
+                    }) => PlacedCharacter::from_source(glyph, column, row, 0, source_index),
+                    // A wide character shows only when both its cells are in the window and
+                    // neither is an ellipsis; a cut half shows as a space.
+                    Some(StripCell::WideLead {
+                        glyph,
+                        source_index,
+                    }) if window_cell + 1 < width && !is_ellipsis_cell(window_cell + 1) => {
+                        covered_by_wide_lead = true;
+                        PlacedCharacter::from_source(glyph, column, row, 0, source_index)
+                            .with_width_cells(2)
+                    }
+                    _ => PlacedCharacter::added(' ', column, row, 0, window_cell),
                 }
-                (false, None) => PlacedCharacter::added(' ', column, row, 0, window_cell),
             });
-            strip_cell = (strip_cell + 1) % strip;
         }
         write_placements(self, &mut placements, &[], &paint, None);
     }
@@ -816,6 +896,10 @@ pub trait DrawTarget: sealed::Sealed {
     /// at any position.
     ///
     /// The text drawn is the layout's own copy of the text given to [`WrapLayout::lay_out`].
+    /// Wide characters follow this grid's [`WideCharacters`] setting, not the layout's rules: a
+    /// layout laid out with another setting is wrapped again for the draw, so set the rules to
+    /// match ([`WrapRules::with_wide_characters`]) to skip that work and to keep caret mappings
+    /// from the layout in step with what is drawn.
     /// The rest of each line's area, from the end of its content to its right edge, is filled
     /// with spaces in the same paint, so old text never shows through; a paint without a
     /// background keeps each cell's old background. When the layout is truncated, the ellipsis of
@@ -864,6 +948,7 @@ pub trait DrawTarget: sealed::Sealed {
         paint: impl Into<TextPaint>,
     ) {
         let mut layout = WrapLayout::default();
+        let rules = rules.with_wide_characters(self.wide_characters());
         layout.lay_out(text.plain_text(), &rules);
         self.write_wrapped_text(position, &layout, text.paint(paint));
     }
@@ -905,6 +990,37 @@ struct BlankRun {
     last_column: i64,
 }
 
+/// One cell of the strip of text that a scrolling line moves over.
+#[derive(Clone, Copy, Debug)]
+enum StripCell {
+    /// A character that takes this one cell.
+    Single { glyph: char, source_index: usize },
+    /// The first cell of a wide character.
+    WideLead { glyph: char, source_index: usize },
+    /// The second cell of a wide character.
+    WideContinuation,
+}
+
+/// The cells of `text` in order, two for each wide character on a grid that stores wide pairs.
+fn text_strip_cells(text: &str, wide_characters: WideCharacters) -> Vec<StripCell> {
+    let mut cells = Vec::with_capacity(text.len());
+    for (source_index, glyph) in text.chars().enumerate() {
+        if character_cells(glyph, wide_characters) == 2 {
+            cells.push(StripCell::WideLead {
+                glyph,
+                source_index,
+            });
+            cells.push(StripCell::WideContinuation);
+        } else {
+            cells.push(StripCell::Single {
+                glyph,
+                source_index,
+            });
+        }
+    }
+    cells
+}
+
 /// Numbers `placements`, then writes each one that lies on the grid, and then clears the blank
 /// runs. A placement that is not revealed is written as a blank cell. Parts of a cell that
 /// `paint` does not set stay as they are.
@@ -918,22 +1034,37 @@ fn write_placements<T: DrawTarget + ?Sized>(
     number_placements(placements);
     let total = placements.len();
     for placed in placements.iter() {
-        let (Some(x), Some(y)) = (
-            position_on_grid(placed.column, target.width()),
-            position_on_grid(placed.row, target.height()),
-        ) else {
+        let Some(y) = position_on_grid(placed.row, target.height()) else {
+            continue;
+        };
+        if placed.column == -1 && placed.width_cells() == 2 {
+            // The lead is off the grid, so its continuation in column 0 would stay stale.
+            let first = cell_position(0, y);
+            if let Some(existing) = target.get(first).copied() {
+                target.set(first, paint.blank_cell(existing));
+            }
+        }
+        let Some(x) = position_on_grid(placed.column, target.width()) else {
             continue;
         };
         let position = cell_position(x, y);
         let Some(existing) = target.get(position).copied() else {
             continue;
         };
-        let cell = if placed.is_revealed(visible_characters) {
-            paint.painted_cell(placed, total, existing)
-        } else {
-            paint.blank_cell(existing)
-        };
-        target.set(position, cell);
+        if placed.is_revealed(visible_characters) {
+            // The old cell's width must not leak in, so a wide pair is always stored afresh.
+            let painted = paint.painted_cell(placed, total, existing);
+            target.set(position, painted.with_width(CellWidth::Single));
+            continue;
+        }
+        target.set(position, paint.blank_cell(existing));
+        // A hidden wide character must clear its second cell too, or old content would show.
+        if placed.width_cells() == 2 {
+            let next = IVec2::new(position.x.saturating_add(1), position.y);
+            if let Some(next_existing) = target.get(next).copied() {
+                target.set(next, paint.blank_cell(next_existing));
+            }
+        }
     }
     for run in blank_runs {
         let Some(y) = position_on_grid(run.row, target.height()) else {
@@ -963,27 +1094,50 @@ fn write_one_line<T: DrawTarget + ?Sized>(
     visible_characters: Option<usize>,
 ) {
     let width = line.width_cells() as usize;
-    let characters: Vec<char> = text.chars().take(width.saturating_add(1)).collect();
-    let is_truncated = characters.len() > width;
-    let shown = characters.len().min(width);
+    let wide_characters = target.wide_characters();
+    // Characters with their cells, up to the first one that does not fit the window.
+    let mut fitting: Vec<(char, usize)> = Vec::new();
+    let mut used = 0usize;
+    let mut is_truncated = false;
+    for glyph in text.chars() {
+        let glyph_cells = character_cells(glyph, wide_characters);
+        if used.saturating_add(glyph_cells) > width {
+            is_truncated = true;
+            break;
+        }
+        used += glyph_cells;
+        fitting.push((glyph, glyph_cells));
+    }
+    if is_truncated {
+        // The ellipsis takes the last cell, so drop characters until one cell is free.
+        while used >= width && used > 0 {
+            used -= fitting.pop().map_or(used, |(_, glyph_cells)| glyph_cells);
+        }
+    }
     let row = i64::from(line.position().y);
     let first_column = i64::from(line.position().x);
-    let mut placements: Vec<PlacedCharacter> = characters
-        .into_iter()
-        .take(shown)
-        .enumerate()
-        .map(|(cell, glyph)| {
-            let column = first_column.saturating_add(i64::try_from(cell).unwrap_or(i64::MAX));
-            if is_truncated && cell + 1 == width {
-                PlacedCharacter::added(line.ellipsis(), column, row, 0, cell)
-            } else {
-                PlacedCharacter::from_source(glyph, column, row, 0, cell)
-            }
-        })
-        .collect();
+    let mut column = first_column;
+    let mut placements = Vec::with_capacity(fitting.len() + 1);
+    for (source_index, &(glyph, glyph_cells)) in fitting.iter().enumerate() {
+        placements.push(
+            PlacedCharacter::from_source(glyph, column, row, 0, source_index)
+                .with_width_cells(glyph_cells),
+        );
+        column = column.saturating_add(i64::try_from(glyph_cells).unwrap_or(1));
+    }
+    if is_truncated && width > 0 {
+        placements.push(PlacedCharacter::added(
+            line.ellipsis(),
+            column,
+            row,
+            0,
+            fitting.len(),
+        ));
+        column = column.saturating_add(1);
+    }
     let blank_runs = [BlankRun {
         row,
-        first_column: first_column.saturating_add(i64::try_from(shown).unwrap_or(i64::MAX)),
+        first_column: column,
         last_column: first_column + i64::from(line.width_cells()) - 1,
     }];
     write_placements(
@@ -995,7 +1149,13 @@ fn write_one_line<T: DrawTarget + ?Sized>(
     );
 }
 
+/// Set once the first mismatched layout has been reported, so the warning prints once per run.
+static WARNED_ABOUT_WIDE_MISMATCH: AtomicBool = AtomicBool::new(false);
+
 /// Writes the lines of `layout` with the top-left cell of the text block at `position`.
+///
+/// A layout whose wide-character setting differs from the target's is laid out again with the
+/// target's setting, so caret or click math must build its [`WrapLayout`] with the grid's setting.
 fn write_laid_out_text<T: DrawTarget + ?Sized>(
     target: &mut T,
     position: IVec2,
@@ -1003,6 +1163,28 @@ fn write_laid_out_text<T: DrawTarget + ?Sized>(
     paint: &TextPaint,
     visible_characters: Option<usize>,
 ) {
+    let wide_characters = target.wide_characters();
+    // The grid decides how wide characters are. A layout made with another setting is laid out
+    // again here, which costs one allocation per draw; set the rules to match the grid to avoid
+    // it.
+    let relaid_out;
+    let layout = match layout.rules() {
+        Some(rules) if rules.wide_characters() != wide_characters => {
+            if !WARNED_ABOUT_WIDE_MISMATCH.swap(true, Ordering::Relaxed) {
+                warn!(
+                    "a WrapLayout laid out for {:?} was drawn on a grid with {:?}; it is laid \
+                     out again on every draw. Build it with WrapLayout::lay_out_for instead",
+                    layout.wide_characters(),
+                    wide_characters
+                );
+            }
+            let mut again = WrapLayout::default();
+            again.lay_out(layout.text(), &rules.with_wide_characters(wide_characters));
+            relaid_out = again;
+            &relaid_out
+        }
+        _ => layout,
+    };
     let text = layout.text();
     let ellipsis = layout.rules().map_or(DEFAULT_ELLIPSIS, WrapRules::ellipsis);
     let line_count = layout.line_count();
@@ -1017,14 +1199,12 @@ fn write_laid_out_text<T: DrawTarget + ?Sized>(
         let mut column = left + i64::from(line.start_column);
         let mut next_index = first;
         for glyph in content.chars() {
-            placements.push(PlacedCharacter::from_source(
-                glyph,
-                column,
-                row,
-                line_number,
-                next_index,
-            ));
-            column += 1;
+            let glyph_cells = character_cells(glyph, wide_characters);
+            placements.push(
+                PlacedCharacter::from_source(glyph, column, row, line_number, next_index)
+                    .with_width_cells(glyph_cells),
+            );
+            column = column.saturating_add(i64::try_from(glyph_cells).unwrap_or(1));
             next_index += 1;
         }
         let ends_with_ellipsis = layout.is_truncated() && line_number + 1 == line_count;
@@ -3393,6 +3573,61 @@ mod text_tests {
 
     fn line(x: i32, y: i32, width_cells: u32) -> TextLine {
         TextLine::new(IVec2::new(x, y), width_cells)
+    }
+
+    #[test]
+    fn wrapped_text_drawn_to_a_two_cell_grid_follows_the_grids_setting() {
+        use crate::terminal::cell_style::CellWidth;
+
+        let mut target = GridCanvas::new(8, 2, Cell::new(FILL, Color::WHITE, Color::BLACK))
+            .with_wide_characters(WideCharacters::TwoCells);
+        // The rules keep their default: the grid's setting is copied in when drawing.
+        let mut layout = WrapLayout::default();
+        layout.lay_out("中文字", &WrapRules::width(4));
+        target.write_wrapped_text(IVec2::ZERO, &layout, style());
+        assert_eq!(cell_at(&target, 0, 0).glyph(), '中');
+        assert_eq!(cell_at(&target, 0, 0).width(), CellWidth::WideLead);
+        assert_eq!(cell_at(&target, 1, 0).width(), CellWidth::WideContinuation);
+        assert_eq!(cell_at(&target, 2, 0).glyph(), '文');
+        assert_eq!(cell_at(&target, 0, 1).glyph(), '字');
+        // The 4-wide block ends at column 3, so column 4 keeps the fill.
+        assert_eq!(cell_at(&target, 4, 0).glyph(), FILL);
+    }
+
+    #[test]
+    fn a_wide_character_cut_by_the_left_edge_blanks_its_continuation_cell() {
+        let mut target = GridCanvas::new(6, 1, Cell::new(FILL, Color::WHITE, Color::BLACK))
+            .with_wide_characters(WideCharacters::TwoCells);
+        target.write_truncated_text(line(-1, 0, 5), "中文", style());
+        assert_eq!(cell_at(&target, 0, 0).glyph(), ' ');
+        assert_eq!(cell_at(&target, 1, 0).glyph(), '文');
+    }
+
+    #[test]
+    fn text_width_cells_counts_wide_characters_only_on_a_two_cell_target() {
+        let one = canvas(8, 1);
+        let two = canvas(8, 1).with_wide_characters(WideCharacters::TwoCells);
+        assert_eq!(one.text_width_cells("a中b"), 3);
+        assert_eq!(two.text_width_cells("a中b"), 4);
+        assert_eq!(two.text_width_cells(""), 0);
+    }
+
+    #[test]
+    fn styled_wrapped_text_on_a_two_cell_grid_counts_wide_characters() {
+        let mut target = GridCanvas::new(8, 2, Cell::new(FILL, Color::WHITE, Color::BLACK))
+            .with_wide_characters(WideCharacters::TwoCells);
+        let text = StyledText::new("a中中");
+        target.write_styled_wrapped_text(IVec2::ZERO, &text, WrapRules::width(4), style());
+        assert_eq!(cell_at(&target, 1, 0).glyph(), '中');
+        assert_eq!(cell_at(&target, 0, 1).glyph(), '中');
+    }
+
+    #[test]
+    fn truncated_text_next_to_a_wide_character_leaves_room_for_the_ellipsis() {
+        let mut target = GridCanvas::new(8, 1, Cell::new(FILL, Color::WHITE, Color::BLACK))
+            .with_wide_characters(WideCharacters::TwoCells);
+        target.write_truncated_text(line(0, 0, 4), "ab中中", style());
+        assert_eq!(row_text(&target, 0), "ab… xxxx");
     }
 
     #[test]

@@ -2282,7 +2282,7 @@ mod tests {
     fn removing_a_zone_restores_the_plain_cells() {
         let (font, mut atlas) = roomy_test_font_with_atlas(&[Some('a'), Some('b'), Some('?')], '?');
         let grid = TerminalGrid::new(4, 1, plain_cell());
-        let mut data = pack_cells(grid.cells(), &font, &mut atlas);
+        let mut data = pack_cells(grid.cells(), 4, &font, &mut atlas);
         let plain_data = data.clone();
         let zone = CellEffectZone::new(
             ZoneShape::Rectangle(CellRectangle::new(1, 0, 2, 1)),
@@ -2298,7 +2298,7 @@ mod tests {
         );
         let mut write = |patches: Vec<CellPatch>| {
             for patch in patches {
-                rewrite_cell(&mut data, patch.index, &patch.cell, &font, &mut atlas);
+                rewrite_cell(&mut data, patch.index, &patch.cell, None, &font, &mut atlas);
             }
         };
         write(patches_of(&grid, &effected, &[]));
@@ -2313,7 +2313,7 @@ mod tests {
     fn effected_cells_differ_from_plain_only_inside_the_shape() {
         let (font, mut atlas) = roomy_test_font_with_atlas(&[Some('a'), Some('b'), Some('?')], '?');
         let grid = TerminalGrid::new(4, 1, plain_cell());
-        let mut data = pack_cells(grid.cells(), &font, &mut atlas);
+        let mut data = pack_cells(grid.cells(), 4, &font, &mut atlas);
         let plain_data = data.clone();
         let zone = CellEffectZone::new(
             ZoneShape::Rectangle(CellRectangle::new(1, 0, 2, 1)),
@@ -2328,7 +2328,7 @@ mod tests {
             }],
         );
         for patch in patches_of(&grid, &effected, &[]) {
-            rewrite_cell(&mut data, patch.index, &patch.cell, &font, &mut atlas);
+            rewrite_cell(&mut data, patch.index, &patch.cell, None, &font, &mut atlas);
         }
         let differing: Vec<usize> = data
             .chunks(CELL_BYTES)
@@ -2843,7 +2843,7 @@ mod tests {
         let mut store = CellEffects::default();
         let id = store.add(foreground_pulse(RED));
         let grid = grid_with_effect_cell(id);
-        let mut data = pack_cells(grid.cells(), &font, &mut atlas);
+        let mut data = pack_cells(grid.cells(), grid.width() as usize, &font, &mut atlas);
         let plain_data = data.clone();
         let mut previous: Vec<usize> = Vec::new();
         let mut draw_frame = |seconds: f32, data: &mut Vec<u8>| {
@@ -2852,7 +2852,7 @@ mod tests {
             layer.compute(&grid, None, []);
             layer.add_cell_effects(&grid, &store);
             for patch in patches_of(&grid, &layer, &previous) {
-                rewrite_cell(data, patch.index, &patch.cell, &font, &mut atlas);
+                rewrite_cell(data, patch.index, &patch.cell, None, &font, &mut atlas);
             }
             previous = layer.indices().to_vec();
         };

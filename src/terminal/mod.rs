@@ -59,7 +59,7 @@ pub use color::{
     CellColorPart, ColorPalette, GradientDirection, OklabGradient, PerceptualMix,
     oklch_in_srgb_gamut,
 };
-pub use draw::{BarDirection, CellRectangle, DrawTarget, LineStyle};
+pub use draw::{BarDirection, CellRectangle, DrawTarget, HasWideCharacters, LineStyle};
 pub use effects::{ColorEffect, LayerEffect, ScreenEffect};
 pub use font::{
     FontLoadError, FontLookupError, GlyphAtlasSettings, GlyphFonts, GridFont, LoadedFont,

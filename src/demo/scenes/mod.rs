@@ -34,6 +34,7 @@ mod text_tags;
 mod true_type_font;
 mod tween_timeline;
 mod viewport_picking;
+mod wide_characters;
 mod word_wrap;
 
 use asciibevy::prelude::*;
@@ -99,5 +100,6 @@ impl Plugin for ScenesPlugin {
         text_tags::register(app);
         drop_shadows::register(app);
         text_styles::register(app);
+        wide_characters::register(app);
     }
 }

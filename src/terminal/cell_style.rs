@@ -96,6 +96,10 @@ pub enum CellWidth {
 /// character in one cell, while an 8 by 16 font needs two. So each grid chooses, and the default is
 /// one cell, which leaves every glyph in its own cell. Set it with
 /// [`GridCanvas::with_wide_characters`](super::GridCanvas::with_wide_characters).
+///
+/// The grid's setting decides how text is drawn, whatever a [`WrapRules`](super::WrapRules) says.
+/// Code that maps carets or clicks should build its layout with
+/// [`WrapLayout::lay_out_for`](super::WrapLayout::lay_out_for), so the layout matches the grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
 #[non_exhaustive]
 pub enum WideCharacters {

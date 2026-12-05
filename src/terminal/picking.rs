@@ -11,7 +11,9 @@
 //! # Hit rule
 //!
 //! A layer is hit at a point only where its cell draws something: the glyph is not a space, or the
-//! background is not fully transparent. Visibility comes from `Visibility` on the layer and its
+//! background is not fully transparent. A wide character on a
+//! [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells) grid draws across two cells, so
+//! either half counts as drawn, and a click on either half reports the lead (left) cell. Visibility comes from `Visibility` on the layer and its
 //! ancestors (`Hidden` hides, `Visible` shows, `Inherited` asks the parent, no parent counts as
 //! visible, at most 64 levels), not from `InheritedVisibility`, which reads false until `PostUpdate`
 //! after a savestate load. A layer whose foreground alpha and background alpha are both exactly 0,
@@ -62,8 +64,8 @@ use bevy::{
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    Cell, GlyphFonts, GridFont, GridStack, LayerBounds, LayerEffect, LayerOffset, MapView,
-    TerminalGrid, effects::EffectHiding, layer_bounds::LayerClips,
+    Cell, CellWidth, GlyphFonts, GridFont, GridStack, LayerBounds, LayerEffect, LayerOffset,
+    MapView, TerminalGrid, effects::EffectHiding, layer_bounds::LayerClips,
 };
 
 /// The position of `world_point` on a layer, in pixels from the layer's top-left corner, with y
@@ -142,9 +144,30 @@ fn drawn_cell_at(
         grid.width(),
         grid.height(),
     )?;
-    grid.get(cell)
-        .is_some_and(cell_draws_something)
-        .then_some(cell)
+    let lead_cell = wide_lead_cell(grid, cell);
+    // A wide glyph draws across its lead and its continuation, so either half counts as drawn.
+    let draws = grid.get(lead_cell).is_some_and(cell_draws_something)
+        || grid.get(cell).is_some_and(cell_draws_something);
+    draws.then_some(lead_cell)
+}
+
+/// `cell`, or the lead cell to its left when `cell` is the continuation of a wide character, so a
+/// click on either half of a wide glyph reports the same cell. A continuation with no lead on its
+/// left (at column 0, or a stale one) is its own cell.
+fn wide_lead_cell(grid: &TerminalGrid, cell: IVec2) -> IVec2 {
+    let is_continuation = grid
+        .get(cell)
+        .is_some_and(|stored| stored.width() == CellWidth::WideContinuation);
+    let left = IVec2::new(cell.x - 1, cell.y);
+    let has_lead = cell.x > 0
+        && grid
+            .get(left)
+            .is_some_and(|stored| stored.width() == CellWidth::WideLead);
+    if is_continuation && has_lead {
+        left
+    } else {
+        cell
+    }
 }
 
 /// What a layer does at a point where it draws something and is not ignored.
@@ -404,6 +427,10 @@ impl GridPointer<'_, '_> {
     /// the cell where the camera's ray crosses the layer, so a tilted layer gives the cell the
     /// ray hits, and `None` when the layer is outside the camera's near to far range, seen
     /// edge-on, or the point is outside the layer's [`LayerBounds`] clip.
+    ///
+    /// On a grid with [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells), a point on
+    /// either half of a wide glyph gives the lead (left) cell, so a click on the right half
+    /// reports the same cell as a click on the left half.
     pub fn cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<IVec2> {
         self.cell_on_ray(grid, &self.camera_ray(viewport_point)?)
     }
@@ -432,7 +459,8 @@ impl GridPointer<'_, '_> {
     /// it reads the layer's current transform and size, not the ones at the time of the hit. Call
     /// it in an observer of `PointerClick`, `PointerMove`, or any other pointer event on a layer,
     /// with `event.entity` and `event.hit`. The position is projected along the layer's own z axis,
-    /// so a tilted layer gives the cell the ray hit.
+    /// so a tilted layer gives the cell the ray hit. A hit on either half of a wide glyph (see
+    /// [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells)) gives the lead cell.
     pub fn cell_at_hit(&self, grid: Entity, hit: &HitData) -> Option<IVec2> {
         let position = hit.position?;
         self.cell_with(grid, |transform| {
@@ -474,6 +502,7 @@ impl GridPointer<'_, '_> {
             terminal_grid.width(),
             terminal_grid.height(),
         )
+        .map(|cell| wide_lead_cell(terminal_grid, cell))
     }
 
     fn contact_on_ray(&self, grid: Entity, ray: &CameraRay) -> Option<LayerContact> {
@@ -1035,6 +1064,50 @@ mod tests {
         assert_eq!(drawn_at(0, 0), None);
         assert_eq!(drawn_at(1, 2), None);
         assert_eq!(drawn_at(4, 1), None);
+    }
+
+    #[test]
+    fn a_click_on_either_half_of_a_wide_glyph_reports_the_lead_column() {
+        use crate::terminal::WideCharacters;
+
+        let mut canvas = GridCanvas::new(6, 2, plain_cell(' ', Color::NONE))
+            .with_wide_characters(WideCharacters::TwoCells);
+        canvas.set(IVec2::new(1, 0), plain_cell('中', Color::NONE));
+        canvas.set(IVec2::new(4, 0), plain_cell('x', Color::NONE));
+        let grid = TerminalGrid::from(canvas);
+        let drawn_at = |x, y| drawn_cell_at(&grid, Vec2::ZERO, CELL_SIZE, cell_corner_point(x, y));
+        // The right half is a stored space on a transparent background, but it draws.
+        assert_eq!(drawn_at(1, 0), Some(IVec2::new(1, 0)));
+        assert_eq!(drawn_at(2, 0), Some(IVec2::new(1, 0)));
+        // Narrow cells and empty cells next to the pair are unaffected.
+        assert_eq!(drawn_at(0, 0), None);
+        assert_eq!(drawn_at(3, 0), None);
+        assert_eq!(drawn_at(4, 0), Some(IVec2::new(4, 0)));
+        assert_eq!(wide_lead_cell(&grid, IVec2::new(2, 0)), IVec2::new(1, 0));
+        assert_eq!(wide_lead_cell(&grid, IVec2::new(4, 0)), IVec2::new(4, 0));
+    }
+
+    #[test]
+    fn a_one_cell_grid_reports_the_cell_that_was_clicked() {
+        let mut canvas = GridCanvas::new(6, 1, plain_cell(' ', Color::NONE));
+        canvas.set(IVec2::new(1, 0), plain_cell('中', Color::NONE));
+        let grid = TerminalGrid::from(canvas);
+        let drawn_at = |x, y| drawn_cell_at(&grid, Vec2::ZERO, CELL_SIZE, cell_corner_point(x, y));
+        assert_eq!(drawn_at(1, 0), Some(IVec2::new(1, 0)));
+        assert_eq!(drawn_at(2, 0), None);
+    }
+
+    #[test]
+    fn a_continuation_at_column_zero_has_no_lead() {
+        use crate::terminal::WideCharacters;
+
+        let mut canvas = GridCanvas::new(2, 2, plain_cell(' ', Color::NONE))
+            .with_wide_characters(WideCharacters::TwoCells);
+        // A wide pair at the end of the first row does not fit, so row 1 starts on its own.
+        canvas.set(IVec2::new(1, 0), plain_cell('中', Color::NONE));
+        let grid = TerminalGrid::from(canvas);
+        assert_eq!(wide_lead_cell(&grid, IVec2::new(0, 1)), IVec2::new(0, 1));
+        assert_eq!(wide_lead_cell(&grid, IVec2::new(0, 0)), IVec2::new(0, 0));
     }
 
     #[test]

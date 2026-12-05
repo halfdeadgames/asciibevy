@@ -25,6 +25,12 @@ pub trait GlyphGenerator: Send + Sync + 'static {
     /// Each character is drawn once; atlas growth copies the old texture on the GPU. Stay
     /// deterministic anyway, because a redraw after graphics device loss would call this again.
     ///
+    /// On a grid with [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells), a character
+    /// that is two columns wide is drawn once into a canvas twice as wide as a cell
+    /// (`pixels.size()` is then `2 * cell width` by `cell height`), and the atlas cuts it into a
+    /// left and a right half. Draw to `pixels.size()`, and wide glyphs need no special case. A
+    /// generator that declines a character at double width draws it in one cell, as before.
+    ///
     /// A panic counts as declining `character`: a warning names the font and the character, and
     /// the generator is not asked for that character again. Rust's panic hook still prints the
     /// panic message. Catching needs panics to unwind: a build with `panic = "abort"` still
