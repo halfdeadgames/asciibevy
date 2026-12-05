@@ -98,7 +98,7 @@ impl Sample {
     fn center_glyph(self) -> Option<char> {
         let mut scratch = GridCanvas::new(SAMPLE_SIZE, SAMPLE_SIZE, Cell::default());
         self.draw(&mut scratch, IVec2::ZERO, BOX_FOREGROUND);
-        scratch.get(IVec2::new(1, 1)).map(|cell| cell.glyph)
+        scratch.get(IVec2::new(1, 1)).map(|cell| cell.glyph())
     }
 
     fn is_custom(&self) -> bool {

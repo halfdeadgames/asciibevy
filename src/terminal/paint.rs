@@ -5,13 +5,17 @@
 
 use bevy::prelude::*;
 
-use super::grid::{Cell, GlyphTint};
+use super::{
+    cell_style::{CellEffectId, CellStyle, CellWidth},
+    grid::{Cell, GlyphTint},
+};
 
 /// Says which parts of a cell a drawing call changes.
 ///
-/// A color that is not set keeps the color already in the cell. A default paint changes no colors,
-/// but calls that take a glyph (`fill_rectangle`, `draw_line`, `draw_shape`, `stamp_onto`) still
-/// write that glyph and reset its tint.
+/// A color, style, or effect that is not set keeps what is already in the cell: a paint changes
+/// only what it names. A default paint changes nothing, but calls that take a glyph
+/// (`fill_rectangle`, `draw_line`, `draw_shape`, `stamp_onto`) still write that glyph and reset
+/// its tint.
 ///
 /// ```ignore
 /// // Walls keep whatever background the map has under them.
@@ -24,6 +28,25 @@ pub struct CellPaint {
     foreground: Option<Color>,
     background: Option<Color>,
     inverted: bool,
+    /// `None` keeps the cell's style.
+    style: Option<StyleChange>,
+    /// `None` keeps the cell's effect.
+    effect: Option<EffectChange>,
+}
+
+/// What a paint does to a cell's style when it names one. The last call on a paint wins.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+enum StyleChange {
+    Set(CellStyle),
+    Add(CellStyle),
+    Remove(CellStyle),
+}
+
+/// What a paint does to a cell's per-cell effect when it names one.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+enum EffectChange {
+    Set(CellEffectId),
+    Clear,
 }
 
 impl CellPaint {
@@ -33,7 +56,7 @@ impl CellPaint {
         Self {
             foreground: Some(foreground),
             background: Some(background),
-            inverted: false,
+            ..Self::unset()
         }
     }
 
@@ -42,8 +65,7 @@ impl CellPaint {
     pub const fn foreground(color: Color) -> Self {
         Self {
             foreground: Some(color),
-            background: None,
-            inverted: false,
+            ..Self::unset()
         }
     }
 
@@ -51,9 +73,19 @@ impl CellPaint {
     #[must_use]
     pub const fn background(color: Color) -> Self {
         Self {
-            foreground: None,
             background: Some(color),
+            ..Self::unset()
+        }
+    }
+
+    /// A paint that names nothing. `Default` is the same, but this one works in const code.
+    const fn unset() -> Self {
+        Self {
+            foreground: None,
+            background: None,
             inverted: false,
+            style: None,
+            effect: None,
         }
     }
 
@@ -88,6 +120,55 @@ impl CellPaint {
         }
     }
 
+    /// The same paint that also sets the cell's text decorations to `style`. A paint without a
+    /// style keeps each cell's own.
+    #[must_use]
+    pub const fn with_style(self, style: CellStyle) -> Self {
+        Self {
+            style: Some(StyleChange::Set(style)),
+            ..self
+        }
+    }
+
+    /// The same paint that adds the decorations of `style` to each cell's own and keeps the rest.
+    /// The last style call on a paint wins.
+    #[must_use]
+    pub const fn with_style_added(self, style: CellStyle) -> Self {
+        Self {
+            style: Some(StyleChange::Add(style)),
+            ..self
+        }
+    }
+
+    /// The same paint that takes the decorations of `style` off each cell and keeps the rest.
+    /// The last style call on a paint wins.
+    #[must_use]
+    pub const fn with_style_removed(self, style: CellStyle) -> Self {
+        Self {
+            style: Some(StyleChange::Remove(style)),
+            ..self
+        }
+    }
+
+    /// The same paint that also sets the cell's per-cell effect to `effect`. A paint that names no
+    /// effect keeps each cell's own.
+    #[must_use]
+    pub const fn with_effect(self, effect: CellEffectId) -> Self {
+        Self {
+            effect: Some(EffectChange::Set(effect)),
+            ..self
+        }
+    }
+
+    /// The same paint that also removes the cell's per-cell effect.
+    #[must_use]
+    pub const fn without_effect(self) -> Self {
+        Self {
+            effect: Some(EffectChange::Clear),
+            ..self
+        }
+    }
+
     /// The foreground color this paint sets, or `None` when it keeps the cell's.
     #[must_use]
     pub const fn foreground_color(&self) -> Option<Color> {
@@ -115,14 +196,28 @@ impl CellPaint {
     pub fn apply(self, existing: Cell, glyph: Option<char>) -> Cell {
         let mut painted = existing;
         if let Some(glyph) = glyph {
-            painted.glyph = glyph;
-            painted.tint = GlyphTint::Foreground;
+            // A new glyph is a fresh write, not a recolor, so it drops any wide half it was read as.
+            painted = painted
+                .with_glyph(glyph)
+                .with_tint(GlyphTint::Foreground)
+                .with_width(CellWidth::Single);
         }
         if let Some(foreground) = self.foreground {
-            painted.foreground = foreground;
+            painted = painted.with_foreground(foreground);
         }
         if let Some(background) = self.background {
-            painted.background = background;
+            painted = painted.with_background(background);
+        }
+        match self.style {
+            Some(StyleChange::Set(style)) => painted = painted.with_style(style),
+            Some(StyleChange::Add(style)) => painted = painted.with_style_added(style),
+            Some(StyleChange::Remove(style)) => painted = painted.with_style_removed(style),
+            None => {}
+        }
+        match self.effect {
+            Some(EffectChange::Set(effect)) => painted = painted.with_effect(effect),
+            Some(EffectChange::Clear) => painted = painted.without_effect(),
+            None => {}
         }
         if self.inverted {
             painted = painted.inverted();
@@ -151,48 +246,122 @@ mod tests {
     #[test]
     fn a_foreground_paint_keeps_the_background() {
         let painted = CellPaint::foreground(BLUE).apply(base(), None);
-        assert_eq!(painted.foreground, BLUE);
-        assert_eq!(painted.background, GREEN);
+        assert_eq!(painted.foreground(), BLUE);
+        assert_eq!(painted.background(), GREEN);
     }
 
     #[test]
     fn a_background_paint_keeps_the_foreground() {
         let painted = CellPaint::background(BLUE).apply(base(), None);
-        assert_eq!(painted.foreground, RED);
-        assert_eq!(painted.background, BLUE);
+        assert_eq!(painted.foreground(), RED);
+        assert_eq!(painted.background(), BLUE);
     }
 
     #[test]
     fn a_full_paint_replaces_both_colors() {
         let painted = CellPaint::new(BLUE, RED).apply(base(), None);
-        assert_eq!((painted.foreground, painted.background), (BLUE, RED));
+        assert_eq!((painted.foreground(), painted.background()), (BLUE, RED));
     }
 
     #[test]
     fn a_glyph_resets_the_tint() {
         let painted = CellPaint::default().apply(base(), Some('b'));
-        assert_eq!(painted.glyph, 'b');
-        assert_eq!(painted.tint, GlyphTint::Foreground);
+        assert_eq!(painted.glyph(), 'b');
+        assert_eq!(painted.tint(), GlyphTint::Foreground);
     }
 
     #[test]
     fn no_glyph_keeps_the_glyph_and_the_tint() {
         let painted = CellPaint::foreground(BLUE).apply(base(), None);
-        assert_eq!(painted.glyph, 'a');
-        assert_eq!(painted.tint, GlyphTint::OwnColors);
+        assert_eq!(painted.glyph(), 'a');
+        assert_eq!(painted.tint(), GlyphTint::OwnColors);
     }
 
     #[test]
     fn inverting_swaps_after_the_colors_are_applied() {
         let painted = CellPaint::new(BLUE, RED).inverted().apply(base(), None);
-        assert_eq!((painted.foreground, painted.background), (RED, BLUE));
+        assert_eq!((painted.foreground(), painted.background()), (RED, BLUE));
     }
 
     #[test]
     fn a_foreground_only_inverted_paint_swaps_with_the_old_background() {
         let paint = CellPaint::foreground(BLUE).inverted();
         let painted = paint.apply(base(), None);
-        assert_eq!((painted.foreground, painted.background), (GREEN, BLUE));
+        assert_eq!((painted.foreground(), painted.background()), (GREEN, BLUE));
+    }
+
+    fn effect_id() -> CellEffectId {
+        CellEffectId::from_index(3).expect("index 3 fits")
+    }
+
+    #[test]
+    fn an_unset_style_and_effect_keep_the_cells() {
+        let styled = base()
+            .with_style(CellStyle::UNDERLINE)
+            .with_effect(effect_id());
+        let painted = CellPaint::foreground(BLUE).apply(styled, None);
+        assert_eq!(painted.style(), CellStyle::UNDERLINE);
+        assert_eq!(painted.effect(), Some(effect_id()));
+    }
+
+    #[test]
+    fn with_style_replaces_the_cells_style() {
+        let styled = base().with_style(CellStyle::UNDERLINE);
+        let painted = CellPaint::default()
+            .with_style(CellStyle::STRIKETHROUGH)
+            .apply(styled, None);
+        assert_eq!(painted.style(), CellStyle::STRIKETHROUGH);
+        let cleared = CellPaint::default()
+            .with_style(CellStyle::NONE)
+            .apply(styled, None);
+        assert!(cleared.style().is_empty());
+    }
+
+    #[test]
+    fn with_effect_sets_and_without_effect_clears() {
+        let painted = CellPaint::default()
+            .with_effect(effect_id())
+            .apply(base(), None);
+        assert_eq!(painted.effect(), Some(effect_id()));
+        let cleared = CellPaint::default().without_effect().apply(painted, None);
+        assert_eq!(cleared.effect(), None);
+    }
+
+    #[test]
+    fn style_added_and_removed_change_only_the_named_flags() {
+        let underlined = base().with_style(CellStyle::UNDERLINE);
+        let added = CellPaint::default()
+            .with_style_added(CellStyle::STRIKETHROUGH)
+            .apply(underlined, None);
+        assert!(added.style().contains(CellStyle::UNDERLINE));
+        assert!(added.style().contains(CellStyle::STRIKETHROUGH));
+        let removed = CellPaint::default()
+            .with_style_removed(CellStyle::UNDERLINE)
+            .apply(added, None);
+        assert_eq!(removed.style(), CellStyle::STRIKETHROUGH);
+    }
+
+    #[test]
+    fn the_last_style_call_on_a_paint_wins() {
+        let underlined = base().with_style(CellStyle::UNDERLINE);
+        let set_last = CellPaint::default()
+            .with_style_added(CellStyle::STRIKETHROUGH)
+            .with_style(CellStyle::NONE)
+            .apply(underlined, None);
+        assert!(set_last.style().is_empty());
+        let removed_last = CellPaint::default()
+            .with_style(CellStyle::STRIKETHROUGH)
+            .with_style_removed(CellStyle::UNDERLINE)
+            .apply(underlined, None);
+        assert!(removed_last.style().is_empty());
+    }
+
+    #[test]
+    fn the_cell_style_helpers_add_and_remove_flags() {
+        let both = base().with_style_added(CellStyle::UNDERLINE | CellStyle::STRIKETHROUGH);
+        assert_eq!(both.style().bits(), 0b11);
+        let one = both.with_style_removed(CellStyle::UNDERLINE);
+        assert_eq!(one.style(), CellStyle::STRIKETHROUGH);
     }
 
     #[test]
@@ -229,11 +398,11 @@ mod tests {
     #[test]
     fn the_cell_with_methods_change_one_part() {
         let cell = base();
-        assert_eq!(cell.with_glyph('z').glyph, 'z');
-        assert_eq!(cell.with_foreground(BLUE).foreground, BLUE);
-        assert_eq!(cell.with_background(BLUE).background, BLUE);
+        assert_eq!(cell.with_glyph('z').glyph(), 'z');
+        assert_eq!(cell.with_foreground(BLUE).foreground(), BLUE);
+        assert_eq!(cell.with_background(BLUE).background(), BLUE);
         let swapped = cell.inverted();
-        assert_eq!((swapped.foreground, swapped.background), (GREEN, RED));
-        assert_eq!(cell.painted(CellPaint::foreground(BLUE)).foreground, BLUE);
+        assert_eq!((swapped.foreground(), swapped.background()), (GREEN, RED));
+        assert_eq!(cell.painted(CellPaint::foreground(BLUE)).foreground(), BLUE);
     }
 }

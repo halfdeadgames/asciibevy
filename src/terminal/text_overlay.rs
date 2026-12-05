@@ -202,7 +202,12 @@ mod tests {
         let mut overlay = half_width_overlay(10, 3);
         assert_eq!(overlay.canvas.width(), 20);
         overlay.label(IVec2::new(3, 1), "Hi");
-        let glyph_at = |x, y| overlay.canvas.get(IVec2::new(x, y)).map(|cell| cell.glyph);
+        let glyph_at = |x, y| {
+            overlay
+                .canvas
+                .get(IVec2::new(x, y))
+                .map(|cell| cell.glyph())
+        };
         assert_eq!(glyph_at(6, 1), Some('H'));
         assert_eq!(glyph_at(7, 1), Some('i'));
     }
@@ -220,7 +225,7 @@ mod tests {
             overlay
                 .canvas
                 .get(IVec2::new(column, 0))
-                .map(|cell| cell.foreground)
+                .map(|cell| cell.foreground())
         };
         assert_eq!(foreground_at(1), Some(Color::WHITE));
         assert_ne!(foreground_at(2), Some(Color::WHITE));
@@ -229,7 +234,7 @@ mod tests {
         let background = overlay
             .canvas
             .get(IVec2::new(3, 0))
-            .map(|cell| cell.background.alpha());
+            .map(|cell| cell.background().alpha());
         assert_eq!(background, Some(0.0));
     }
 
@@ -246,7 +251,7 @@ mod tests {
             overlay
                 .canvas
                 .get(IVec2::new(column, 0))
-                .map(|cell| cell.foreground)
+                .map(|cell| cell.foreground())
         };
         assert_ne!(foreground_at(0), Some(Color::WHITE));
         assert_ne!(foreground_at(7), Some(Color::WHITE));
@@ -258,7 +263,12 @@ mod tests {
         let paint = CellPaint::new(Color::WHITE, Color::BLACK);
         overlay.write_line(IVec2::new(1, 0), 4, "abcdefgh", paint);
         overlay.write_line(IVec2::new(1, 0), 4, "z", paint);
-        let glyph_at = |x| overlay.canvas.get(IVec2::new(x, 0)).map(|cell| cell.glyph);
+        let glyph_at = |x| {
+            overlay
+                .canvas
+                .get(IVec2::new(x, 0))
+                .map(|cell| cell.glyph())
+        };
         assert_eq!(glyph_at(1), Some(' '));
         assert_eq!(glyph_at(2), Some('z'));
         assert_eq!(glyph_at(3), Some(' '));
@@ -268,7 +278,10 @@ mod tests {
     fn empty_text_cells_are_see_through() {
         let overlay = TextOverlay::from_text_font(GridFont::SAIKSISTT_16X16, 1, 4, 2);
         assert_eq!(overlay.canvas.width(), 4);
-        let background = overlay.canvas.get(IVec2::ZERO).map(|cell| cell.background);
+        let background = overlay
+            .canvas
+            .get(IVec2::ZERO)
+            .map(|cell| cell.background());
         assert_eq!(background, Some(Color::NONE));
     }
 
@@ -329,7 +342,7 @@ mod tests {
         let glyph = world
             .get::<TerminalGrid>(layer)
             .and_then(|grid| grid.get(IVec2::new(1, 0)))
-            .map(|cell| cell.glyph);
+            .map(|cell| cell.glyph());
         assert_eq!(glyph, Some('b'));
     }
 
@@ -339,6 +352,6 @@ mod tests {
         overlay.label(IVec2::ZERO, "ab");
         let canvas = overlay.into_canvas();
         assert_eq!(canvas.width(), 6);
-        assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph), Some('a'));
+        assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph()), Some('a'));
     }
 }

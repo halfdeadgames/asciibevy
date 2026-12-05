@@ -697,7 +697,7 @@ mod tests {
             .map(|y| {
                 (0..12)
                     .map(|x| match canvas.get(IVec2::new(x, y)) {
-                        Some(cell) if cell.background != Color::NONE => 'S',
+                        Some(cell) if cell.background() != Color::NONE => 'S',
                         _ => '.',
                     })
                     .collect()
@@ -875,7 +875,7 @@ mod tests {
         paint_shadow(&mut canvas, UVec2::ONE, POPUP, style);
         let cell = canvas.get(IVec2::new(9, 4)).copied();
         assert_eq!(
-            cell.map(|cell| (cell.glyph, cell.foreground, cell.background)),
+            cell.map(|cell| (cell.glyph(), cell.foreground(), cell.background())),
             Some(('\u{2591}', Color::srgba(0.0, 0.0, 0.0, 0.6), Color::NONE))
         );
     }
@@ -895,7 +895,7 @@ mod tests {
             .unwrap();
         let painted = |x, y| {
             cell_of(&app, shadow, IVec2::new(x, y))
-                .is_some_and(|cell| cell.background != Color::NONE)
+                .is_some_and(|cell| cell.background() != Color::NONE)
         };
         assert!(painted(9, 4));
         assert!(painted(4, 6));
@@ -966,7 +966,7 @@ mod tests {
         // wall is row 6, columns 5 to 10.
         let shadow_background = Some(Color::srgba(0.0, 0.0, 0.0, 0.5));
         let background_at =
-            |x, y| cell_of(&app, shadow, IVec2::new(x, y)).map(|cell| cell.background);
+            |x, y| cell_of(&app, shadow, IVec2::new(x, y)).map(|cell| cell.background());
         assert_eq!(background_at(10, 3), shadow_background);
         assert_eq!(background_at(10, 6), shadow_background);
         assert_eq!(background_at(5, 6), shadow_background);
@@ -1000,7 +1000,7 @@ mod tests {
             .unwrap();
         assert_eq!(cell_of(&app, shadow, IVec2::new(8, 4)), Some(transparent()));
         app.update();
-        let drawn = cell_of(&app, shadow, IVec2::new(8, 4)).map(|cell| cell.background);
+        let drawn = cell_of(&app, shadow, IVec2::new(8, 4)).map(|cell| cell.background());
         assert_eq!(drawn, Some(Color::srgba(0.0, 0.0, 0.0, 0.5)));
     }
 

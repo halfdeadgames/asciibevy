@@ -224,7 +224,7 @@ mod tests {
             let right = left + rectangle.width.cast_signed() - 1;
             let bottom = top + rectangle.height.cast_signed() - 1;
             for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
-                let glyph = grid.get(IVec2::new(x, y)).map(|cell| cell.glyph);
+                let glyph = grid.get(IVec2::new(x, y)).map(|cell| cell.glyph());
                 assert!(
                     glyph.is_some_and(is_corner_glyph),
                     "{name}: corner {x},{y} is {glyph:?}"

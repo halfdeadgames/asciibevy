@@ -317,7 +317,7 @@ mod tests {
     use super::*;
 
     fn glyph_at(x: i32, y: i32) -> char {
-        map_cell_content(IVec2::new(x, y)).glyph
+        map_cell_content(IVec2::new(x, y)).glyph()
     }
 
     #[test]
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(glyph_at(-1, -1), '.');
         assert_eq!(glyph_at(-4, -4), '8');
         assert_eq!(glyph_at(-4, 4), '9');
-        assert_eq!(map_cell_content(IVec2::MIN).glyph, '+');
+        assert_eq!(map_cell_content(IVec2::MIN).glyph(), '+');
     }
 
     #[test]

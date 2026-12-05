@@ -125,7 +125,7 @@ pub fn cell_at_layer_point(
 /// Whether `cell` draws anything: a glyph other than a space, or a background that is not fully
 /// transparent.
 fn cell_draws_something(cell: &Cell) -> bool {
-    cell.glyph != ' ' || cell.background.alpha() > 0.0
+    cell.glyph() != ' ' || cell.background().alpha() > 0.0
 }
 
 /// The cell of `grid` under `layer_point` (pixels from the layer's corner, y down) when that cell

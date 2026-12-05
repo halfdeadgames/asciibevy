@@ -406,7 +406,7 @@ fn draw_caret_paragraph(
 /// Swaps the colors of the cell at `position`, which is how the caret shows. A cell off the grid
 /// stays as it is.
 fn invert_cell(target: &mut impl DrawTarget, position: IVec2) {
-    let glyph = target.get(position).map_or(' ', |cell| cell.glyph);
+    let glyph = target.get(position).map_or(' ', |cell| cell.glyph());
     target.set(position, Cell::new(glyph, Color::BLACK, Color::WHITE));
 }
 
@@ -426,7 +426,7 @@ mod tests {
             .map(|column| {
                 canvas
                     .get(IVec2::new(column, y))
-                    .map_or('?', |cell| cell.glyph)
+                    .map_or('?', |cell| cell.glyph())
             })
             .collect()
     }
@@ -482,8 +482,8 @@ mod tests {
     fn the_caret_cell_has_inverted_colors() {
         let canvas = drawn(&WordWrapState::default());
         let caret = canvas.get(IVec2::new(1, CARET_TOP_ROW + 1));
-        assert_eq!(caret.map(|cell| cell.glyph), Some('d'));
-        assert_eq!(caret.map(|cell| cell.background), Some(Color::WHITE));
+        assert_eq!(caret.map(|cell| cell.glyph()), Some('d'));
+        assert_eq!(caret.map(|cell| cell.background()), Some(Color::WHITE));
     }
 
     #[test]

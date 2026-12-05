@@ -34,10 +34,10 @@ fn pack_color(color: Color) -> u32 {
 /// The four texel channels of one cell: glyph spot, foreground, background, and tint.
 pub(crate) fn pack_cell(cell: &Cell, font: &LoadedFont, atlas: &mut FontAtlas) -> [u32; 4] {
     [
-        atlas.spot_for_character(font, cell.glyph),
-        pack_color(cell.foreground),
-        pack_color(cell.background),
-        match cell.tint {
+        atlas.spot_for_character(font, cell.glyph()),
+        pack_color(cell.foreground()),
+        pack_color(cell.background()),
+        match cell.tint() {
             GlyphTint::Foreground => 0,
             GlyphTint::OwnColors => 1,
         },

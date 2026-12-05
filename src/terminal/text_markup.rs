@@ -628,7 +628,7 @@ mod tests {
             .map(|x| {
                 canvas
                     .get(IVec2::new(x, 0))
-                    .map_or(Color::NONE, |cell| cell.foreground)
+                    .map_or(Color::NONE, |cell| cell.foreground())
             })
             .collect();
         let red = css_color_of(css::RED);
@@ -826,14 +826,14 @@ mod tests {
             Color::WHITE,
         );
         let cell = |x: i32, y: i32| canvas.get(IVec2::new(x, y)).copied().unwrap_or_default();
-        assert_eq!(cell(1, 0).glyph, 'a');
-        assert_eq!(cell(1, 0).foreground, css_color_of(css::RED));
-        assert_eq!(cell(3, 0).foreground, Color::WHITE);
+        assert_eq!(cell(1, 0).glyph(), 'a');
+        assert_eq!(cell(1, 0).foreground(), css_color_of(css::RED));
+        assert_eq!(cell(3, 0).foreground(), Color::WHITE);
         // "ab cd" fits in 5 cells, then "ef" wraps.
-        assert_eq!(cell(4, 0).glyph, 'c');
-        assert_eq!(cell(4, 0).foreground, Color::BLACK);
-        assert_eq!(cell(4, 0).background, Color::WHITE);
-        assert_eq!(cell(1, 1).glyph, 'e');
-        assert_eq!(cell(1, 1).background, Color::BLACK);
+        assert_eq!(cell(4, 0).glyph(), 'c');
+        assert_eq!(cell(4, 0).foreground(), Color::BLACK);
+        assert_eq!(cell(4, 0).background(), Color::WHITE);
+        assert_eq!(cell(1, 1).glyph(), 'e');
+        assert_eq!(cell(1, 1).background(), Color::BLACK);
     }
 }

@@ -230,7 +230,7 @@ mod tests {
             .map(|column| {
                 canvas
                     .get(IVec2::new(column, y))
-                    .map_or('?', |cell| cell.glyph)
+                    .map_or('?', |cell| cell.glyph())
             })
             .collect()
     }
@@ -241,12 +241,12 @@ mod tests {
         assert_eq!(text_at(&canvas, 20, 1, 4), "Mira");
         let name_cell = canvas.get(IVec2::new(20, 1)).copied().unwrap_or_default();
         assert_eq!(
-            name_cell.foreground,
+            name_cell.foreground(),
             Color::from(bevy::color::palettes::css::GOLD)
         );
         assert_eq!(text_at(&canvas, 20, 2, 11), "The lantern");
         let key_cell = canvas.get(IVec2::new(24, 2)).copied().unwrap_or_default();
-        assert_eq!(key_cell.background, Color::srgb(1.0, 0.85, 0.3));
+        assert_eq!(key_cell.background(), Color::srgb(1.0, 0.85, 0.3));
         Ok(())
     }
 

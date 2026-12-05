@@ -527,16 +527,16 @@ fn drawn_cells_value(
         "foreground" => json!(
             cells
                 .iter()
-                .map(|cell| color_hex(cell.foreground))
+                .map(|cell| color_hex(cell.foreground()))
                 .collect::<Vec<String>>()
         ),
         "background" => json!(
             cells
                 .iter()
-                .map(|cell| color_hex(cell.background))
+                .map(|cell| color_hex(cell.background()))
                 .collect::<Vec<String>>()
         ),
-        _ => Value::String(cells.iter().map(|cell| cell.glyph).collect()),
+        _ => Value::String(cells.iter().map(|cell| cell.glyph()).collect()),
     })
 }
 
@@ -698,7 +698,7 @@ fn row_text(grid: &TerminalGrid, row: u32) -> Option<Vec<char>> {
     let width = grid.width() as usize;
     let start = row as usize * width;
     let cells = grid.cells().get(start..start + width)?;
-    Some(cells.iter().map(|cell| cell.glyph).collect())
+    Some(cells.iter().map(|cell| cell.glyph()).collect())
 }
 
 /// Every grid as `{name, width, height, rows}`, with each row as one string.

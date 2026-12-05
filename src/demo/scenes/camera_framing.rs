@@ -538,7 +538,7 @@ mod tests {
     use super::*;
 
     fn glyph_at(mode: FramingMode, x: i32, y: i32) -> char {
-        framing_cell(mode, IVec2::new(-1, -1), IVec2::new(x, y)).glyph
+        framing_cell(mode, IVec2::new(-1, -1), IVec2::new(x, y)).glyph()
     }
 
     #[test]
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn the_marker_replaces_the_glyph_of_its_cell() {
         let cell = framing_cell(FramingMode::Large, IVec2::new(5, 5), IVec2::new(5, 5));
-        assert_eq!(cell.glyph, '@');
+        assert_eq!(cell.glyph(), '@');
     }
 
     #[test]

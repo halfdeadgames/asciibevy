@@ -604,7 +604,7 @@ mod tests {
     }
 
     fn glyphs(canvas: &GridCanvas, y: u32, length: u32) -> String {
-        (0..length).map(|x| cell(canvas, x, y).glyph).collect()
+        (0..length).map(|x| cell(canvas, x, y).glyph()).collect()
     }
 
     /// A layout `width` cells wide. Drawing it at x 0 puts columns where they were laid out.
@@ -619,9 +619,9 @@ mod tests {
         let mut target = canvas();
         let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText);
         target.write_truncated_text(line(10), "abcde", &paint);
-        assert_eq!(cell(&target, 0, 0).foreground, ramp().sample(0.0));
-        assert_eq!(cell(&target, 2, 0).foreground, ramp().sample(0.5));
-        assert_eq!(cell(&target, 4, 0).foreground, ramp().sample(1.0));
+        assert_eq!(cell(&target, 0, 0).foreground(), ramp().sample(0.0));
+        assert_eq!(cell(&target, 2, 0).foreground(), ramp().sample(0.5));
+        assert_eq!(cell(&target, 4, 0).foreground(), ramp().sample(1.0));
     }
 
     #[test]
@@ -629,7 +629,7 @@ mod tests {
         let mut target = canvas();
         let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText);
         target.write_truncated_text(line(10), "a", &paint);
-        assert_eq!(cell(&target, 0, 0).foreground, ramp().sample(0.0));
+        assert_eq!(cell(&target, 0, 0).foreground(), ramp().sample(0.0));
     }
 
     #[test]
@@ -639,14 +639,14 @@ mod tests {
         let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText);
         whole.write_wrapped_text(IVec2::ZERO, &layout, &paint);
         assert_eq!(glyphs(&whole, 1, 2), "cd");
-        assert_eq!(cell(&whole, 0, 1).foreground, ramp().sample(2.0 / 3.0));
-        assert_eq!(cell(&whole, 1, 1).foreground, ramp().sample(1.0));
+        assert_eq!(cell(&whole, 0, 1).foreground(), ramp().sample(2.0 / 3.0));
+        assert_eq!(cell(&whole, 1, 1).foreground(), ramp().sample(1.0));
 
         let mut each = canvas();
         let paint = TextPaint::gradient(ramp(), GradientSpan::EachLine);
         each.write_wrapped_text(IVec2::ZERO, &layout, &paint);
-        assert_eq!(cell(&each, 0, 1).foreground, ramp().sample(0.0));
-        assert_eq!(cell(&each, 1, 1).foreground, ramp().sample(1.0));
+        assert_eq!(cell(&each, 0, 1).foreground(), ramp().sample(0.0));
+        assert_eq!(cell(&each, 1, 1).foreground(), ramp().sample(1.0));
     }
 
     #[test]
@@ -657,11 +657,11 @@ mod tests {
             .with_highlight(TextHighlight::new(1..2).with_foreground(BLUE))
             .with_highlight(TextHighlight::new(2..4).with_background(GREEN));
         target.write_truncated_text(line(10), "abcd", &paint);
-        let foregrounds: Vec<Color> = (0..4).map(|x| cell(&target, x, 0).foreground).collect();
+        let foregrounds: Vec<Color> = (0..4).map(|x| cell(&target, x, 0).foreground()).collect();
         assert_eq!(foregrounds, [RED, BLUE, RED, Color::WHITE]);
-        assert_eq!(cell(&target, 1, 0).background, Color::BLACK);
-        assert_eq!(cell(&target, 2, 0).background, GREEN);
-        assert_eq!(cell(&target, 3, 0).background, GREEN);
+        assert_eq!(cell(&target, 1, 0).background(), Color::BLACK);
+        assert_eq!(cell(&target, 2, 0).background(), GREEN);
+        assert_eq!(cell(&target, 3, 0).background(), GREEN);
     }
 
     #[test]
@@ -673,11 +673,11 @@ mod tests {
         );
         kept.write_truncated_text(line(4), "ab", TextPaint::solid(GREEN));
         let kept_cell = cell(&kept, 0, 0);
-        assert_eq!(kept_cell.background, RED);
-        assert_eq!(kept_cell.tint, GlyphTint::Foreground);
-        assert_eq!(kept_cell.foreground, GREEN);
-        assert_eq!(cell(&kept, 2, 0).glyph, ' ');
-        assert_eq!(cell(&kept, 2, 0).background, RED);
+        assert_eq!(kept_cell.background(), RED);
+        assert_eq!(kept_cell.tint(), GlyphTint::Foreground);
+        assert_eq!(kept_cell.foreground(), GREEN);
+        assert_eq!(cell(&kept, 2, 0).glyph(), ' ');
+        assert_eq!(cell(&kept, 2, 0).background(), RED);
 
         let mut overwritten = GridCanvas::new(
             4,
@@ -686,9 +686,9 @@ mod tests {
         );
         let paint = TextPaint::solid(GREEN).with_background(BLUE);
         overwritten.write_truncated_text(line(4), "ab", &paint);
-        assert_eq!(cell(&overwritten, 0, 0).background, BLUE);
-        assert_eq!(cell(&overwritten, 0, 0).tint, GlyphTint::Foreground);
-        assert_eq!(cell(&overwritten, 3, 0).background, BLUE);
+        assert_eq!(cell(&overwritten, 0, 0).background(), BLUE);
+        assert_eq!(cell(&overwritten, 0, 0).tint(), GlyphTint::Foreground);
+        assert_eq!(cell(&overwritten, 3, 0).background(), BLUE);
     }
 
     #[test]
@@ -698,10 +698,10 @@ mod tests {
         let paint =
             TextPaint::solid(GREEN).with_highlight(TextHighlight::new(0..1).with_background(BLUE));
         target.write_truncated_text(line(4), "ab", &paint);
-        assert_eq!(cell(&target, 0, 0).background, BLUE);
+        assert_eq!(cell(&target, 0, 0).background(), BLUE);
         for x in 0..4 {
             assert_eq!(
-                cell(&target, x, 0).tint,
+                cell(&target, x, 0).tint(),
                 GlyphTint::Foreground,
                 "column {x}"
             );
@@ -728,8 +728,8 @@ mod tests {
         assert_eq!(paint.background(), None);
         let mut target = canvas();
         target.write_text(IVec2::ZERO, "a", RED);
-        assert_eq!(cell(&target, 0, 0).foreground, RED);
-        assert_eq!(cell(&target, 0, 0).background, Color::BLACK);
+        assert_eq!(cell(&target, 0, 0).foreground(), RED);
+        assert_eq!(cell(&target, 0, 0).background(), Color::BLACK);
     }
 
     #[test]
@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(TextPaint::from(&paint), TextPaint::from(paint));
         let mut target = canvas();
         target.write_truncated_text(line(2), "a", paint);
-        assert_eq!(cell(&target, 0, 0).foreground, BLUE);
+        assert_eq!(cell(&target, 0, 0).foreground(), BLUE);
     }
 
     #[test]
@@ -748,10 +748,10 @@ mod tests {
         let mut target = GridCanvas::new(4, 1, Cell::new(' ', GREEN, RED));
         target.write_truncated_text(line(3), "ab", paint);
         for x in 0..3 {
-            assert_eq!(cell(&target, x, 0).foreground, GREEN, "column {x}");
-            assert_eq!(cell(&target, x, 0).background, BLUE, "column {x}");
+            assert_eq!(cell(&target, x, 0).foreground(), GREEN, "column {x}");
+            assert_eq!(cell(&target, x, 0).background(), BLUE, "column {x}");
         }
-        assert_eq!(cell(&target, 3, 0).background, RED);
+        assert_eq!(cell(&target, 3, 0).background(), RED);
     }
 
     #[test]
@@ -762,14 +762,14 @@ mod tests {
         target.write_truncated_text(line(3), "ab", &paint);
         for x in 0..3 {
             let written = cell(&target, x, 0);
-            assert_eq!((written.foreground, written.background), (BLUE, RED));
+            assert_eq!((written.foreground(), written.background()), (BLUE, RED));
         }
         // Without a paint background the swap works on what the cell held.
         let mut kept = canvas();
         kept.write_text(IVec2::ZERO, "a", TextPaint::solid(RED).inverted());
         let swapped = cell(&kept, 0, 0);
         assert_eq!(
-            (swapped.foreground, swapped.background),
+            (swapped.foreground(), swapped.background()),
             (Color::BLACK, RED)
         );
     }
@@ -780,7 +780,7 @@ mod tests {
         let paint = TextPaint::gradient(ramp(), GradientSpan::WholeText);
         target.write_truncated_text(line(5), "ab", &paint);
         assert_eq!(glyphs(&target, 0, 6), "ab    ");
-        assert_eq!(cell(&target, 4, 0).foreground, ramp().sample(0.0));
+        assert_eq!(cell(&target, 4, 0).foreground(), ramp().sample(0.0));
     }
 
     #[test]
@@ -793,9 +793,9 @@ mod tests {
         target.write_wrapped_text(IVec2::new(1, 0), &layout, &paint);
         assert_eq!(glyphs(&target, 0, 16), " Hyphenation ta-");
         assert_eq!(glyphs(&target, 1, 4), " ble");
-        assert_eq!(cell(&target, 1, 1).background, RED);
-        assert_eq!(cell(&target, 2, 1).background, Color::BLACK);
-        assert_eq!(cell(&target, 15, 0).background, Color::BLACK);
+        assert_eq!(cell(&target, 1, 1).background(), RED);
+        assert_eq!(cell(&target, 2, 1).background(), Color::BLACK);
+        assert_eq!(cell(&target, 15, 0).background(), Color::BLACK);
     }
 
     #[test]
@@ -806,8 +806,8 @@ mod tests {
         let mut target = canvas();
         target.write_wrapped_text(IVec2::ZERO, &layout, &paint);
         assert_eq!(glyphs(&target, 1, 3), "def");
-        assert_eq!(cell(&target, 0, 1).foreground, RED);
-        assert_eq!(cell(&target, 1, 1).foreground, Color::WHITE);
+        assert_eq!(cell(&target, 0, 1).foreground(), RED);
+        assert_eq!(cell(&target, 1, 1).foreground(), Color::WHITE);
     }
 
     #[test]
@@ -829,12 +829,12 @@ mod tests {
         let at = IVec2::new(1, 0);
         let mut early = canvas();
         early.write_revealed_wrapped_text(at, &layout, &paint, 13);
-        assert_eq!(cell(&early, 13, 0).glyph, 't');
-        assert_eq!(cell(&early, 14, 0).glyph, ' ');
-        assert_eq!(cell(&early, 15, 0).glyph, ' ');
+        assert_eq!(cell(&early, 13, 0).glyph(), 't');
+        assert_eq!(cell(&early, 14, 0).glyph(), ' ');
+        assert_eq!(cell(&early, 15, 0).glyph(), ' ');
         let mut later = canvas();
         later.write_revealed_wrapped_text(at, &layout, &paint, 14);
-        assert_eq!(cell(&later, 15, 0).glyph, '-');
+        assert_eq!(cell(&later, 15, 0).glyph(), '-');
     }
 
     #[test]

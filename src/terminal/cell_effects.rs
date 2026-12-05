@@ -91,11 +91,8 @@ fn mix_toward(color: Color, target: Color, amount: f32) -> Color {
 }
 
 fn tint_cell(cell: Cell, target: Color, amount: f32) -> Cell {
-    Cell {
-        foreground: mix_toward(cell.foreground, target, amount),
-        background: mix_toward(cell.background, target, amount),
-        ..cell
-    }
+    cell.with_foreground(mix_toward(cell.foreground(), target, amount))
+        .with_background(mix_toward(cell.background(), target, amount))
 }
 
 /// How far along a wave moving in `direction_degrees` the cell is, in cycles: 0 is the start of a
@@ -248,15 +245,9 @@ impl CellEffect {
                     let hue_degrees = phase.rem_euclid(1.0) * 360.0;
                     let color = oklch_in_srgb_gamut(*lightness, *chroma, hue_degrees);
                     if *paint_background {
-                        Cell {
-                            background: color,
-                            ..cell
-                        }
+                        cell.with_background(color)
                     } else {
-                        Cell {
-                            foreground: color,
-                            ..cell
-                        }
+                        cell.with_foreground(color)
                     }
                 },
             ),
@@ -296,10 +287,7 @@ fn apply_flash(cell: Cell, context: &EffectContext, timing: (f32, f32, f32), col
     let offset = hash_to_unit(context.hash) * finite_or(spread, 0.0).clamp(0.0, 1.0);
     let phase = (finite_or(context.seconds, 0.0) / period_seconds + offset).rem_euclid(1.0);
     if phase < finite_or(duty, 0.0).clamp(0.0, 1.0) {
-        Cell {
-            background: color,
-            ..cell
-        }
+        cell.with_background(color)
     } else {
         cell
     }
@@ -321,10 +309,7 @@ fn apply_glyph_cycle(
     let step = finite_or(steps_per_second, 0.0) * finite_or(context.seconds, 0.0) + scatter;
     // Rounding can land exactly on the length for a tiny negative step.
     let index = (step.floor().rem_euclid(length) as usize).min(last_index);
-    Cell {
-        glyph: glyphs[index],
-        ..cell
-    }
+    cell.with_glyph(glyphs[index])
 }
 
 /// The cells a [`CellEffectZone`] covers. Unlike [`CellShape`] implementations elsewhere, it can
@@ -1447,9 +1432,9 @@ mod tests {
         let at_start = wave.apply(plain_cell(), context(0, 5, 3.0));
         assert_eq!(at_start, plain_cell());
         let at_peak = wave.apply(plain_cell(), context(4, 5, 3.0));
-        assert_color_close(at_peak.foreground, RED);
-        assert_color_close(at_peak.background, RED);
-        assert_eq!(at_peak.glyph, 'a');
+        assert_color_close(at_peak.foreground(), RED);
+        assert_color_close(at_peak.background(), RED);
+        assert_eq!(at_peak.glyph(), 'a');
     }
 
     #[test]
@@ -1463,7 +1448,7 @@ mod tests {
         };
         // After one second the start of the cycle moved from x 0 to x 4, so x 0 is the peak.
         let peak = moving.apply(plain_cell(), context(0, 0, 1.0));
-        assert_color_close(peak.foreground, RED);
+        assert_color_close(peak.foreground(), RED);
         let downward = CellEffect::Wave {
             speed: 0.0,
             length: 8.0,
@@ -1472,9 +1457,9 @@ mod tests {
             strength: 1.0,
         };
         let peak = downward.apply(plain_cell(), context(9, 4, 0.0));
-        assert_color_close(peak.foreground, RED);
+        assert_color_close(peak.foreground(), RED);
         let start = downward.apply(plain_cell(), context(4, 0, 0.0));
-        assert_color_close(start.foreground, Color::WHITE);
+        assert_color_close(start.foreground(), Color::WHITE);
     }
 
     #[test]
@@ -1541,11 +1526,11 @@ mod tests {
         let effect = pulse(RED);
         assert_eq!(effect.apply(plain_cell(), context(0, 0, 0.0)), plain_cell());
         let peak = effect.apply(plain_cell(), context(0, 0, 1.0));
-        assert_color_close(peak.foreground, RED);
-        assert_color_close(peak.background, RED);
+        assert_color_close(peak.foreground(), RED);
+        assert_color_close(peak.background(), RED);
         let repeated = effect.apply(plain_cell(), context(7, 7, 4.0));
-        assert_color_close(repeated.foreground, Color::WHITE);
-        assert_color_close(repeated.background, Color::BLACK);
+        assert_color_close(repeated.foreground(), Color::WHITE);
+        assert_color_close(repeated.background(), Color::BLACK);
     }
 
     #[test]
@@ -1567,11 +1552,11 @@ mod tests {
             color: RED,
         };
         let lit = flash.apply(plain_cell(), context(0, 0, 0.1));
-        assert_eq!(lit.background, RED);
-        assert_eq!(lit.foreground, Color::WHITE);
+        assert_eq!(lit.background(), RED);
+        assert_eq!(lit.foreground(), Color::WHITE);
         assert_eq!(flash.apply(plain_cell(), context(0, 0, 0.5)), plain_cell());
         assert_eq!(
-            flash.apply(plain_cell(), context(0, 0, 1.1)).background,
+            flash.apply(plain_cell(), context(0, 0, 1.1)).background(),
             RED,
             "the second period lights again"
         );
@@ -1593,7 +1578,7 @@ mod tests {
             hash: u32::MAX / 2,
             ..context(0, 0, 0.05)
         };
-        assert_eq!(flash.apply(plain_cell(), early).background, RED);
+        assert_eq!(flash.apply(plain_cell(), early).background(), RED);
         assert_eq!(flash.apply(plain_cell(), late), plain_cell());
     }
 
@@ -1609,11 +1594,11 @@ mod tests {
         };
         let expected = oklch_in_srgb_gamut(0.8, 0.15, 90.0);
         let foreground = rainbow(false).apply(plain_cell(), context(3, 0, 0.0));
-        assert_eq!(foreground.foreground, expected);
-        assert_eq!(foreground.background, Color::BLACK);
+        assert_eq!(foreground.foreground(), expected);
+        assert_eq!(foreground.background(), Color::BLACK);
         let background = rainbow(true).apply(plain_cell(), context(3, 0, 0.0));
-        assert_eq!(background.background, expected);
-        assert_eq!(background.foreground, Color::WHITE);
+        assert_eq!(background.background(), expected);
+        assert_eq!(background.foreground(), Color::WHITE);
     }
 
     #[test]
@@ -1646,7 +1631,7 @@ mod tests {
         };
         let first = rainbow.apply(plain_cell(), context(2, 0, 0.0));
         let one_length_on = rainbow.apply(plain_cell(), context(14, 0, 0.0));
-        assert_color_close(first.foreground, one_length_on.foreground);
+        assert_color_close(first.foreground(), one_length_on.foreground());
     }
 
     #[test]
@@ -1656,7 +1641,7 @@ mod tests {
             steps_per_second: 1.0,
             spread: 0.0,
         };
-        let glyph_at = |seconds| cycle.apply(plain_cell(), context(0, 0, seconds)).glyph;
+        let glyph_at = |seconds| cycle.apply(plain_cell(), context(0, 0, seconds)).glyph();
         assert_eq!(glyph_at(0.0), 'x');
         assert_eq!(glyph_at(1.5), 'y');
         assert_eq!(glyph_at(2.99), 'z');
@@ -1671,9 +1656,9 @@ mod tests {
             spread: 0.0,
         };
         let result = cycle.apply(plain_cell(), context(0, 0, 0.5));
-        assert_eq!(result.glyph, 'z');
-        assert_eq!(result.foreground, Color::WHITE);
-        assert_eq!(result.background, Color::BLACK);
+        assert_eq!(result.glyph(), 'z');
+        assert_eq!(result.foreground(), Color::WHITE);
+        assert_eq!(result.background(), Color::BLACK);
     }
 
     #[test]
@@ -1692,7 +1677,7 @@ mod tests {
                         ..context(0, 0, 0.0)
                     },
                 )
-                .glyph
+                .glyph()
         };
         assert_eq!(at(0), 'x');
         assert_eq!(at(u32::MAX), 'w');
@@ -1709,10 +1694,10 @@ mod tests {
             strength: 1.0,
         };
         let on_ring = ripple.apply(plain_cell(), context(10, 0, 0.0));
-        assert_color_close(on_ring.foreground, RED);
+        assert_color_close(on_ring.foreground(), RED);
         let half = ripple.apply(plain_cell(), context(11, 0, 0.0));
-        let expected = plain_cell().foreground.mix_perceptual(&RED, 0.5);
-        assert_color_close(half.foreground, expected);
+        let expected = plain_cell().foreground().mix_perceptual(&RED, 0.5);
+        assert_color_close(half.foreground(), expected);
         assert_eq!(
             ripple.apply(plain_cell(), context(5, 0, 0.0)),
             plain_cell(),
@@ -1731,7 +1716,7 @@ mod tests {
             strength: 1.0,
         };
         let on_ring = ripple.apply(plain_cell(), context(8, 2, 2.0));
-        assert_color_close(on_ring.foreground, RED);
+        assert_color_close(on_ring.foreground(), RED);
         assert_eq!(ripple.apply(plain_cell(), context(8, 2, 0.0)), plain_cell());
     }
 
@@ -1745,8 +1730,8 @@ mod tests {
         };
         let red_then_blue = apply_all(&zone_effects(RED, BLUE));
         let blue_then_red = apply_all(&zone_effects(BLUE, RED));
-        assert_color_close(red_then_blue.foreground, BLUE);
-        assert_color_close(blue_then_red.foreground, RED);
+        assert_color_close(red_then_blue.foreground(), BLUE);
+        assert_color_close(blue_then_red.foreground(), RED);
     }
 
     #[test]
@@ -1773,8 +1758,8 @@ mod tests {
         );
         assert_eq!(effected.indices().len(), 3);
         for (_, cell) in effected.iter() {
-            assert_eq!(cell.glyph, 'q');
-            assert_color_close(cell.foreground, RED);
+            assert_eq!(cell.glyph(), 'q');
+            assert_color_close(cell.foreground(), RED);
         }
     }
 
@@ -2066,7 +2051,7 @@ mod tests {
             [&red_first, &blue_last].map(|zone| ActiveZone { zone, seconds: 1.0 }),
         );
         let (_, cell) = layer.iter().next().unwrap();
-        assert_color_close(cell.foreground, BLUE);
+        assert_color_close(cell.foreground(), BLUE);
     }
 
     fn drawn_row_with_zone(start_seconds: f32, clock_seconds: f32) -> Vec<Cell> {
@@ -2094,7 +2079,7 @@ mod tests {
     #[test]
     fn drawn_cells_show_the_effect_inside_a_zone_and_plain_cells_outside() {
         let cells = drawn_row_with_zone(0.0, 1.0);
-        assert_color_close(cells[0].foreground, RED);
+        assert_color_close(cells[0].foreground(), RED);
         assert_eq!(cells[1], plain_cell());
         assert_eq!(cells[2], plain_cell());
     }

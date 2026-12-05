@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn the_pattern_numbers_the_top_row_and_the_left_column() {
         let canvas = build_pattern().expect("the pattern fits its canvas");
-        let glyph_at = |x, y| canvas.get(IVec2::new(x, y)).map(|cell| cell.glyph);
+        let glyph_at = |x, y| canvas.get(IVec2::new(x, y)).map(|cell| cell.glyph());
         assert_eq!(glyph_at(7, 0), Some('7'));
         assert_eq!(glyph_at(12, 0), Some('2'));
         assert_eq!(glyph_at(0, 13), Some('3'));

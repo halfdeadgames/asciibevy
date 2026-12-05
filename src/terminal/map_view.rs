@@ -186,14 +186,20 @@ impl MapViewWriterItem<'_, '_> {
     /// Replaces the cell at grid `position` and records it for redrawing. Returns `false` and
     /// changes nothing outside the grid. This is how the game fills the cells that
     /// [`drain_pending`](Self::drain_pending) returned.
+    ///
+    /// On a grid with [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells), a two-column
+    /// glyph also overwrites the cell to its right, and in the last column it is stored as one
+    /// cell. Writing either half of a wide pair clears the other half.
     pub fn set(&mut self, position: IVec2, cell: Cell) -> bool {
         match self.grid.classify_edit(position, &cell) {
             CellEdit::OutsideGrid => false,
             CellEdit::Unchanged => true,
-            CellEdit::Changed(index) => {
+            CellEdit::Changed(edit) => {
                 let cell_count = self.grid.cells().len();
-                self.grid.set(position, cell);
-                self.dirty_cells.record(index, cell_count);
+                self.grid.apply_edit(&edit);
+                for index in edit.indices() {
+                    self.dirty_cells.record(index, cell_count);
+                }
                 true
             }
         }

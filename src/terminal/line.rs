@@ -609,7 +609,7 @@ mod tests {
             .map(|x| {
                 canvas
                     .get(IVec2::new(x.cast_signed(), y.cast_signed()))
-                    .map_or('?', |cell| cell.glyph)
+                    .map_or('?', |cell| cell.glyph())
             })
             .collect()
     }
@@ -806,7 +806,7 @@ mod tests {
         for steps in BOTH_STEPS {
             let mut canvas = blank_canvas(10, 10);
             canvas.draw_line(IVec2::MAX, IVec2::ZERO, steps, '*', STAR_PAINT);
-            assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph), Some('*'));
+            assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph()), Some('*'));
             let expected_count = match steps {
                 LineSteps::WithDiagonals => 10,
                 LineSteps::SidesOnly => 19,
@@ -915,7 +915,7 @@ mod tests {
             let mut canvas = blank_canvas(10, 10);
             canvas.draw_line(IVec2::MIN, IVec2::new(9, 9), steps, '*', STAR_PAINT);
             assert_eq!(
-                canvas.get(IVec2::new(9, 9)).map(|cell| cell.glyph),
+                canvas.get(IVec2::new(9, 9)).map(|cell| cell.glyph()),
                 Some('*')
             );
             let expected_count = match steps {

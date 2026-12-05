@@ -1060,7 +1060,7 @@ mod tests {
             app.world()
                 .get::<TerminalGrid>(layer)
                 .and_then(|grid| grid.get(IVec2::new(x.cast_signed(), y.cast_signed())))
-                .map(|cell| cell.glyph)
+                .map(|cell| cell.glyph())
         };
         assert_eq!(glyph_at(layers[0], 5, 1), Some('a'));
         assert_eq!(glyph_at(layers[1], 11, 1), Some('b'));

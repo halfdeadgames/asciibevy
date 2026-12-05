@@ -609,8 +609,9 @@ pub trait DrawTarget: sealed::Sealed {
         let (width, height) = (self.width(), self.height());
         let columns = visible_range(i64::from(rectangle.x), rectangle.last_column() + 1, width);
         let rows = visible_range(i64::from(rectangle.y), rectangle.last_row() + 1, height);
-        // A cell is read before it is overwritten when the walk starts on the side the contents
-        // move toward.
+        // Every moved cell is read before the first write: a write next to a wide pair can blank
+        // the pair's other half, and a later read must not see that.
+        let mut moves = Vec::with_capacity(columns.len() * rows.len());
         for y in walk_order(rows.clone(), shift.y > 0) {
             let source_row = source_coordinate(y, shift.y, &rows);
             for x in walk_order(columns.clone(), shift.x > 0) {
@@ -620,8 +621,11 @@ pub trait DrawTarget: sealed::Sealed {
                     .and_then(|(source_x, source_y)| {
                         self.get(cell_position(source_x, source_y)).copied()
                     });
-                self.set(cell_position(x, y), moved.unwrap_or(fill));
+                moves.push((cell_position(x, y), moved.unwrap_or(fill)));
             }
+        }
+        for (position, cell) in moves {
+            self.set(position, cell);
         }
     }
 
@@ -644,19 +648,11 @@ pub trait DrawTarget: sealed::Sealed {
             };
             let color = gradient.sample(gradient_position(rectangle, direction, position));
             let painted = match part {
-                CellColorPart::Foreground => Cell {
-                    foreground: color,
-                    ..cell
-                },
-                CellColorPart::Background => Cell {
-                    background: color,
-                    ..cell
-                },
-                CellColorPart::ForegroundAndBackground => Cell {
-                    foreground: color,
-                    background: color,
-                    ..cell
-                },
+                CellColorPart::Foreground => cell.with_foreground(color),
+                CellColorPart::Background => cell.with_background(color),
+                CellColorPart::ForegroundAndBackground => {
+                    cell.with_foreground(color).with_background(color)
+                }
             };
             self.set(position, painted);
         }
@@ -1185,11 +1181,8 @@ fn clamp_dim_amount(amount: f32) -> f32 {
 }
 
 fn dim_cell(cell: Cell, amount: f32) -> Cell {
-    Cell {
-        foreground: dim_color(cell.foreground, amount),
-        background: dim_color(cell.background, amount),
-        ..cell
-    }
+    cell.with_foreground(dim_color(cell.foreground(), amount))
+        .with_background(dim_color(cell.background(), amount))
 }
 
 /// Mixes `color` toward black in linear RGB. When that changes nothing, the original `Color` is
@@ -1734,14 +1727,14 @@ fn draw_line_cell<T: DrawTarget + ?Sized>(
     let Some(existing) = target.get(position).copied() else {
         return;
     };
-    let existing_arms = decode_glyph(existing.glyph);
+    let existing_arms = decode_glyph(existing.glyph());
     let drawn = if existing_arms.is_some() {
         contribution.when_joining
     } else {
         contribution.when_alone
     };
     let merged = existing_arms.map_or(drawn, |old| old.merged_with(drawn));
-    let glyph = glyph_for_merged_arms(merged, existing_arms, drawn, paint.style, existing.glyph);
+    let glyph = glyph_for_merged_arms(merged, existing_arms, drawn, paint.style, existing.glyph());
     target.set(position, paint.paint.apply(existing, Some(glyph)));
 }
 
@@ -1967,7 +1960,7 @@ mod tests {
             .map(|x| {
                 canvas
                     .get(cell_position(x, y))
-                    .map_or('?', |cell| cell.glyph)
+                    .map_or('?', |cell| cell.glyph())
             })
             .collect()
     }
@@ -2175,12 +2168,12 @@ mod tests {
         vertical_line_with(&mut canvas, 1, 0, 3, LineStyle::Heavy);
         horizontal_line_with(&mut canvas, 0, 1, 2, LineStyle::Double);
         assert_eq!(
-            canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph),
+            canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph()),
             Some('\u{F00F8}')
         );
         horizontal_line_with(&mut canvas, 1, 1, 2, LineStyle::Double);
         assert_eq!(
-            canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph),
+            canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph()),
             Some('\u{F00FA}')
         );
     }
@@ -2196,7 +2189,7 @@ mod tests {
                 horizontal_line_with(&mut vertical_last, 0, 1, 3, horizontal);
                 vertical_line_with(&mut vertical_last, 1, 0, 3, vertical);
                 let center =
-                    |canvas: &GridCanvas| canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph);
+                    |canvas: &GridCanvas| canvas.get(IVec2::new(1, 1)).map(|cell| cell.glyph());
                 assert_eq!(
                     center(&horizontal_last),
                     Some(expected_center(horizontal, vertical)),
@@ -2385,11 +2378,11 @@ mod tests {
             CellPaint::foreground(red),
         );
         let corner = canvas.get(IVec2::ZERO).copied().expect("corner exists");
-        assert_eq!(corner.glyph, '┌');
-        assert_eq!(corner.foreground, red);
-        assert_eq!(corner.background, tinted);
+        assert_eq!(corner.glyph(), '┌');
+        assert_eq!(corner.foreground(), red);
+        assert_eq!(corner.background(), tinted);
         assert_eq!(
-            canvas.get(IVec2::new(1, 1)).map(|cell| cell.background),
+            canvas.get(IVec2::new(1, 1)).map(|cell| cell.background()),
             Some(tinted)
         );
     }
@@ -2405,7 +2398,7 @@ mod tests {
         );
         let cell = canvas.get(IVec2::ZERO).copied().expect("cell exists");
         assert_eq!(
-            (cell.glyph, cell.foreground, cell.background),
+            (cell.glyph(), cell.foreground(), cell.background()),
             ('x', Color::WHITE, green)
         );
     }
@@ -2419,7 +2412,7 @@ mod tests {
         );
         canvas.fill_rectangle(CellRectangle::new(0, 0, 1, 1), 'b', CellPaint::default());
         assert_eq!(
-            canvas.get(IVec2::ZERO).map(|cell| cell.tint),
+            canvas.get(IVec2::ZERO).map(|cell| cell.tint()),
             Some(GlyphTint::Foreground)
         );
     }
@@ -2459,7 +2452,7 @@ mod tests {
         let glyph = canvas
             .get(cell_position(x, y))
             .expect("cell is inside the grid")
-            .glyph;
+            .glyph();
         decode_glyph(glyph).expect("cell holds a box-drawing glyph")
     }
 
@@ -2565,9 +2558,9 @@ mod tests {
         canvas.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 1.0);
         let black = LinearRgba::new(0.0, 0.0, 0.0, 1.0);
         let dimmed = canvas.get(IVec2::new(1, 1)).expect("cell exists");
-        assert_eq!(dimmed.glyph, 'a');
-        assert_eq!(LinearRgba::from(dimmed.foreground), black);
-        assert_eq!(LinearRgba::from(dimmed.background), black);
+        assert_eq!(dimmed.glyph(), 'a');
+        assert_eq!(LinearRgba::from(dimmed.foreground()), black);
+        assert_eq!(LinearRgba::from(dimmed.background()), black);
     }
 
     #[test]
@@ -2580,15 +2573,15 @@ mod tests {
         canvas.set(IVec2::ZERO, own_colors);
         canvas.dim_rectangle(CellRectangle::new(0, 0, 1, 1), 0.5);
         let dimmed = canvas.get(IVec2::ZERO).expect("cell exists");
-        assert_eq!(dimmed.tint, GlyphTint::OwnColors);
-        assert_ne!(dimmed.foreground, own_colors.foreground);
+        assert_eq!(dimmed.tint(), GlyphTint::OwnColors);
+        assert_ne!(dimmed.foreground(), own_colors.foreground());
     }
 
     #[test]
     fn dim_rectangle_clamps_the_amount_and_halves_linear_light() {
         let mut half = colored_canvas();
         half.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 0.5);
-        let foreground = LinearRgba::from(half.get(IVec2::ZERO).expect("cell exists").foreground);
+        let foreground = LinearRgba::from(half.get(IVec2::ZERO).expect("cell exists").foreground());
         assert!((foreground.red - 0.5).abs() < 1e-6 && (foreground.alpha - 1.0).abs() < 1e-6);
         let mut over = colored_canvas();
         over.dim_rectangle(CellRectangle::new(0, 0, 3, 2), 7.0);
@@ -2684,9 +2677,9 @@ mod tests {
         );
         canvas.dim_rectangle(CellRectangle::new(0, 0, 1, 1), 0.5);
         let cell = canvas.get(IVec2::ZERO).expect("cell exists");
-        assert!(matches!(cell.foreground, Color::Srgba(_)));
-        assert!(matches!(cell.background, Color::Srgba(_)));
-        assert_ne!(cell.foreground, Color::srgb(0.5, 0.5, 0.5));
+        assert!(matches!(cell.foreground(), Color::Srgba(_)));
+        assert!(matches!(cell.background(), Color::Srgba(_)));
+        assert_ne!(cell.foreground(), Color::srgb(0.5, 0.5, 0.5));
     }
 
     #[test]
@@ -2709,7 +2702,7 @@ mod tests {
         horizontal_line_with(&mut canvas, 0, 0, 2, LineStyle::Single);
         // Double up and down, single left, double right.
         assert_eq!(
-            canvas.get(IVec2::new(1, 0)).map(|cell| cell.glyph),
+            canvas.get(IVec2::new(1, 0)).map(|cell| cell.glyph()),
             Some('\u{F00A6}')
         );
     }
@@ -2724,7 +2717,7 @@ mod tests {
         );
         vertical_line_with(&mut canvas, 0, 1, 2, LineStyle::Single);
         assert_eq!(
-            canvas.get(IVec2::new(0, 2)).map(|cell| cell.glyph),
+            canvas.get(IVec2::new(0, 2)).map(|cell| cell.glyph()),
             Some('╰')
         );
         assert_eq!(all_rows(&canvas), ["╭─╮", "│ │", "╰─╯"]);
@@ -2909,8 +2902,8 @@ mod tests {
         let canvas = horizontal_bar(BarDirection::LeftToRight, 0.5);
         assert_eq!(row_text(&canvas, 0), "█▌ ");
         let partial = canvas.get(IVec2::new(1, 0)).expect("cell exists");
-        assert_eq!(partial.foreground, BAR_FILLED);
-        assert_eq!(partial.background, BAR_EMPTY);
+        assert_eq!(partial.foreground(), BAR_FILLED);
+        assert_eq!(partial.background(), BAR_EMPTY);
         assert_eq!(
             canvas.get(IVec2::ZERO),
             Some(&Cell::new('█', BAR_FILLED, BAR_EMPTY))
@@ -2932,7 +2925,10 @@ mod tests {
                 BarDirection::LeftToRight,
                 fill,
             );
-            assert_eq!(canvas.get(IVec2::ZERO).map(|cell| cell.glyph), Some(*glyph));
+            assert_eq!(
+                canvas.get(IVec2::ZERO).map(|cell| cell.glyph()),
+                Some(*glyph)
+            );
         }
     }
 
@@ -2945,8 +2941,8 @@ mod tests {
             Some(&Cell::new('█', BAR_FILLED, BAR_EMPTY))
         );
         let partial = canvas.get(IVec2::new(1, 0)).expect("cell exists");
-        assert_eq!(partial.foreground, BAR_EMPTY);
-        assert_eq!(partial.background, BAR_FILLED);
+        assert_eq!(partial.foreground(), BAR_EMPTY);
+        assert_eq!(partial.background(), BAR_FILLED);
     }
 
     #[test]
@@ -3152,7 +3148,10 @@ mod tests {
             .expect("grid has DirtyCells");
         assert_eq!(dirty.pending(), &PendingCells::Indices(vec![2, 3, 4]));
         let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
-        assert_eq!(grid.get(IVec2::new(3, 0)).map(|cell| cell.glyph), Some('─'));
+        assert_eq!(
+            grid.get(IVec2::new(3, 0)).map(|cell| cell.glyph()),
+            Some('─')
+        );
     }
 
     const SCROLL_FILL: char = '.';
@@ -3325,7 +3324,7 @@ mod text_tests {
             .map(|x| {
                 canvas
                     .get(cell_position(x, y))
-                    .map_or('?', |cell| cell.glyph)
+                    .map_or('?', |cell| cell.glyph())
             })
             .collect()
     }
@@ -3487,8 +3486,8 @@ mod text_tests {
         let mut far = canvas(20, 3);
         far.write_wrapped_text(IVec2::new(7, 0), &layout, style());
         for y in 0..2 {
-            let shifted: String = (0..14).map(|x| cell_at(&far, x + 6, y).glyph).collect();
-            let original: String = (0..14).map(|x| cell_at(&near, x, y).glyph).collect();
+            let shifted: String = (0..14).map(|x| cell_at(&far, x + 6, y).glyph()).collect();
+            let original: String = (0..14).map(|x| cell_at(&near, x, y).glyph()).collect();
             assert_eq!(shifted, original, "row {y}");
         }
         assert_eq!(row_text(&far, 0), "xxxxxxxthe quick xxx");
@@ -3505,9 +3504,9 @@ mod text_tests {
         assert_eq!(row_text(&target, 0), "xabxxx");
         assert_eq!(row_text(&target, 1), "xcd xx");
         assert_eq!(row_text(&target, 2), "xef xx");
-        assert_eq!(cell_at(&target, 1, 0).foreground, RED);
-        assert_eq!(cell_at(&target, 1, 0).background, GREEN);
-        assert_eq!(cell_at(&target, 3, 1).background, GREEN);
+        assert_eq!(cell_at(&target, 1, 0).foreground(), RED);
+        assert_eq!(cell_at(&target, 1, 0).background(), GREEN);
+        assert_eq!(cell_at(&target, 3, 1).background(), GREEN);
     }
 
     #[test]
@@ -3516,19 +3515,19 @@ mod text_tests {
         target.write_truncated_text(line(1, 0, 4), "ab", CellPaint::foreground(RED));
         assert_eq!(row_text(&target, 0), ".ab  .");
         for x in 1..5 {
-            assert_eq!(cell_at(&target, x, 0).background, BLUE, "column {x}");
+            assert_eq!(cell_at(&target, x, 0).background(), BLUE, "column {x}");
         }
-        assert_eq!(cell_at(&target, 1, 0).foreground, RED);
-        assert_eq!(cell_at(&target, 4, 0).foreground, RED);
-        assert_eq!(cell_at(&target, 5, 0).foreground, Color::WHITE);
+        assert_eq!(cell_at(&target, 1, 0).foreground(), RED);
+        assert_eq!(cell_at(&target, 4, 0).foreground(), RED);
+        assert_eq!(cell_at(&target, 5, 0).foreground(), Color::WHITE);
     }
 
     #[test]
     fn a_paint_with_a_background_paints_the_cleared_cells_too() {
         let mut target = blue_canvas(6, 1);
         target.write_truncated_text(line(1, 0, 4), "ab", CellPaint::new(RED, GREEN));
-        assert_eq!(cell_at(&target, 4, 0).background, GREEN);
-        assert_eq!(cell_at(&target, 5, 0).background, BLUE);
+        assert_eq!(cell_at(&target, 4, 0).background(), GREEN);
+        assert_eq!(cell_at(&target, 5, 0).background(), BLUE);
     }
 
     #[test]
@@ -3538,13 +3537,13 @@ mod text_tests {
         for x in 0..3 {
             let cell = cell_at(&target, x, 0);
             assert_eq!(
-                (cell.foreground, cell.background),
+                (cell.foreground(), cell.background()),
                 (GREEN, RED),
                 "column {x}"
             );
         }
         target.write_text(IVec2::new(3, 0), "c", CellPaint::new(RED, GREEN).inverted());
-        assert_eq!(cell_at(&target, 3, 0).background, RED);
+        assert_eq!(cell_at(&target, 3, 0).background(), RED);
     }
 
     #[test]
@@ -3553,9 +3552,9 @@ mod text_tests {
         let mut target = GridCanvas::new(4, 1, owned);
         target.write_truncated_text(line(0, 0, 3), "ab", CellPaint::foreground(RED));
         for x in 0..3 {
-            assert_eq!(cell_at(&target, x, 0).tint, GlyphTint::Foreground);
+            assert_eq!(cell_at(&target, x, 0).tint(), GlyphTint::Foreground);
         }
-        assert_eq!(cell_at(&target, 3, 0).tint, GlyphTint::OwnColors);
+        assert_eq!(cell_at(&target, 3, 0).tint(), GlyphTint::OwnColors);
     }
 
     #[test]
@@ -3567,11 +3566,11 @@ mod text_tests {
         target.write_truncated_text(line(0, 0, 4), "abc", &paint);
         target.write_text(IVec2::new(0, 1), "abc", paint);
         for y in 0..2 {
-            assert_eq!(cell_at(&target, 0, y).background, GREEN, "row {y}");
-            assert_eq!(cell_at(&target, 1, y).background, Color::BLACK, "row {y}");
+            assert_eq!(cell_at(&target, 0, y).background(), GREEN, "row {y}");
+            assert_eq!(cell_at(&target, 1, y).background(), Color::BLACK, "row {y}");
             assert_ne!(
-                cell_at(&target, 0, y).foreground,
-                cell_at(&target, 2, y).foreground
+                cell_at(&target, 0, y).foreground(),
+                cell_at(&target, 2, y).foreground()
             );
         }
     }
@@ -3628,8 +3627,8 @@ mod text_tests {
         assert_eq!(row_text(&revealed, 1), "      x");
         let mut kept = blue_canvas(7, 1);
         kept.write_wrapped_text(IVec2::ZERO, &layout, CellPaint::foreground(RED));
-        assert_eq!(cell_at(&kept, 0, 0).glyph, ' ');
-        assert_eq!(cell_at(&kept, 0, 0).background, BLUE);
+        assert_eq!(cell_at(&kept, 0, 0).glyph(), ' ');
+        assert_eq!(cell_at(&kept, 0, 0).background(), BLUE);
     }
 
     #[test]
@@ -3641,7 +3640,7 @@ mod text_tests {
         assert_eq!(row_text(&target, 0), "ab  .");
         assert_eq!(row_text(&target, 1), "cd  .");
         for x in 0..4 {
-            assert_eq!(cell_at(&target, x, 1).background, BLUE);
+            assert_eq!(cell_at(&target, x, 1).background(), BLUE);
         }
     }
 }

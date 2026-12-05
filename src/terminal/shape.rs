@@ -874,7 +874,7 @@ mod tests {
         for y in 0..canvas.height() {
             for x in 0..canvas.width() {
                 let position = IVec2::new(x.cast_signed(), y.cast_signed());
-                if canvas.get(position).is_some_and(|cell| cell.glyph == '*') {
+                if canvas.get(position).is_some_and(|cell| cell.glyph() == '*') {
                     positions.insert(position);
                 }
             }

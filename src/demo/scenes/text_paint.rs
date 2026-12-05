@@ -289,7 +289,7 @@ mod tests {
             .map(|column| {
                 canvas
                     .get(IVec2::new(column, y))
-                    .map_or('?', |cell| cell.glyph)
+                    .map_or('?', |cell| cell.glyph())
             })
             .collect()
     }

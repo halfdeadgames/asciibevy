@@ -65,7 +65,7 @@ fn swap_panel_colors(mut grids: Query<GridWriter, With<TestCardGrid>>) -> Result
             })?;
             grid.set_checked(
                 position,
-                Cell::new(cell.glyph, cell.background, cell.foreground),
+                Cell::new(cell.glyph(), cell.background(), cell.foreground()),
             )?;
         }
     }

@@ -438,7 +438,7 @@ mod tests {
         let cells: Vec<_> = art_cells(&['a']).collect();
         assert_eq!(cells.len(), BATCH_SIZE);
         assert_eq!(cells[0].0, IVec2::new(0, OVERLAY_ROWS.cast_signed()));
-        assert_eq!(cells[0].1.glyph, 'a');
+        assert_eq!(cells[0].1.glyph(), 'a');
         let last = cells.last().map(|(position, _)| *position);
         let expected = IVec2::new((COLUMNS - 1).cast_signed(), (ROWS - 1).cast_signed());
         assert_eq!(last, Some(expected));

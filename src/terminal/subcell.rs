@@ -592,7 +592,7 @@ mod tests {
         canvas.stamp_onto(&mut target, IVec2::ZERO, mode, STAMP_PAINT);
         target
             .get(IVec2::ZERO)
-            .map(|cell| cell.glyph)
+            .map(|cell| cell.glyph())
             .unwrap_or('!')
     }
 
@@ -827,7 +827,7 @@ mod tests {
         let mut target = GridCanvas::new(3, 1, Cell::new('x', Color::WHITE, Color::BLACK));
         canvas.stamp_onto(&mut target, IVec2::ZERO, SubCellMode::Dots, STAMP_PAINT);
         let glyphs: Vec<Option<char>> = (0..3)
-            .map(|x| target.get(IVec2::new(x, 0)).map(|cell| cell.glyph))
+            .map(|x| target.get(IVec2::new(x, 0)).map(|cell| cell.glyph()))
             .collect();
         assert_eq!(glyphs, vec![Some('x'), Some('\u{2801}'), Some('x')]);
     }
@@ -844,7 +844,7 @@ mod tests {
             STAMP_PAINT,
         );
         let glyphs: Vec<Option<char>> = (0..2)
-            .map(|x| target.get(IVec2::new(x, 0)).map(|cell| cell.glyph))
+            .map(|x| target.get(IVec2::new(x, 0)).map(|cell| cell.glyph()))
             .collect();
         assert_eq!(glyphs, vec![Some('\u{2588}'), Some('\u{2588}')]);
         let mut shifted = GridCanvas::new(2, 1, Cell::default());
@@ -855,7 +855,7 @@ mod tests {
             STAMP_PAINT,
         );
         assert_eq!(
-            shifted.get(IVec2::new(1, 0)).map(|cell| cell.glyph),
+            shifted.get(IVec2::new(1, 0)).map(|cell| cell.glyph()),
             Some(' ')
         );
     }

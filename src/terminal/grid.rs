@@ -1,7 +1,10 @@
-//! The grid data: cells of glyph, foreground color, and background color.
+//! The grid data: cells of glyph, foreground color, background color, style, and effect.
 //!
 //! A grid is built with [`GridCanvas`] and edited through [`GridWriter`]. [`TerminalGrid`] itself
 //! only reads, so every edit goes through code that also records which cells changed.
+//!
+//! Every write goes through one rule for wide characters (CJK and emoji that take two columns): the
+//! grid stores a lead cell and a continuation cell, and never leaves half a pair behind.
 
 use std::{
     ops::Range,
@@ -12,24 +15,38 @@ use bevy::{
     ecs::{query::QueryData, reflect::ReflectComponent},
     prelude::*,
 };
+use unicode_width::UnicodeWidthChar;
 
 use super::{
     cell_layout::GridCellSize,
+    cell_style::{CellEffectId, CellStyle, CellWidth, WideCharacters},
     paint::CellPaint,
     text_paint::{PlacedCharacter, TextPaint},
 };
 
 /// One character position of a terminal grid.
+///
+/// Build a cell with [`Cell::new`] and change one part at a time with the `with_*` methods; read
+/// parts with the getters of the same names. The fields are private so the grid can keep wide
+/// characters consistent.
+///
+/// ```ignore
+/// let cell = Cell::new('@', Color::WHITE, Color::BLACK).with_style(CellStyle::UNDERLINE);
+/// assert_eq!(cell.glyph(), '@');
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Cell {
-    /// Character to draw. Characters missing from the font draw as `?`.
-    pub glyph: char,
-    /// Color the glyph is tinted with.
-    pub foreground: Color,
-    /// Color of the full-cell background behind the glyph.
-    pub background: Color,
-    /// Whether the glyph takes the foreground color or keeps the colors its sheet drew.
-    pub tint: GlyphTint,
+    glyph: char,
+    foreground: Color,
+    background: Color,
+    tint: GlyphTint,
+    // The three fields below have defaults so savestates written before they existed still load.
+    #[reflect(default)]
+    style: CellStyle,
+    #[reflect(default)]
+    width: CellWidth,
+    #[reflect(default)]
+    effect: Option<CellEffectId>,
 }
 
 /// How a cell colors its glyph.
@@ -45,14 +62,103 @@ pub enum GlyphTint {
 }
 
 impl Cell {
-    /// Creates a cell from its three parts, tinted by its foreground color.
+    /// Creates a cell from its three parts, tinted by its foreground color, with no style and no
+    /// effect.
     pub const fn new(glyph: char, foreground: Color, background: Color) -> Self {
         Self {
             glyph,
             foreground,
             background,
             tint: GlyphTint::Foreground,
+            style: CellStyle::NONE,
+            width: CellWidth::Single,
+            effect: None,
         }
+    }
+
+    /// Character to draw. Characters missing from the font draw as `?`.
+    pub const fn glyph(&self) -> char {
+        self.glyph
+    }
+
+    /// Color the glyph is tinted with.
+    pub const fn foreground(&self) -> Color {
+        self.foreground
+    }
+
+    /// Color of the full-cell background behind the glyph.
+    pub const fn background(&self) -> Color {
+        self.background
+    }
+
+    /// Whether the glyph takes the foreground color or keeps the colors its sheet drew.
+    pub const fn tint(&self) -> GlyphTint {
+        self.tint
+    }
+
+    /// The text decorations of the cell.
+    pub const fn style(&self) -> CellStyle {
+        self.style
+    }
+
+    /// How much of a wide character this cell holds. Only the grid sets this: a cell you built is
+    /// always [`CellWidth::Single`], and only cells read from a grid report wide halves.
+    pub const fn width(&self) -> CellWidth {
+        self.width
+    }
+
+    /// The per-cell effect on this cell, if any.
+    pub const fn effect(&self) -> Option<CellEffectId> {
+        self.effect
+    }
+
+    /// The same cell with other text decorations.
+    #[must_use]
+    pub const fn with_style(self, style: CellStyle) -> Self {
+        Self { style, ..self }
+    }
+
+    /// The same cell with the decorations of `style` added to the ones it has.
+    #[must_use]
+    pub const fn with_style_added(self, style: CellStyle) -> Self {
+        Self {
+            style: self.style.union(style),
+            ..self
+        }
+    }
+
+    /// The same cell with the decorations of `style` taken away; its other decorations stay.
+    #[must_use]
+    pub const fn with_style_removed(self, style: CellStyle) -> Self {
+        Self {
+            style: self.style.without(style),
+            ..self
+        }
+    }
+
+    /// The same cell running the per-cell effect `effect`.
+    #[must_use]
+    pub const fn with_effect(self, effect: CellEffectId) -> Self {
+        Self {
+            effect: Some(effect),
+            ..self
+        }
+    }
+
+    /// The same cell with no per-cell effect.
+    #[must_use]
+    pub const fn without_effect(self) -> Self {
+        Self {
+            effect: None,
+            ..self
+        }
+    }
+
+    /// The same cell holding another share of a wide character. Only the grid calls this, so
+    /// callers cannot forge a width.
+    #[must_use]
+    pub(super) const fn with_width(self, width: CellWidth) -> Self {
+        Self { width, ..self }
     }
 
     /// The same cell with another way of coloring its glyph.
@@ -94,7 +200,7 @@ impl Cell {
         }
     }
 
-    /// The same cell after `paint` changed its colors. The glyph and tint stay.
+    /// The same cell after `paint` changed it. The parts the paint does not name stay.
     #[must_use]
     pub fn painted(self, paint: CellPaint) -> Self {
         paint.apply(self, None)
@@ -173,6 +279,9 @@ pub struct TerminalGrid {
     width: u32,
     height: u32,
     cells: Vec<Cell>,
+    /// Defaults so savestates from before the switch existed load as `OneCell`.
+    #[reflect(default)]
+    wide_characters: WideCharacters,
     /// Not saved: a loaded grid gets a fresh serial from `GridSerial::default`.
     #[reflect(ignore)]
     serial: GridSerial,
@@ -210,18 +319,117 @@ impl Clone for TerminalGrid {
             width: self.width,
             height: self.height,
             cells: self.cells.clone(),
+            wide_characters: self.wide_characters,
             serial: GridSerial::next(),
         }
     }
 }
 
 /// What an edit of one cell would do, decided without changing anything.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "lives on the stack for one write and is never stored; boxing would allocate per cell write"
+)]
 pub(super) enum CellEdit {
     OutsideGrid,
     Unchanged,
-    /// The cell differs; holds its row-major index.
-    Changed(usize),
+    /// At least one cell differs; holds every cell the edit changes.
+    Changed(PlannedEdit),
+}
+
+/// The most cells one edit can change: a wide lead and its continuation, plus the other half of
+/// each wide pair they land on.
+const MAXIMUM_EDIT_WRITES: usize = 4;
+
+/// The cells one edit changes, with their row-major indices, in a fixed array so planning an edit
+/// allocates nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PlannedEdit {
+    writes: [(usize, Cell); MAXIMUM_EDIT_WRITES],
+    count: usize,
+}
+
+impl PlannedEdit {
+    fn empty(filler: Cell) -> Self {
+        Self {
+            writes: [(0, filler); MAXIMUM_EDIT_WRITES],
+            count: 0,
+        }
+    }
+
+    /// Adds a write. The array is sized for the largest edit, so a full one cannot happen.
+    fn push(&mut self, index: usize, cell: Cell) {
+        if let Some(slot) = self.writes.get_mut(self.count) {
+            *slot = (index, cell);
+            self.count += 1;
+        }
+    }
+
+    fn writes(&self) -> &[(usize, Cell)] {
+        self.writes.get(..self.count).unwrap_or_default()
+    }
+
+    /// Drops every write that would store what `cells` already hold, keeping the order.
+    fn retain_changed(&mut self, cells: &[Cell]) {
+        let mut kept = 0;
+        for read in 0..self.count {
+            let (index, cell) = self.writes[read];
+            if cells.get(index) != Some(&cell) {
+                self.writes[kept] = (index, cell);
+                kept += 1;
+            }
+        }
+        self.count = kept;
+    }
+
+    fn writes_index(&self, index: usize) -> bool {
+        self.writes().iter().any(|(written, _)| *written == index)
+    }
+
+    /// The row-major index of every cell this edit changes.
+    pub(super) fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.writes().iter().map(|(index, _)| *index)
+    }
+}
+
+/// Whether `glyph` takes two cells in a terminal. Zero-width and unknown characters count as one.
+fn is_wide(glyph: char) -> bool {
+    glyph.width() == Some(2)
+}
+
+/// `cell` with its glyph blanked and its width reset, for the half of a wide pair that lost its
+/// other half. Colors, style, and effect stay.
+fn cleared_half(cell: Cell) -> Cell {
+    cell.with_glyph(' ').with_width(CellWidth::Single)
+}
+
+/// Blanks every half of a wide pair whose other half is missing in `cells`, a grid `width` cells
+/// across. A resize can cut a pair in two, and so can a savestate that was edited by hand.
+fn clear_split_wide_pairs(cells: &mut [Cell], width: usize) {
+    if width == 0 {
+        return;
+    }
+    for row in cells.chunks_mut(width) {
+        for column in 0..row.len() {
+            let before = column
+                .checked_sub(1)
+                .and_then(|previous| row.get(previous))
+                .map(Cell::width);
+            let after = row.get(column + 1).map(Cell::width);
+            let Some(cell) = row.get_mut(column) else {
+                continue;
+            };
+            let split = match cell.width() {
+                CellWidth::WideLead => after != Some(CellWidth::WideContinuation),
+                CellWidth::WideContinuation => before != Some(CellWidth::WideLead),
+                CellWidth::Single => false,
+            };
+            if split {
+                *cell = cleared_half(*cell);
+            }
+        }
+    }
 }
 
 impl TerminalGrid {
@@ -230,9 +438,16 @@ impl TerminalGrid {
         Self {
             width,
             height,
-            cells: vec![fill; cell_count],
+            cells: vec![fill.with_width(CellWidth::Single); cell_count],
+            wide_characters: WideCharacters::OneCell,
             serial: GridSerial::next(),
         }
+    }
+
+    /// Whether characters that Unicode lists as two columns wide take two cells on this grid. It
+    /// is set when the grid is built, with [`GridCanvas::with_wide_characters`].
+    pub fn wide_characters(&self) -> WideCharacters {
+        self.wide_characters
     }
 
     /// The number the drawing code uses to tell this grid from a replaced one.
@@ -267,29 +482,142 @@ impl TerminalGrid {
             .and_then(|index| self.cells.get(index))
     }
 
-    /// Replaces the cell at `position`. Returns `false` and changes nothing outside the grid.
+    /// Replaces the cell at `position`, following the wide character rule of
+    /// [`classify_edit`](Self::classify_edit). Returns `false` and changes nothing outside the
+    /// grid.
     pub(super) fn set(&mut self, position: IVec2, cell: Cell) -> bool {
         match self.classify_edit(position, &cell) {
             CellEdit::OutsideGrid => false,
             CellEdit::Unchanged => true,
-            CellEdit::Changed(index) => {
-                if let Some(slot) = self.cells.get_mut(index) {
-                    *slot = cell;
-                }
+            CellEdit::Changed(edit) => {
+                self.apply_edit(&edit);
                 true
             }
         }
     }
 
+    /// Stores every cell of `edit`. Callers record `edit.indices()` as changed.
+    pub(super) fn apply_edit(&mut self, edit: &PlannedEdit) {
+        for &(index, cell) in edit.writes() {
+            if let Some(slot) = self.cells.get_mut(index) {
+                *slot = cell;
+            }
+        }
+    }
+
     /// Looks up what setting `cell` at `position` would do, so callers can skip no-op writes.
+    ///
+    /// On a [`WideCharacters::OneCell`] grid every write stores one single cell, whatever its glyph.
+    ///
+    /// On a [`WideCharacters::TwoCells`] grid the wide character rule lives here:
+    /// - A glyph that is two columns wide stores a lead at `position` and a continuation to its
+    ///   right: a space with the same colors, style, and effect. In the last column there is no
+    ///   room, so the glyph is stored as a single cell.
+    /// - Any other write stores a single cell, whatever width the passed cell carries, because only
+    ///   the grid decides widths.
+    /// - Writing over one half of an existing wide pair blanks the other half, keeping its colors.
     pub(super) fn classify_edit(&self, position: IVec2, cell: &Cell) -> CellEdit {
         let Some(index) = self.index_of(position) else {
             return CellEdit::OutsideGrid;
         };
-        match self.cells.get(index) {
-            None => CellEdit::OutsideGrid,
-            Some(current) if current == cell => CellEdit::Unchanged,
-            Some(_) => CellEdit::Changed(index),
+        let Some(&current) = self.cells.get(index) else {
+            return CellEdit::OutsideGrid;
+        };
+        if self.wide_characters == WideCharacters::OneCell {
+            let single = cell.with_width(CellWidth::Single);
+            if current == single {
+                return CellEdit::Unchanged;
+            }
+            let mut planned = PlannedEdit::empty(single);
+            planned.push(index, single);
+            return CellEdit::Changed(planned);
+        }
+        let mut planned = PlannedEdit::empty(*cell);
+        self.plan_wide_edit(&mut planned, index, current, cell);
+        planned.retain_changed(&self.cells);
+        if planned.count == 0 {
+            CellEdit::Unchanged
+        } else {
+            CellEdit::Changed(planned)
+        }
+    }
+
+    /// Plans the writes of one edit on a grid whose wide glyphs take two cells.
+    ///
+    /// A cell's width can only come from the grid, so a width on the passed `cell` shows that it
+    /// was read from this grid and is being written back, usually after a recolor or a move:
+    /// - A continuation (a space) written over a stored continuation changes that cell only.
+    /// - A lead with the same glyph written over a stored lead changes that cell only, so the
+    ///   continuation is not touched twice.
+    /// - Any other passed width is ignored and the full rule applies.
+    fn plan_wide_edit(&self, planned: &mut PlannedEdit, index: usize, current: Cell, cell: &Cell) {
+        let row_length = self.width as usize;
+        let column = index % row_length;
+        let lead_before = column > 0
+            && index
+                .checked_sub(1)
+                .and_then(|before| self.cells.get(before))
+                .is_some_and(|neighbor| neighbor.width() == CellWidth::WideLead);
+        let continuation_after = column + 1 < row_length
+            && self
+                .cells
+                .get(index + 1)
+                .is_some_and(|neighbor| neighbor.width() == CellWidth::WideContinuation);
+        let keeps_pair = match cell.width() {
+            CellWidth::WideContinuation => {
+                cell.glyph() == ' ' && current.width() == CellWidth::WideContinuation && lead_before
+            }
+            CellWidth::WideLead => {
+                current.width() == CellWidth::WideLead
+                    && current.glyph() == cell.glyph()
+                    && continuation_after
+            }
+            CellWidth::Single => false,
+        };
+        if keeps_pair {
+            planned.push(index, *cell);
+            return;
+        }
+        let cell = &cell.with_width(CellWidth::Single);
+        let has_room = index % row_length + 1 < row_length && index + 1 < self.cells.len();
+        if is_wide(cell.glyph()) && has_room {
+            planned.push(index, cell.with_width(CellWidth::WideLead));
+            planned.push(
+                index + 1,
+                cell.with_glyph(' ').with_width(CellWidth::WideContinuation),
+            );
+        } else {
+            planned.push(index, cell.with_width(CellWidth::Single));
+        }
+        let main_writes = planned.count;
+        for written in 0..main_writes {
+            let Some(&(target, _)) = planned.writes.get(written) else {
+                continue;
+            };
+            let Some(current) = self.cells.get(target) else {
+                continue;
+            };
+            let target_column = target % row_length;
+            let partner = match current.width() {
+                CellWidth::WideLead if target_column + 1 < row_length => {
+                    Some((target + 1, CellWidth::WideContinuation))
+                }
+                CellWidth::WideContinuation if target_column > 0 => {
+                    Some((target - 1, CellWidth::WideLead))
+                }
+                _ => None,
+            };
+            let Some((partner_index, partner_width)) = partner else {
+                continue;
+            };
+            if planned.writes_index(partner_index) {
+                continue;
+            }
+            if let Some(&partner_cell) = self.cells.get(partner_index)
+                && partner_cell.width() == partner_width
+            {
+                planned.push(partner_index, cleared_half(partner_cell));
+            }
         }
     }
 
@@ -318,8 +646,10 @@ impl TerminalGrid {
 
     /// Changes the size to `width` by `height`, moving the old cell at `x`, `y` to
     /// `x + shift.x`, `y + shift.y`. Old cells that land outside the new size are dropped, and
-    /// every new cell nothing moved onto gets `fill`.
+    /// every new cell nothing moved onto gets `fill`. A wide pair that the new size or the shift
+    /// cuts in two leaves a blank single cell where its other half was.
     pub(super) fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
+        let fill = fill.with_width(CellWidth::Single);
         let mut cells = vec![fill; width as usize * height as usize];
         let columns = overlap_range(self.width, width, shift.x);
         let rows = overlap_range(self.height, height, shift.y);
@@ -336,6 +666,9 @@ impl TerminalGrid {
                     *slot = moved;
                 }
             }
+        }
+        if self.wide_characters == WideCharacters::TwoCells {
+            clear_split_wide_pairs(&mut cells, width as usize);
         }
         self.width = width;
         self.height = height;
@@ -446,6 +779,26 @@ impl GridCanvas {
         }
     }
 
+    /// The same canvas with another [`WideCharacters`] mode, which its grid keeps for life. Call it
+    /// right after [`new`](Self::new), before drawing.
+    ///
+    /// ```ignore
+    /// let canvas = GridCanvas::new(40, 10, Cell::default())
+    ///     .with_wide_characters(WideCharacters::TwoCells);
+    /// ```
+    ///
+    /// Switching back to `OneCell` turns every wide half already drawn into a single cell.
+    #[must_use]
+    pub fn with_wide_characters(mut self, wide_characters: WideCharacters) -> Self {
+        self.grid.wide_characters = wide_characters;
+        if wide_characters == WideCharacters::OneCell {
+            for cell in &mut self.grid.cells {
+                *cell = cell.with_width(CellWidth::Single);
+            }
+        }
+        self
+    }
+
     /// Width in cells.
     pub fn width(&self) -> u32 {
         self.grid.width()
@@ -463,11 +816,16 @@ impl GridCanvas {
     }
 
     /// Replaces the cell at `position`. Returns `false` and changes nothing outside the canvas.
+    ///
+    /// On a canvas with [`WideCharacters::TwoCells`], a two-column glyph also overwrites the cell
+    /// to its right, and in the last column it is stored as one cell. Writing either half of a
+    /// wide pair clears the other half.
     pub fn set(&mut self, position: IVec2, cell: Cell) -> bool {
         self.grid.set(position, cell)
     }
 
-    /// Like [`set`](Self::set), but reports a position outside the canvas as an error.
+    /// Like [`set`](Self::set), but reports a position outside the canvas as an error. The wide
+    /// character rule of `set` applies here too.
     ///
     /// # Errors
     /// Returns [`GridError::OutsideGrid`] with the canvas size when `position` is off the canvas.
@@ -639,20 +997,27 @@ impl GridWriterItem<'_, '_> {
     }
 
     /// Replaces the cell at `position`. Returns `false` and changes nothing outside the grid.
+    ///
+    /// On a grid with [`WideCharacters::TwoCells`], a two-column glyph also overwrites the cell
+    /// to its right, and in the last column it is stored as one cell. Writing either half of a
+    /// wide pair clears the other half.
     pub fn set(&mut self, position: IVec2, cell: Cell) -> bool {
         match self.grid.classify_edit(position, &cell) {
             CellEdit::OutsideGrid => false,
             CellEdit::Unchanged => true,
-            CellEdit::Changed(index) => {
+            CellEdit::Changed(edit) => {
                 let cell_count = self.grid.cells().len();
-                self.grid.set(position, cell);
-                self.dirty_cells.record(index, cell_count);
+                self.grid.apply_edit(&edit);
+                for index in edit.indices() {
+                    self.dirty_cells.record(index, cell_count);
+                }
                 true
             }
         }
     }
 
-    /// Like [`set`](Self::set), but reports a position outside the grid as an error.
+    /// Like [`set`](Self::set), but reports a position outside the grid as an error. The wide
+    /// character rule of `set` applies here too.
     ///
     /// # Errors
     /// Returns [`GridError::OutsideGrid`] with the grid size when `position` is off the grid.
@@ -1209,5 +1574,408 @@ mod tests {
             pending_of(&world, entity),
             PendingCells::Indices(vec![4, 5])
         );
+    }
+
+    const WIDE: char = '漢';
+    const RED: Color = Color::srgb(1.0, 0.0, 0.0);
+    const BLUE: Color = Color::srgb(0.0, 0.0, 1.0);
+
+    fn wide_cell() -> Cell {
+        Cell::new(WIDE, RED, BLUE).with_style(CellStyle::UNDERLINE)
+    }
+
+    fn one_row_grid(width: u32) -> TerminalGrid {
+        let canvas = GridCanvas::new(width, 1, fill_cell());
+        canvas.with_wide_characters(WideCharacters::TwoCells).into()
+    }
+
+    fn spawn_clean_wide_grid(world: &mut World, width: u32) -> Entity {
+        let entity = spawn_clean_grid(world, width, 1);
+        world
+            .get_mut::<TerminalGrid>(entity)
+            .expect("the grid exists")
+            .wide_characters = WideCharacters::TwoCells;
+        entity
+    }
+
+    fn cell_in(grid: &TerminalGrid, x: i32) -> Cell {
+        *grid.get(IVec2::new(x, 0)).expect("the cell is on the grid")
+    }
+
+    fn sorted_pending(world: &World, entity: Entity) -> Vec<usize> {
+        match pending_of(world, entity) {
+            PendingCells::Indices(mut indices) => {
+                indices.sort_unstable();
+                indices
+            }
+            PendingCells::All => panic!("expected a list of changed cells"),
+        }
+    }
+
+    #[test]
+    fn a_cell_is_copy_and_stays_small() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<Cell>();
+        assert!(size_of::<Cell>() <= 52, "{} bytes", size_of::<Cell>());
+    }
+
+    #[test]
+    fn a_wide_glyph_writes_a_lead_and_a_continuation() {
+        let mut grid = one_row_grid(4);
+        assert!(grid.set(IVec2::new(1, 0), wide_cell()));
+        let lead = cell_in(&grid, 1);
+        assert_eq!((lead.glyph(), lead.width()), (WIDE, CellWidth::WideLead));
+        let continuation = cell_in(&grid, 2);
+        assert_eq!(continuation.glyph(), ' ');
+        assert_eq!(continuation.width(), CellWidth::WideContinuation);
+        assert_eq!(continuation.foreground(), RED);
+        assert_eq!(continuation.background(), BLUE);
+        assert_eq!(continuation.style(), CellStyle::UNDERLINE);
+        assert_eq!(cell_in(&grid, 3), fill_cell());
+    }
+
+    #[test]
+    fn a_wide_glyph_in_the_last_column_stays_single() {
+        let mut grid = one_row_grid(4);
+        assert!(grid.set(IVec2::new(3, 0), wide_cell()));
+        assert_eq!(cell_in(&grid, 3).width(), CellWidth::Single);
+        assert_eq!(cell_in(&grid, 3).glyph(), WIDE);
+        assert_eq!(cell_in(&grid, 2), fill_cell());
+    }
+
+    #[test]
+    fn overwriting_the_lead_blanks_the_continuation_and_keeps_its_colors() {
+        let mut grid = one_row_grid(4);
+        grid.set(IVec2::new(1, 0), wide_cell());
+        grid.set(IVec2::new(1, 0), marked_cell('a'));
+        assert_eq!(cell_in(&grid, 1).glyph(), 'a');
+        let other_half = cell_in(&grid, 2);
+        assert_eq!(
+            (other_half.glyph(), other_half.width()),
+            (' ', CellWidth::Single)
+        );
+        assert_eq!(other_half.foreground(), RED);
+        assert_eq!(other_half.background(), BLUE);
+    }
+
+    #[test]
+    fn overwriting_the_continuation_blanks_the_lead_and_keeps_its_colors() {
+        let mut grid = one_row_grid(4);
+        grid.set(IVec2::new(1, 0), wide_cell());
+        grid.set(IVec2::new(2, 0), marked_cell('b'));
+        let other_half = cell_in(&grid, 1);
+        assert_eq!(
+            (other_half.glyph(), other_half.width()),
+            (' ', CellWidth::Single)
+        );
+        assert_eq!(other_half.foreground(), RED);
+        assert_eq!(cell_in(&grid, 2).glyph(), 'b');
+    }
+
+    #[test]
+    fn a_wide_pair_written_half_over_another_pair_leaves_no_orphan() {
+        let mut grid = one_row_grid(6);
+        grid.set(IVec2::new(0, 0), wide_cell());
+        grid.set(IVec2::new(2, 0), wide_cell());
+        grid.set(IVec2::new(1, 0), wide_cell());
+        let widths: Vec<CellWidth> = (0..4).map(|x| cell_in(&grid, x).width()).collect();
+        assert_eq!(
+            widths,
+            [
+                CellWidth::Single,
+                CellWidth::WideLead,
+                CellWidth::WideContinuation,
+                CellWidth::Single
+            ]
+        );
+        assert_eq!(cell_in(&grid, 0).glyph(), ' ');
+        assert_eq!(cell_in(&grid, 3).glyph(), ' ');
+    }
+
+    #[test]
+    fn a_width_the_caller_supplies_is_ignored() {
+        let mut grid = one_row_grid(4);
+        let forged_single = marked_cell('a').with_width(CellWidth::WideLead);
+        grid.set(IVec2::new(0, 0), forged_single);
+        assert_eq!(cell_in(&grid, 0).width(), CellWidth::Single);
+        assert_eq!(cell_in(&grid, 1), fill_cell());
+        let forged_wide = wide_cell().with_width(CellWidth::WideContinuation);
+        grid.set(IVec2::new(1, 0), forged_wide);
+        assert_eq!(cell_in(&grid, 1).width(), CellWidth::WideLead);
+    }
+
+    #[test]
+    fn writing_the_same_wide_glyph_again_changes_nothing() {
+        let mut grid = one_row_grid(4);
+        grid.set(IVec2::new(1, 0), wide_cell());
+        assert_eq!(
+            grid.classify_edit(IVec2::new(1, 0), &wide_cell()),
+            CellEdit::Unchanged
+        );
+    }
+
+    #[test]
+    fn the_writer_records_the_lead_and_the_continuation() {
+        let mut world = World::new();
+        let entity = spawn_clean_wide_grid(&mut world, 8);
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    assert!(writer.set(IVec2::new(2, 0), wide_cell()));
+                }
+            })
+            .expect("system runs");
+        assert_eq!(sorted_pending(&world, entity), [2, 3]);
+    }
+
+    #[test]
+    fn the_writer_records_the_blanked_other_half() {
+        let mut world = World::new();
+        let entity = spawn_clean_wide_grid(&mut world, 8);
+        world
+            .get_mut::<TerminalGrid>(entity)
+            .expect("the grid exists")
+            .set(IVec2::new(2, 0), wide_cell());
+        world
+            .get_mut::<DirtyCells>(entity)
+            .expect("the require adds DirtyCells")
+            .mark_clean();
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    assert!(writer.set(IVec2::new(3, 0), marked_cell('a')));
+                }
+            })
+            .expect("system runs");
+        assert_eq!(sorted_pending(&world, entity), [2, 3]);
+    }
+
+    #[test]
+    fn the_writer_records_all_four_cells_of_a_wide_glyph_between_two_pairs() {
+        let mut world = World::new();
+        let entity = spawn_clean_wide_grid(&mut world, 8);
+        {
+            let mut grid = world
+                .get_mut::<TerminalGrid>(entity)
+                .expect("the grid exists");
+            grid.set(IVec2::new(0, 0), wide_cell());
+            grid.set(IVec2::new(2, 0), wide_cell());
+        }
+        world
+            .get_mut::<DirtyCells>(entity)
+            .expect("the require adds DirtyCells")
+            .mark_clean();
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    assert!(writer.set(IVec2::new(1, 0), wide_cell()));
+                }
+            })
+            .expect("system runs");
+        assert_eq!(sorted_pending(&world, entity), [0, 1, 2, 3]);
+        let grid = world.get::<TerminalGrid>(entity).expect("the grid exists");
+        assert_eq!(cell_in(grid, 0).width(), CellWidth::Single);
+        assert_eq!(cell_in(grid, 3).width(), CellWidth::Single);
+    }
+
+    #[test]
+    fn a_resize_that_cuts_a_pair_blanks_the_leftover_half() {
+        let mut grid = one_row_grid(4);
+        grid.set(IVec2::new(1, 0), wide_cell());
+        grid.resize_shifted(2, 1, IVec2::ZERO, fill_cell());
+        let leftover = cell_in(&grid, 1);
+        assert_eq!(
+            (leftover.glyph(), leftover.width()),
+            (' ', CellWidth::Single)
+        );
+        assert_eq!(leftover.foreground(), RED);
+    }
+
+    #[test]
+    fn a_shift_that_drops_a_lead_blanks_its_continuation() {
+        let mut grid = one_row_grid(4);
+        grid.set(IVec2::new(1, 0), wide_cell());
+        grid.resize_shifted(4, 1, IVec2::new(-2, 0), fill_cell());
+        let leftover = cell_in(&grid, 0);
+        assert_eq!(
+            (leftover.glyph(), leftover.width()),
+            (' ', CellWidth::Single)
+        );
+    }
+
+    #[test]
+    fn a_resize_that_keeps_a_pair_whole_leaves_it_alone() {
+        let mut grid = one_row_grid(4);
+        grid.set(IVec2::new(1, 0), wide_cell());
+        grid.resize_shifted(6, 1, IVec2::new(1, 0), fill_cell());
+        assert_eq!(cell_in(&grid, 2).width(), CellWidth::WideLead);
+        assert_eq!(cell_in(&grid, 3).width(), CellWidth::WideContinuation);
+    }
+
+    fn wide_canvas(width: u32) -> GridCanvas {
+        GridCanvas::new(width, 1, fill_cell()).with_wide_characters(WideCharacters::TwoCells)
+    }
+
+    fn canvas_cell(canvas: &GridCanvas, x: i32) -> Cell {
+        *canvas
+            .get(IVec2::new(x, 0))
+            .expect("the cell is on the canvas")
+    }
+
+    fn assert_pair_at(canvas: &GridCanvas, x: i32) {
+        let lead = canvas_cell(canvas, x);
+        let continuation = canvas_cell(canvas, x + 1);
+        assert_eq!((lead.glyph(), lead.width()), (WIDE, CellWidth::WideLead));
+        assert_eq!(continuation.width(), CellWidth::WideContinuation);
+        assert_eq!(continuation.glyph(), ' ');
+    }
+
+    #[test]
+    fn a_one_cell_grid_stores_a_wide_glyph_as_one_cell_and_leaves_its_neighbor() {
+        let mut canvas = GridCanvas::new(4, 1, fill_cell());
+        assert_eq!(
+            TerminalGrid::from(canvas.clone()).wide_characters(),
+            WideCharacters::OneCell
+        );
+        canvas.set(IVec2::new(2, 0), marked_cell('z'));
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        assert_eq!(canvas_cell(&canvas, 1).width(), CellWidth::Single);
+        assert_eq!(canvas_cell(&canvas, 1).glyph(), WIDE);
+        assert_eq!(canvas_cell(&canvas, 2), marked_cell('z'));
+        canvas.set(IVec2::new(2, 0), marked_cell('y'));
+        assert_eq!(canvas_cell(&canvas, 1).glyph(), WIDE);
+    }
+
+    #[test]
+    fn a_one_cell_grid_ignores_a_width_the_caller_supplies() {
+        let mut canvas = GridCanvas::new(4, 1, fill_cell());
+        canvas.set(
+            IVec2::new(1, 0),
+            marked_cell('a').with_width(CellWidth::WideContinuation),
+        );
+        assert_eq!(canvas_cell(&canvas, 1).width(), CellWidth::Single);
+    }
+
+    #[test]
+    fn dimming_a_wide_pair_dims_each_half_once_and_keeps_the_pair() {
+        use super::super::draw::{CellRectangle, DrawTarget};
+
+        let mut canvas = wide_canvas(8);
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        canvas.set(IVec2::new(5, 0), Cell::new('a', RED, BLUE));
+        canvas.dim_rectangle(CellRectangle::new(0, 0, 8, 1), 0.5);
+        assert_pair_at(&canvas, 1);
+        let single = canvas_cell(&canvas, 5);
+        let lead = canvas_cell(&canvas, 1);
+        let continuation = canvas_cell(&canvas, 2);
+        assert_ne!(single.background(), BLUE);
+        assert_eq!(lead.foreground(), single.foreground());
+        assert_eq!(lead.background(), single.background());
+        assert_eq!(continuation.foreground(), single.foreground());
+        assert_eq!(continuation.background(), single.background());
+    }
+
+    #[test]
+    fn scrolling_left_or_right_moves_a_wide_pair_whole() {
+        use super::super::draw::{CellRectangle, DrawTarget};
+
+        let mut canvas = wide_canvas(8);
+        canvas.set(IVec2::new(3, 0), wide_cell());
+        canvas.scroll(IVec2::new(-1, 0), fill_cell());
+        assert_pair_at(&canvas, 2);
+        canvas.scroll(IVec2::new(2, 0), fill_cell());
+        assert_pair_at(&canvas, 4);
+        canvas.scroll_rectangle(
+            CellRectangle::new(0, 0, 8, 1),
+            IVec2::new(-3, 0),
+            fill_cell(),
+        );
+        assert_pair_at(&canvas, 1);
+        canvas.scroll_rectangle(
+            CellRectangle::new(0, 0, 8, 1),
+            IVec2::new(1, 0),
+            fill_cell(),
+        );
+        assert_pair_at(&canvas, 2);
+        assert_eq!(canvas_cell(&canvas, 0), fill_cell());
+        assert_eq!(canvas_cell(&canvas, 4), fill_cell());
+    }
+
+    #[test]
+    fn recoloring_both_halves_of_a_wide_pair_keeps_the_pair() {
+        let mut canvas = wide_canvas(6);
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        let green = Color::srgb(0.0, 1.0, 0.0);
+        for x in 1..=2 {
+            let recolored = canvas_cell(&canvas, x).painted(CellPaint::foreground(green));
+            assert!(canvas.set(IVec2::new(x, 0), recolored));
+        }
+        assert_pair_at(&canvas, 1);
+        assert_eq!(canvas_cell(&canvas, 1).foreground(), green);
+        assert_eq!(canvas_cell(&canvas, 2).foreground(), green);
+        assert_eq!(canvas_cell(&canvas, 2).background(), BLUE);
+    }
+
+    #[test]
+    fn text_written_over_a_continuation_replaces_the_pair() {
+        let mut canvas = wide_canvas(6);
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        canvas.write_text(IVec2::new(2, 0), "a", white_on_black());
+        assert_eq!(canvas_cell(&canvas, 2).glyph(), 'a');
+        assert_eq!(canvas_cell(&canvas, 2).width(), CellWidth::Single);
+        assert_eq!(canvas_cell(&canvas, 1).glyph(), ' ');
+        assert_eq!(canvas_cell(&canvas, 1).width(), CellWidth::Single);
+    }
+
+    #[test]
+    fn erasing_from_the_continuation_column_blanks_the_lead_too() {
+        use super::super::draw::{CellRectangle, DrawTarget};
+
+        let mut canvas = wide_canvas(6);
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        canvas.fill_rectangle(CellRectangle::new(2, 0, 3, 1), ' ', white_on_black());
+        assert_eq!(canvas_cell(&canvas, 1).glyph(), ' ');
+        for x in 0..6 {
+            assert_eq!(
+                canvas_cell(&canvas, x).width(),
+                CellWidth::Single,
+                "column {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_grid_switch_survives_cloning_and_defaults_to_one_cell() {
+        let grid = TerminalGrid::from(wide_canvas(3));
+        assert_eq!(grid.clone().wide_characters(), WideCharacters::TwoCells);
+        assert_eq!(WideCharacters::default(), WideCharacters::OneCell);
+    }
+
+    #[test]
+    fn a_cell_saved_before_style_width_and_effect_existed_loads_with_defaults() {
+        use bevy::reflect::{
+            FromReflect, TypeRegistry,
+            serde::{TypedReflectDeserializer, TypedReflectSerializer},
+        };
+        use serde::de::DeserializeSeed;
+
+        let mut registry = TypeRegistry::default();
+        registry.register::<Cell>();
+        let original = Cell::new('q', RED, BLUE).with_tint(GlyphTint::OwnColors);
+        let full = ron::ser::to_string(&TypedReflectSerializer::new(&original, &registry))
+            .expect("the cell serializes");
+        let (old_shape, _) = full
+            .split_once(",style:")
+            .expect("the new fields come after tint");
+        let old_text = format!("{old_shape})");
+        let registration = registry
+            .get(std::any::TypeId::of::<Cell>())
+            .expect("the cell is registered");
+        let mut deserializer = ron::de::Deserializer::from_str(&old_text).expect("the text is RON");
+        let partial = TypedReflectDeserializer::new(registration, &registry)
+            .deserialize(&mut deserializer)
+            .expect("the old shape deserializes");
+        let loaded = Cell::from_reflect(partial.as_ref()).expect("missing fields take defaults");
+        assert_eq!(loaded, original);
     }
 }
