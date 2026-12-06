@@ -6,8 +6,6 @@
 //! savestate load seeks it to the saved time. Words go on the text layer, which has twice as many
 //! columns as the art layer under it.
 
-use std::fmt;
-
 use asciibevy::{
     ColorTrack, StaggeredTrack, Timeline, Tween, TweenClock, TweenError, TweenSequence, prelude::*,
     save_state::SaveStateAppExt,
@@ -80,21 +78,15 @@ const PULSE_COLOR: Color = Color::srgb(0.4, 0.9, 0.5);
 
 const HELP_TEXT: &str = "Space pauses, Left and Right seek 0.5 s, R restarts";
 
-/// What went wrong while drawing the scene.
-#[derive(Debug)]
-enum TweenSceneError {
-    GridMissing(&'static str),
-}
+/// Marks the art layer that shows the animated rows.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct TweenArt;
 
-impl fmt::Display for TweenSceneError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::GridMissing(name) => write!(formatter, "the {name} grid is not spawned"),
-        }
-    }
-}
-
-impl std::error::Error for TweenSceneError {}
+/// Marks the text layer that shows the labels and the status.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct TweenText;
 
 /// Whether the clock stands still. Saved with the clock, so a load restores both.
 #[derive(Component, Reflect, Default, Debug, PartialEq)]
@@ -202,6 +194,8 @@ fn remove_animation(mut commands: Commands) {
 pub fn register(app: &mut App) {
     app.register_saved_component::<TweenClock>()
         .register_saved_component::<TweenPlayback>()
+        .register_saved_component::<TweenArt>()
+        .register_saved_component::<TweenText>()
         .add_observer(rebuild_animation)
         .add_systems(OnEnter(SCREEN), start_animation)
         .add_systems(OnExit(SCREEN), remove_animation)
@@ -239,8 +233,13 @@ fn start_animation(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
         DemoScreenContent,
         Saved,
         children![
-            (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
-            (Name::new(format!("{NAME} text")), text.into_layer()),
+            (
+                Name::new(NAME),
+                TweenArt,
+                TerminalGrid::from(art),
+                DRAWING_FONT
+            ),
+            (Name::new(TEXT_NAME), TweenText, text.into_layer()),
         ],
     ));
     Ok(())
@@ -296,11 +295,11 @@ fn apply_timeline(clocks: Query<&TweenClock>, mut animation: ResMut<TweenAnimati
     Ok(())
 }
 
-fn draw_art_grid(animation: Res<TweenAnimation>, mut grids: Query<(&Name, GridWriter)>) -> Result {
-    let (_, mut art) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == NAME)
-        .ok_or(TweenSceneError::GridMissing(NAME))?;
+fn draw_art_grid(
+    animation: Res<TweenAnimation>,
+    mut art_layers: Query<GridWriter, With<TweenArt>>,
+) -> Result {
+    let mut art = art_layers.single_mut()?;
     draw_art(&mut art, &animation.values)?;
     Ok(())
 }
@@ -308,13 +307,10 @@ fn draw_art_grid(animation: Res<TweenAnimation>, mut grids: Query<(&Name, GridWr
 fn draw_text_grid(
     clocks: Query<(&TweenClock, &TweenPlayback)>,
     animation: Res<TweenAnimation>,
-    mut grids: Query<(&Name, GridWriter)>,
+    mut text_layers: Query<GridWriter, With<TweenText>>,
 ) -> Result {
     let (clock, playback) = clocks.single()?;
-    let (_, mut text) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == TEXT_NAME)
-        .ok_or(TweenSceneError::GridMissing(TEXT_NAME))?;
+    let mut text = text_layers.single_mut()?;
     draw_text(&mut text, clock, playback, &animation.values);
     Ok(())
 }

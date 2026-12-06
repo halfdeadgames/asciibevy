@@ -41,6 +41,7 @@ mod text_overlay;
 mod text_paint;
 mod true_type_font;
 mod tween;
+mod wrapped_text;
 
 use bevy::{
     app::MainScheduleOrder, asset::AssetEventSystems, ecs::schedule::ScheduleLabel, prelude::*,
@@ -72,7 +73,7 @@ pub(crate) use grid::DirtyCells;
 pub use grid::{Cell, GlyphTint, GridCanvas, GridError, GridWriter, GridWriterItem, TerminalGrid};
 pub use hyphenation::{HyphenationError, Hyphenator};
 pub use layer_bounds::{InPanel, LayerBounds, StackPanels};
-pub use layer_placement::LayerPlacement;
+pub use layer_placement::{LayerPlacement, ParallaxCamera};
 pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
 pub use map_view::{
@@ -104,6 +105,7 @@ pub use tween::{
     SequenceBuilder, SoftLimit, SpringTrack, StaggeredTrack, Timeline, Tween, TweenClock,
     TweenError, TweenSequence,
 };
+pub use wrapped_text::{WrappedText, WrappedTextSystems};
 
 /// Items that this repository's drive checks and its atlas stress demo read. The crate root
 /// re-exports them in the hidden `dev` module only.
@@ -182,6 +184,7 @@ impl Plugin for TerminalPlugin {
         picking::add_picking_systems(app);
         effects::add_effect_systems(app);
         cell_effects::add_cell_effect_systems(app);
+        wrapped_text::add_wrapped_text_systems(app);
         map_view::add_map_view_support(app);
         shadow::add_shadow_systems(app);
         app

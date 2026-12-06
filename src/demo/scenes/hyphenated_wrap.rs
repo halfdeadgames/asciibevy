@@ -3,8 +3,6 @@
 //!
 //! All words go on the text layer, which has twice as many columns as the art layer under it.
 
-use std::fmt;
-
 use asciibevy::{BreakMode, prelude::*, save_state::SaveStateAppExt};
 use bevy::prelude::*;
 
@@ -36,21 +34,10 @@ const MAXIMUM_WIDTH_CELLS: u32 = 36;
 const PARAGRAPH: &str = "Hyphenation table associate project hyphenation";
 const HELP_TEXT: &str = "Left and Right make the columns narrower or wider.";
 
-/// What went wrong while drawing the scene.
-#[derive(Debug)]
-enum HyphenationDemoError {
-    GridMissing,
-}
-
-impl fmt::Display for HyphenationDemoError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::GridMissing => write!(formatter, "the hyphenation text grid is not spawned"),
-        }
-    }
-}
-
-impl std::error::Error for HyphenationDemoError {}
+/// Marks the text layer that holds both wrapped columns.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct HyphenationText;
 
 /// How wide the two columns are.
 #[derive(Resource, Reflect, Clone, Debug, PartialEq)]
@@ -78,6 +65,7 @@ struct SceneLayouts {
 pub fn register(app: &mut App) {
     app.init_resource::<HyphenationState>()
         .register_saved_resource::<HyphenationState>()
+        .register_saved_component::<HyphenationText>()
         .add_systems(OnEnter(SCREEN), spawn_hyphenation)
         .add_systems(
             Update,
@@ -101,7 +89,7 @@ fn spawn_hyphenation(
         Saved,
         children![
             (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
-            (Name::new(TEXT_NAME), text.into_layer()),
+            (Name::new(TEXT_NAME), HyphenationText, text.into_layer()),
         ],
     ));
     Ok(())
@@ -122,12 +110,9 @@ fn change_width(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<HyphenationSt
 fn draw_text(
     state: Res<HyphenationState>,
     mut layouts: Local<SceneLayouts>,
-    mut grids: Query<(&Name, GridWriter)>,
+    mut text_layers: Query<GridWriter, With<HyphenationText>>,
 ) -> Result {
-    let (_, mut writer) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == TEXT_NAME)
-        .ok_or(HyphenationDemoError::GridMissing)?;
+    let mut writer = text_layers.single_mut()?;
     draw_scene(&mut writer, &mut layouts, state.width_cells);
     Ok(())
 }

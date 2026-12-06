@@ -55,8 +55,8 @@ fn finite_or(value: Vec2, fallback: Vec2) -> Vec2 {
 /// parallax, the default), 0 stays fixed on screen, and a value between makes the layer move
 /// slower than the world, like something far away. The shift is the camera's `Transform`
 /// translation (x and y) times `1 - factor`, in world units, and assumes the layer's parent has no
-/// rotation or scale. The camera is the `Camera2d` with the stored `Name`; with no name, or when
-/// no camera or several cameras have it, the layer gets no parallax (and the system warns once).
+/// rotation or scale. The camera is the one with the [`ParallaxCamera`] marker; when no camera or
+/// several cameras have it, layers get no parallax (and the system warns once).
 ///
 /// Non-finite values count as identity for that part: offset and pivot as zero, rotation as zero,
 /// zoom (also a zoom of exactly 0) as 1, and a parallax factor as 1.
@@ -77,7 +77,6 @@ pub struct LayerPlacement {
     zoom: f32,
     whole_number_zoom: bool,
     parallax_factor: Vec2,
-    parallax_camera: Option<String>,
 }
 
 impl Default for LayerPlacement {
@@ -97,7 +96,6 @@ impl LayerPlacement {
             zoom: 1.0,
             whole_number_zoom: false,
             parallax_factor: Vec2::ONE,
-            parallax_camera: None,
         }
     }
 
@@ -141,10 +139,22 @@ impl LayerPlacement {
         self
     }
 
-    /// This placement following the camera named `camera_name` by `factor` (see the type docs).
-    pub fn with_parallax(mut self, factor: Vec2, camera_name: impl Into<String>) -> Self {
+    /// This placement following the [`ParallaxCamera`] by `factor` (see the type docs).
+    ///
+    /// ```no_run
+    /// use asciibevy::prelude::*;
+    /// use bevy::prelude::*;
+    ///
+    /// fn spawn_far_background(mut commands: Commands) {
+    ///     // The camera that the layer follows carries the marker.
+    ///     commands.spawn((Camera2d, ParallaxCamera));
+    ///     // Half speed: the layer moves at half the camera's distance.
+    ///     commands.spawn(LayerPlacement::new().with_parallax(Vec2::splat(0.5)));
+    /// }
+    /// # fn main() {}
+    /// ```
+    pub const fn with_parallax(mut self, factor: Vec2) -> Self {
         self.parallax_factor = factor;
-        self.parallax_camera = Some(camera_name.into());
         self
     }
 
@@ -221,15 +231,9 @@ impl LayerPlacement {
         self.parallax_factor
     }
 
-    /// The `Name` of the camera the parallax follows, or `None` for no parallax.
-    pub fn parallax_camera(&self) -> Option<&str> {
-        self.parallax_camera.as_deref()
-    }
-
-    /// Replaces the parallax factor and camera name; `None` switches parallax off.
-    pub fn set_parallax(&mut self, factor: Vec2, camera_name: Option<String>) {
+    /// Replaces the parallax factor; a factor of 1 switches parallax off.
+    pub const fn set_parallax(&mut self, factor: Vec2) {
         self.parallax_factor = factor;
-        self.parallax_camera = camera_name;
     }
 
     /// The zoom the layer is drawn at: the zoom, or its nearest whole number of at least 1 when
@@ -292,8 +296,8 @@ struct PlacementTransform {
     scale: f32,
 }
 
-/// The transform parts for `placement`, with the camera's x and y translation when the layer has a
-/// parallax camera and it was found. Without a camera there is no parallax shift. `cell_size` is
+/// The transform parts for `placement`, with the parallax camera's x and y translation when it was
+/// found. Without a camera there is no parallax shift. `cell_size` is
 /// the layer's cell unit in pixels; it only matters when the placement has a cell offset.
 ///
 /// A layer point `p` (y down) lands at `translation + R * scale * (p.x, -p.y)`, where `R` turns
@@ -323,9 +327,25 @@ fn placement_transform(
     }
 }
 
-/// The 2D cameras a parallax camera name is looked up in. `Without<LayerPlacement>` keeps the
-/// camera's `Transform` apart from the layer transforms that [`apply_layer_placements`] writes.
-type ParallaxCameraFilter = (With<Camera2d>, Without<LayerPlacement>);
+/// Marks the one camera that layer parallax follows (see [`LayerPlacement`]). Put it on exactly one
+/// camera; with none or several, parallax is skipped and one warning is logged.
+///
+/// ```no_run
+/// use asciibevy::prelude::*;
+/// use bevy::prelude::*;
+///
+/// fn spawn_camera(mut commands: Commands) {
+///     commands.spawn((Camera2d, ParallaxCamera));
+/// }
+/// # fn main() {}
+/// ```
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[reflect(Component, Default)]
+pub struct ParallaxCamera;
+
+/// The camera that layer parallax follows. `Without<LayerPlacement>` keeps the camera's
+/// `Transform` apart from the layer transforms that [`apply_layer_placements`] writes.
+type ParallaxCameraFilter = (With<ParallaxCamera>, Without<LayerPlacement>);
 
 /// Writes the `Transform` of every layer with a [`LayerPlacement`], only when it changed.
 ///
@@ -339,13 +359,34 @@ pub(super) fn apply_layer_placements(
         Option<&LayerBounds>,
         &mut Transform,
     )>,
-    cameras: Query<(&Name, &Transform), ParallaxCameraFilter>,
+    cameras: Query<&Transform, ParallaxCameraFilter>,
     units: CellUnits,
-    mut layers_warned: Local<EntityHashSet>,
+    mut camera_warned: Local<bool>,
     mut units_warned: Local<EntityHashSet>,
 ) {
-    layers_warned.retain(|&layer| layers.contains(layer));
     units_warned.retain(|&layer| layers.contains(layer));
+    let mut matching = cameras.iter();
+    let first = matching.next();
+    let second = matching.next();
+    let parallax_camera_translation = match (first, second) {
+        (Some(camera), None) => Some(camera.translation.truncate()),
+        _ => None,
+    };
+    let wants_parallax = layers
+        .iter()
+        .any(|(_, placement, _, _)| placement.effective_parallax_factor() != Vec2::ONE);
+    if wants_parallax && parallax_camera_translation.is_none() {
+        if !*camera_warned {
+            *camera_warned = true;
+            let problem = if first.is_none() { "no" } else { "several" };
+            warn!(
+                "A layer has a parallax factor, but {problem} camera has the ParallaxCamera \
+                 marker; layers get no parallax"
+            );
+        }
+    } else {
+        *camera_warned = false;
+    }
     for (layer, placement, bounds, mut transform) in &mut layers {
         let cell_size = if placement.offset_in_cells() == IVec2::ZERO && bounds.is_none() {
             units_warned.remove(&layer);
@@ -362,34 +403,10 @@ pub(super) fn apply_layer_placements(
             }
             continue;
         };
-        let camera_translation = match placement.parallax_camera() {
-            None => {
-                layers_warned.remove(&layer);
-                None
-            }
-            Some(camera_name) => {
-                let mut matching = cameras
-                    .iter()
-                    .filter(|(name, _)| name.as_str() == camera_name);
-                let first = matching.next();
-                let second = matching.next();
-                match (first, second) {
-                    (Some((_, camera)), None) => {
-                        layers_warned.remove(&layer);
-                        Some(camera.translation.truncate())
-                    }
-                    _ => {
-                        if layers_warned.insert(layer) {
-                            let problem = if first.is_none() { "no" } else { "several" };
-                            warn!(
-                                "Layer {layer} follows camera \"{camera_name}\", but {problem} \
-                                 Camera2d has that name; the layer gets no parallax"
-                            );
-                        }
-                        None
-                    }
-                }
-            }
+        let camera_translation = if placement.effective_parallax_factor() == Vec2::ONE {
+            None
+        } else {
+            parallax_camera_translation
         };
         let parts = placement_transform(placement, camera_translation, cell_size);
         // The bounds' corner is not zoomed or turned: it is where the layer's own corner starts.
@@ -413,7 +430,8 @@ pub(super) fn apply_layer_placements(
 /// Saves [`LayerPlacement`] with savestates and registers the system that applies it. It runs
 /// after `place_stack_layers`, which leaves the x and y of placed layers alone.
 pub(super) fn add_layer_placement_systems(app: &mut App) {
-    app.register_saved_component::<LayerPlacement>()
+    app.register_type::<ParallaxCamera>()
+        .register_saved_component::<LayerPlacement>()
         .add_systems(
             PostUpdate,
             apply_layer_placements
@@ -550,13 +568,13 @@ mod tests {
     fn parallax_shifts_by_the_camera_times_one_minus_the_factor() {
         let camera = Some(Vec2::new(100.0, 40.0));
         let shifted = |factor: f32| {
-            let placement = LayerPlacement::new().with_parallax(Vec2::splat(factor), "Camera");
+            let placement = LayerPlacement::new().with_parallax(Vec2::splat(factor));
             placement_transform(&placement, camera, UVec2::ZERO).translation
         };
         assert_near(shifted(0.0), Vec2::new(100.0, 40.0));
         assert_near(shifted(0.5), Vec2::new(50.0, 20.0));
         assert_near(shifted(1.0), Vec2::ZERO);
-        let placement = LayerPlacement::new().with_parallax(Vec2::new(0.0, 1.0), "Camera");
+        let placement = LayerPlacement::new().with_parallax(Vec2::new(0.0, 1.0));
         assert_near(
             placement_transform(&placement, camera, UVec2::ZERO).translation,
             Vec2::new(100.0, 0.0),
@@ -589,7 +607,7 @@ mod tests {
             .with_pivot(Vec2::new(1.0, f32::INFINITY))
             .with_rotation(f32::NAN)
             .with_zoom(f32::INFINITY);
-        placement.set_parallax(Vec2::new(f32::NAN, 0.0), Some("Camera".to_owned()));
+        placement.set_parallax(Vec2::new(f32::NAN, 0.0));
         assert_eq!(placement.parallax_factor().y, 0.0);
         let identity = PlacementTransform {
             translation: Vec2::ZERO,
@@ -618,15 +636,14 @@ mod tests {
         placement.set_pivot(Vec2::new(3.0, 4.0));
         placement.set_rotation(0.5);
         placement.set_zoom(2.0);
-        placement.set_parallax(Vec2::splat(0.25), Some("Camera".to_owned()));
+        placement.set_parallax(Vec2::splat(0.25));
         assert_eq!(placement.pixel_offset(), Vec2::new(1.0, 2.0));
         assert_eq!(placement.pivot(), Vec2::new(3.0, 4.0));
         assert_eq!(placement.rotation(), 0.5);
         assert_eq!(placement.zoom(), 2.0);
         assert_eq!(placement.parallax_factor(), Vec2::splat(0.25));
-        assert_eq!(placement.parallax_camera(), Some("Camera"));
-        placement.set_parallax(Vec2::ONE, None);
-        assert_eq!(placement.parallax_camera(), None);
+        placement.set_parallax(Vec2::ONE);
+        assert_eq!(placement.parallax_factor(), Vec2::ONE);
     }
 
     fn test_app() -> App {
@@ -651,7 +668,7 @@ mod tests {
     fn the_system_writes_the_transform_and_keeps_z() {
         let mut app = test_app();
         app.world_mut().spawn((
-            Name::new("Camera"),
+            ParallaxCamera,
             Camera2d,
             Transform::from_xyz(100.0, 0.0, 0.0),
         ));
@@ -659,7 +676,7 @@ mod tests {
             &mut app,
             LayerPlacement::new()
                 .with_pixel_offset(Vec2::new(6.0, 0.0))
-                .with_parallax(Vec2::splat(0.5), "Camera"),
+                .with_parallax(Vec2::splat(0.5)),
         );
         app.update();
         assert_eq!(
@@ -740,15 +757,12 @@ mod tests {
     #[test]
     fn a_missing_or_duplicate_camera_means_no_parallax() {
         let mut app = test_app();
-        let layer = spawn_layer(
-            &mut app,
-            LayerPlacement::new().with_parallax(Vec2::ZERO, "Camera"),
-        );
+        let layer = spawn_layer(&mut app, LayerPlacement::new().with_parallax(Vec2::ZERO));
         app.update();
         assert_eq!(translation_of(&app, layer), Some(Vec3::new(0.0, 0.0, 0.25)));
         for _ in 0..2 {
             app.world_mut().spawn((
-                Name::new("Camera"),
+                ParallaxCamera,
                 Camera2d,
                 Transform::from_xyz(30.0, 0.0, 0.0),
             ));

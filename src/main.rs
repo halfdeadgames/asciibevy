@@ -53,5 +53,10 @@ fn main() -> AppExit {
 }
 
 fn spawn_camera(mut commands: Commands) {
-    commands.spawn((Name::new("Main camera"), Camera2d, IsDefaultUiCamera));
+    commands.spawn((
+        Name::new("Main camera"),
+        Camera2d,
+        IsDefaultUiCamera,
+        ParallaxCamera,
+    ));
 }

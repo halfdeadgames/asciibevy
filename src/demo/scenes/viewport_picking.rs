@@ -5,7 +5,7 @@
 //! both see the pointer, and name it. `GridPointer` keeps its one-camera rule, so with two cameras
 //! drawing to the window it has no answer, and the scene shows that too.
 
-use asciibevy::{FontLookupError, prelude::*};
+use asciibevy::{FontLookupError, prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     camera::Viewport,
     ecs::system::SystemParam,
@@ -64,6 +64,16 @@ const TITLE_FOREGROUND: Color = Color::srgb(1.0, 1.0, 0.3);
 #[derive(Component, Debug)]
 struct ViewportPickingCamera;
 
+/// Marks the drawing layer of the scene.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct ViewportPickingDrawing;
+
+/// Marks the text layer of the scene.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct ViewportPickingText;
+
 /// The new text of one readout row. `GridPointer` reads every grid, which a `GridWriter` query
 /// in the same system would conflict with, so the readers send rows to a writer system.
 #[derive(Message, Debug)]
@@ -75,6 +85,8 @@ struct ReadoutRow {
 /// Registers the viewport picking scene.
 pub fn register(app: &mut App) {
     app.add_message::<ReadoutRow>()
+        .register_saved_component::<ViewportPickingDrawing>()
+        .register_saved_component::<ViewportPickingText>()
         .add_observer(show_over)
         .add_observer(show_move)
         .add_observer(show_click)
@@ -102,10 +114,11 @@ fn spawn_viewport_picking_demo(
         children![
             (
                 Name::new(GRID_NAME),
+                ViewportPickingDrawing,
                 TerminalGrid::from(build_drawing()),
                 DRAWING_FONT
             ),
-            (Name::new(TEXT_NAME), text.into_layer()),
+            (Name::new(TEXT_NAME), ViewportPickingText, text.into_layer()),
         ],
     ));
     let viewport = right_half_viewport(windows.single()?.physical_size());
@@ -240,13 +253,12 @@ fn show_pointer_readout(
     });
 }
 
-fn write_readout_rows(mut rows: MessageReader<ReadoutRow>, mut grids: Query<(&Name, GridWriter)>) {
-    let mut text_layers = grids
-        .iter_mut()
-        .filter(|(name, _)| name.as_str() == TEXT_NAME)
-        .map(|(_, writer)| writer);
+fn write_readout_rows(
+    mut rows: MessageReader<ReadoutRow>,
+    mut text_layers: Query<GridWriter, With<ViewportPickingText>>,
+) {
     // The scene is gone for a frame during a savestate load or a state change.
-    let Some(mut text_layer) = text_layers.next() else {
+    let Some(mut text_layer) = text_layers.iter_mut().next() else {
         return;
     };
     for readout in rows.read() {
@@ -259,11 +271,15 @@ fn write_readout_rows(mut rows: MessageReader<ReadoutRow>, mut grids: Query<(&Na
     }
 }
 
+/// Matches the two grid layers of this scene.
+type SceneLayerFilter = Or<(With<ViewportPickingDrawing>, With<ViewportPickingText>)>;
+
 /// What an observer of a pointer event needs to report the layer, the cell, and the camera.
 #[derive(SystemParam)]
 struct HitReadout<'w, 's> {
     pointer: GridPointer<'w, 's>,
     names: Query<'w, 's, &'static Name>,
+    scene_layers: Query<'w, 's, (), SceneLayerFilter>,
     rows: MessageWriter<'w, ReadoutRow>,
 }
 
@@ -271,12 +287,10 @@ impl HitReadout<'_, '_> {
     fn show(&mut self, layer: Entity, hit: &HitData) -> Result {
         // Events bubble through the stack and the window, and other scenes' grids send events to
         // these observers too: only this scene's two layers report.
-        let Ok(layer_name) = self.names.get(layer) else {
-            return Ok(());
-        };
-        if layer_name.as_str() != GRID_NAME && layer_name.as_str() != TEXT_NAME {
+        if !self.scene_layers.contains(layer) {
             return Ok(());
         }
+        let layer_name = self.names.get(layer)?;
         let camera_name = self.names.get(hit.camera)?;
         let text = hit_text(
             layer_name,

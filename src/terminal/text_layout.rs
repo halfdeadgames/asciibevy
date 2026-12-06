@@ -106,7 +106,8 @@ pub enum WrapAffinity {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrapRules {
-    width_cells: u32,
+    /// `None` for fill rules, whose width comes from the container.
+    width_cells: Option<u32>,
     first_line_indent: u32,
     wrapped_line_indent: u32,
     maximum_lines: usize,
@@ -118,16 +119,50 @@ pub struct WrapRules {
 
 impl WrapRules {
     /// Rules for a block `width_cells` cells wide. A width of 0 counts as 1.
-    pub fn width(width_cells: u32) -> Self {
+    pub const fn width(width_cells: u32) -> Self {
+        Self::fill().with_resolved_width(width_cells)
+    }
+
+    /// Rules whose width comes from the container: a [`WrappedText`](super::WrappedText) wraps at
+    /// the width of its layer, and follows the layer when it is resized.
+    ///
+    /// Plain [`WrapLayout::lay_out`] has no container, so with fill rules it applies no width
+    /// limit: each paragraph (each run between newlines) stays on one line. Use
+    /// [`width`](Self::width) for an exact width.
+    pub const fn fill() -> Self {
         Self {
-            width_cells: width_cells.max(1),
+            width_cells: None,
             first_line_indent: 0,
             wrapped_line_indent: 0,
             maximum_lines: usize::MAX,
-            break_mode: BreakMode::default(),
+            break_mode: BreakMode::Word,
             ellipsis: DEFAULT_ELLIPSIS,
             hyphenator: None,
             wide_characters: WideCharacters::OneCell,
+        }
+    }
+
+    /// Whether these rules take their width from the container (see [`fill`](Self::fill)).
+    #[must_use]
+    pub const fn is_fill(&self) -> bool {
+        self.width_cells.is_none()
+    }
+
+    /// A copy with the exact width `width_cells` (0 counts as 1), whatever the rules were.
+    const fn with_resolved_width(self, width_cells: u32) -> Self {
+        let width_cells = if width_cells == 0 { 1 } else { width_cells };
+        Self {
+            width_cells: Some(width_cells),
+            ..self
+        }
+    }
+
+    /// Fill rules become exact rules of `container_width` cells; exact rules stay as they are.
+    pub(super) const fn resolved_in(self, container_width: u32) -> Self {
+        if self.is_fill() {
+            self.with_resolved_width(container_width)
+        } else {
+            self
         }
     }
 
@@ -230,7 +265,9 @@ impl WrapRules {
             self.wrapped_line_indent
         };
         let start_column = i32::try_from(indent).unwrap_or(i32::MAX);
-        let last_column = i32::try_from(self.width_cells - 1).unwrap_or(i32::MAX);
+        let last_column = self.width_cells.map_or(i32::MAX, |width_cells| {
+            i32::try_from(width_cells - 1).unwrap_or(i32::MAX)
+        });
         (start_column, last_column.max(start_column))
     }
 }
@@ -398,7 +435,8 @@ pub struct WrapLayout {
 impl WrapLayout {
     /// Recomputes the lines of `text` under `rules`, replacing any earlier result. The layout
     /// keeps its own copy of `text` for the mapping methods, and reuses its memory. Call it only
-    /// when the text or the rules change.
+    /// when the text or the rules change. With [`WrapRules::fill`] rules there is no container
+    /// width, so no width limit applies and each paragraph stays on one line.
     pub fn lay_out(&mut self, text: &str, rules: &WrapRules) {
         self.text.clear();
         self.text.push_str(text);
@@ -434,11 +472,18 @@ impl WrapLayout {
     /// carets or clicks with (`column_of_index`, `index_at`) this way, so the mapping matches what
     /// is drawn on that grid. You do not need to import the trait.
     ///
+    /// With [`WrapRules::fill`] rules the text wraps at the width of `source`; a source without a
+    /// width gives no limit, like [`lay_out`](Self::lay_out). Exact rules keep their own width.
+    ///
     /// ```ignore
     /// layout.lay_out_for(&grid, text, &WrapRules::width(30));
     /// let column = layout.column_of_index(caret, WrapAffinity::default());
     /// ```
     pub fn lay_out_for(&mut self, source: &impl HasWideCharacters, text: &str, rules: &WrapRules) {
+        let rules = match source.fill_width() {
+            Some(width) => rules.resolved_in(width),
+            None => *rules,
+        };
         self.lay_out(text, &rules.with_wide_characters(source.wide_characters()));
     }
 

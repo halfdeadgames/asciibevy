@@ -62,14 +62,12 @@ const HELP_TEXT: &str = "Left, Right, Up, and Down move the caret. A toggles the
 /// What went wrong while drawing the scene.
 #[derive(Debug)]
 enum WordWrapError {
-    GridMissing,
     CaretOutsideText,
 }
 
 impl fmt::Display for WordWrapError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::GridMissing => write!(formatter, "the word wrap text grid is not spawned"),
             Self::CaretOutsideText => {
                 write!(
                     formatter,
@@ -81,6 +79,11 @@ impl fmt::Display for WordWrapError {
 }
 
 impl std::error::Error for WordWrapError {}
+
+/// Marks the text layer that holds every wrapped paragraph.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct WordWrapText;
 
 /// Where the caret is, which line it prefers at a soft wrap, and how long the scene has run.
 #[derive(Resource, Reflect, Clone, Debug, PartialEq)]
@@ -142,6 +145,7 @@ pub fn register(app: &mut App) {
     app.register_type::<WrapAffinity>()
         .init_resource::<WordWrapState>()
         .register_saved_resource::<WordWrapState>()
+        .register_saved_component::<WordWrapText>()
         .add_systems(OnEnter(SCREEN), spawn_word_wrap)
         .add_systems(FixedUpdate, advance_clock.run_if(in_state(SCREEN)))
         .add_systems(
@@ -172,7 +176,7 @@ fn spawn_word_wrap(
         Saved,
         children![
             (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
-            (Name::new(TEXT_NAME), text.into_layer()),
+            (Name::new(TEXT_NAME), WordWrapText, text.into_layer()),
         ],
     ));
     Ok(())
@@ -205,15 +209,12 @@ fn requested_move(keys: &ButtonInput<KeyCode>) -> Option<CaretMove> {
 fn move_caret(
     keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<WordWrapState>,
-    grids: Query<(&Name, &TerminalGrid)>,
+    text_layers: Query<&TerminalGrid, With<WordWrapText>>,
 ) -> Result {
     let Some(caret_move) = requested_move(&keys) else {
         return Ok(());
     };
-    let (_, grid) = grids
-        .iter()
-        .find(|(name, _)| name.as_str() == TEXT_NAME)
-        .ok_or(WordWrapError::GridMissing)?;
+    let grid = text_layers.single()?;
     let mut layout = WrapLayout::default();
     layout.lay_out_for(grid, CARET_TEXT, &caret_rules());
     state.caret_index = moved_index(state.caret_index, state.affinity, caret_move, &layout)?;
@@ -279,12 +280,9 @@ fn toggle_affinity(mut state: ResMut<WordWrapState>) {
 fn draw_text(
     state: Res<WordWrapState>,
     mut layouts: Local<SceneLayouts>,
-    mut grids: Query<(&Name, GridWriter)>,
+    mut text_layers: Query<GridWriter, With<WordWrapText>>,
 ) -> Result {
-    let (_, mut writer) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == TEXT_NAME)
-        .ok_or(WordWrapError::GridMissing)?;
+    let mut writer = text_layers.single_mut()?;
     draw_scene(&mut writer, &mut layouts, &state)?;
     Ok(())
 }

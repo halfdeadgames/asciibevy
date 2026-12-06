@@ -26,7 +26,7 @@ use bevy::{
 
 use crate::demo::{
     BOX_FOREGROUND, DRAWING_FONT, DemoError, DemoScene, DemoScreen, DemoScreenContent,
-    SCENE_TOP_LEFT, label, put_cell,
+    SCENE_TOP_LEFT, SceneHeader, label, put_cell,
 };
 
 /// The subject layer, kept apart from the pivot marker so both can hold a `LayerPlacement`.
@@ -37,8 +37,6 @@ const NAME: &str = "Layer placement";
 const SUBJECT_NAME: &str = "Layer placement subject";
 const MARKER_NAME: &str = "Layer placement pivot";
 const TEXT_NAME: &str = "Layer placement text";
-/// The `Name` that `src/main.rs` gives the window camera.
-const CAMERA_NAME: &str = "Main camera";
 const COLUMNS: u32 = 78;
 const ROWS: u32 = 40;
 const SUBJECT_COLUMNS: u32 = 20;
@@ -52,8 +50,6 @@ const BACKGROUND_PARALLAX: f32 = 0.5;
 const BACKGROUND_MARGIN_CELLS: u32 = 10;
 const BACKGROUND_COLUMNS: u32 = COLUMNS + 2 * BACKGROUND_MARGIN_CELLS;
 const BACKGROUND_ROWS: u32 = ROWS + 2 * BACKGROUND_MARGIN_CELLS;
-/// The `Name` of the scene header grid that the menu code spawns.
-const HEADER_NAME: &str = "Scene header";
 const CAMERA_STEP_PIXELS: f32 = 32.0;
 const CAMERA_STEP_LIMIT: i32 = 5;
 const ROTATION_STEP_COUNT: i32 = 24;
@@ -120,8 +116,6 @@ impl Default for LayerPlacementDemo {
 /// What can go wrong in this scene besides the shared demo errors.
 #[derive(Debug)]
 enum LayerPlacementSceneError {
-    /// The window camera with [`CAMERA_NAME`] does not exist.
-    CameraMissing,
     /// The subject layer's font is not loaded, so its cell size is not known.
     CellSizeUnknown,
 }
@@ -129,7 +123,6 @@ enum LayerPlacementSceneError {
 impl fmt::Display for LayerPlacementSceneError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CameraMissing => write!(formatter, "no Camera2d is named {CAMERA_NAME}"),
             Self::CellSizeUnknown => write!(formatter, "the subject layer's cell size is unknown"),
         }
     }
@@ -201,7 +194,7 @@ fn spawn_layer_placement(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
                 DRAWING_FONT,
                 LayerPlacement::new()
                     .with_offset_in_cells(IVec2::splat(-BACKGROUND_MARGIN_CELLS.cast_signed()))
-                    .with_parallax(Vec2::splat(BACKGROUND_PARALLAX), CAMERA_NAME),
+                    .with_parallax(Vec2::splat(BACKGROUND_PARALLAX)),
             ),
             (
                 Name::new(SUBJECT_NAME),
@@ -226,7 +219,7 @@ fn spawn_layer_placement(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
                 Name::new(TEXT_NAME),
                 text.into_layer(),
                 PlacementText,
-                LayerPlacement::new().with_parallax(Vec2::ZERO, CAMERA_NAME),
+                LayerPlacement::new().with_parallax(Vec2::ZERO),
                 Pickable::IGNORE,
             ),
         ],
@@ -291,19 +284,17 @@ fn build_subject() -> GridCanvas {
 /// stays fixed on screen while the camera moves. Its offset is its spawn position, because the
 /// placement writes the whole x and y. The menu code despawns the header with the scene (it is
 /// `DemoScreenContent`) and spawns a fresh one on the next entry, so nothing needs removing.
-fn pin_header(
-    mut commands: Commands,
-    headers: Query<(Entity, &Name, &Transform), Without<LayerPlacement>>,
-) {
-    for (header, name, transform) in &headers {
-        if name.as_str() == HEADER_NAME {
-            let corner = transform.translation.truncate();
-            commands.entity(header).insert(
-                LayerPlacement::new()
-                    .with_pixel_offset(Vec2::new(corner.x, -corner.y))
-                    .with_parallax(Vec2::ZERO, CAMERA_NAME),
-            );
-        }
+/// Matches scene headers that have no placement yet.
+type UnpinnedHeader = (With<SceneHeader>, Without<LayerPlacement>);
+
+fn pin_header(mut commands: Commands, headers: Query<(Entity, &Transform), UnpinnedHeader>) {
+    for (header, transform) in &headers {
+        let corner = transform.translation.truncate();
+        commands.entity(header).insert(
+            LayerPlacement::new()
+                .with_pixel_offset(Vec2::new(corner.x, -corner.y))
+                .with_parallax(Vec2::ZERO),
+        );
     }
 }
 
@@ -448,7 +439,7 @@ fn follow_pivot_marker(
 fn move_window_camera(
     state: Res<State<DemoScreen>>,
     demo: Res<LayerPlacementDemo>,
-    mut cameras: Query<(&Name, &mut Transform), With<Camera2d>>,
+    mut cameras: Query<&mut Transform, With<ParallaxCamera>>,
     mut shifted: Local<bool>,
 ) -> Result {
     let in_scene = *state.get() == SCREEN;
@@ -460,10 +451,7 @@ fn move_window_camera(
     } else {
         Vec2::ZERO
     };
-    let (_, mut transform) = cameras
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == CAMERA_NAME)
-        .ok_or(LayerPlacementSceneError::CameraMissing)?;
+    let mut transform = cameras.single_mut()?;
     if transform.translation.truncate() != target {
         transform.translation.x = target.x;
         transform.translation.y = target.y;

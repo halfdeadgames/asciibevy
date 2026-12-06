@@ -1,0 +1,464 @@
+//! Wrapped text that lives on a grid layer and draws itself.
+//!
+//! A [`WrappedText`] component keeps the text, the wrap rules, and the paint next to the grid, so
+//! the caller never holds a layout in a `Local`. A layout system and a draw system, both in
+//! [`WrappedTextSystems`], redraw the layer only when something changed.
+
+use bevy::{ecs::entity::EntityHashSet, prelude::*};
+
+use super::{
+    CellPaint, CellRectangle, DrawTarget, GridWriter, StyledText, TerminalGrid, TextPaint,
+    WrapLayout, WrapRules,
+};
+
+impl From<&str> for StyledText {
+    /// Parses `markup` exactly like [`StyledText::new`]. Use [`StyledText::plain`] to show text
+    /// with brackets as written.
+    fn from(markup: &str) -> Self {
+        Self::new(markup)
+    }
+}
+
+impl From<String> for StyledText {
+    /// Parses `markup` exactly like [`StyledText::new`]. Use [`StyledText::plain`] to show text
+    /// with brackets as written.
+    fn from(markup: String) -> Self {
+        Self::new(&markup)
+    }
+}
+
+/// Ordering labels for the systems that lay out and draw [`WrappedText`]. Both run in `Update`;
+/// order your own systems `.before(WrappedTextSystems::Layout)` to have a change drawn this frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WrappedTextSystems {
+    /// Wraps the text again when the text, the rules, or the layer width changed.
+    Layout,
+    /// Redraws the layer when anything that shows changed.
+    Draw,
+}
+
+/// Text that wraps to its grid layer and draws itself. It owns the whole layer: every redraw
+/// clears the layer first, so drawing that other code does on the same layer is wiped. Put other
+/// drawing on other layers of the stack.
+///
+/// It redraws when its text, rules, paint, first line, or visible-character count changes, or
+/// when the layer changes size, and not every frame. By default the rules are
+/// [`WrapRules::fill`], which wrap at the layer's width and follow it when it resizes; pass
+/// [`WrapRules::width`] to [`with_rules`](Self::with_rules) for an exact width.
+///
+/// The layout and the layer size are filled in by the layout pass of [`WrappedTextSystems::Layout`]:
+/// right after spawning, [`layout`](Self::layout) has no lines and
+/// [`visible_line_count`](Self::visible_line_count) is 0 until that system next runs, and an edit
+/// made after `Update` shows next frame. The systems change only internal flags, without
+/// marking the component changed, so your own `Changed<WrappedText>` filter sees only your edits.
+///
+/// ```no_run
+/// use asciibevy::prelude::*;
+/// use bevy::prelude::*;
+///
+/// #[derive(Component)]
+/// struct Journal;
+///
+/// fn spawn(mut commands: Commands) {
+///     // Markup strings are parsed; the closing tag `[/]` closes the latest open tag.
+///     commands.spawn((Journal, WrappedText::new("[yellow]Title[/]\nOnce upon a time...")));
+///     // Text that must show brackets as written goes through `StyledText::plain`.
+///     let name = "[Bob]";
+///     commands.spawn((Journal, WrappedText::new(StyledText::plain(name))));
+/// }
+///
+/// fn edit(mut journal: Query<&mut WrappedText, With<Journal>>) -> Result {
+///     journal.single_mut()?.set_text("A new story"); // redraws itself
+///     Ok(())
+/// }
+/// # fn main() {}
+/// ```
+///
+/// This component is not saved by savestates, because its paint and rules are not reflectable. A
+/// `WrappedText` on an entity without a [`TerminalGrid`] draws nothing and logs one warning.
+#[derive(Component, Clone, Debug)]
+pub struct WrappedText {
+    text: StyledText,
+    rules: WrapRules,
+    paint: TextPaint,
+    first_line: usize,
+    visible_characters: Option<usize>,
+    layout: WrapLayout,
+    /// The layer size (columns, rows) of the last layout pass, `ZERO` before the first.
+    layer_size: UVec2,
+    needs_layout: bool,
+    needs_draw: bool,
+}
+
+impl Default for WrappedText {
+    /// Empty text with the defaults of [`new`](Self::new).
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl WrappedText {
+    /// Text to wrap: a [`StyledText`] (tags, highlights, and pauses stay), or a string that is
+    /// parsed as markup like [`StyledText::new`]. For text that shows brackets as written, pass
+    /// [`StyledText::plain`]. Starts with fill rules, white text that keeps the layer's
+    /// background, the first line at the top, and everything visible.
+    pub fn new(text: impl Into<StyledText>) -> Self {
+        Self {
+            text: text.into(),
+            rules: WrapRules::fill(),
+            paint: TextPaint::solid(Color::WHITE),
+            first_line: 0,
+            visible_characters: None,
+            layout: WrapLayout::default(),
+            layer_size: UVec2::ZERO,
+            needs_layout: true,
+            needs_draw: true,
+        }
+    }
+
+    /// This text with `rules` instead of the fill rules.
+    #[must_use]
+    pub fn with_rules(mut self, rules: WrapRules) -> Self {
+        self.set_rules(rules);
+        self
+    }
+
+    /// This text with `paint`: a [`CellPaint`], a [`Color`], or a [`TextPaint`]. The highlights of
+    /// a [`StyledText`] are added on top.
+    #[must_use]
+    pub fn with_paint(mut self, paint: impl Into<TextPaint>) -> Self {
+        self.set_paint(paint);
+        self
+    }
+
+    /// This text with `first_line` as the wrapped line drawn at the layer's top row.
+    #[must_use]
+    pub fn with_first_line(mut self, first_line: usize) -> Self {
+        self.set_first_line(first_line);
+        self
+    }
+
+    /// This text showing only the first `visible_characters` characters (`None` shows all).
+    #[must_use]
+    pub fn with_visible_characters(mut self, visible_characters: Option<usize>) -> Self {
+        self.set_visible_characters(visible_characters);
+        self
+    }
+
+    /// The text, with its highlights and pauses.
+    pub const fn text(&self) -> &StyledText {
+        &self.text
+    }
+
+    /// Replaces the text (see [`new`](Self::new) for what is accepted). It wraps and draws again.
+    pub fn set_text(&mut self, text: impl Into<StyledText>) {
+        self.text = text.into();
+        self.needs_layout = true;
+        self.needs_draw = true;
+    }
+
+    /// The wrap rules.
+    pub const fn rules(&self) -> &WrapRules {
+        &self.rules
+    }
+
+    /// Replaces the wrap rules. Fill rules take the layer width; exact rules keep their own.
+    pub fn set_rules(&mut self, rules: WrapRules) {
+        self.rules = rules;
+        self.needs_layout = true;
+        self.needs_draw = true;
+    }
+
+    /// Replaces the paint (see [`with_paint`](Self::with_paint)).
+    pub fn set_paint(&mut self, paint: impl Into<TextPaint>) {
+        self.paint = paint.into();
+        self.needs_draw = true;
+    }
+
+    /// The current wrapped lines. Empty until the first layout pass (after spawning, the next run
+    /// of [`WrappedTextSystems::Layout`]); an edit made after that is wrapped on the next pass.
+    pub const fn layout(&self) -> &WrapLayout {
+        &self.layout
+    }
+
+    /// The wrapped line drawn at the layer's top row, counting from 0.
+    pub const fn first_line(&self) -> usize {
+        self.first_line
+    }
+
+    /// Replaces the first drawn line, for scrolling and paging. Past the last line the layer
+    /// stays empty.
+    pub fn set_first_line(&mut self, first_line: usize) {
+        if self.first_line != first_line {
+            self.first_line = first_line;
+            self.needs_draw = true;
+        }
+    }
+
+    /// How many characters are shown, or `None` for all of them.
+    pub const fn visible_characters(&self) -> Option<usize> {
+        self.visible_characters
+    }
+
+    /// Replaces the number of shown characters: `None` draws everything, `Some(count)` draws the
+    /// first `count` characters of the plain text, like a typewriter reveal.
+    pub fn set_visible_characters(&mut self, visible_characters: Option<usize>) {
+        if self.visible_characters != visible_characters {
+            self.visible_characters = visible_characters;
+            self.needs_draw = true;
+        }
+    }
+
+    /// How many wrapped lines fit in the layer: its height in rows. It is 0 until the first layout
+    /// pass (after spawning, the next run of [`WrappedTextSystems::Layout`]).
+    pub const fn visible_line_count(&self) -> usize {
+        self.layer_size.y as usize
+    }
+
+    /// The largest [`first_line`](Self::first_line) that still fills the page: the line count
+    /// minus the visible line count, 0 when everything fits. Like [`layout`](Self::layout), it
+    /// is current after the layout pass.
+    pub fn max_first_line(&self) -> usize {
+        self.layout
+            .line_count()
+            .saturating_sub(self.visible_line_count())
+    }
+}
+
+/// Wraps again when the text, the rules, or the layer width changed, and notes the layer size.
+fn lay_out_wrapped_text(mut texts: Query<(&mut WrappedText, &TerminalGrid)>) {
+    for (mut wrapped, grid) in &mut texts {
+        // The flags are internal bookkeeping, so they must not count as a change of the component.
+        let wrapped = wrapped.bypass_change_detection();
+        let size = UVec2::new(grid.width(), grid.height());
+        if size == wrapped.layer_size && !wrapped.needs_layout {
+            continue;
+        }
+        if wrapped.needs_layout || size.x != wrapped.layer_size.x {
+            let WrappedText {
+                layout,
+                text,
+                rules,
+                ..
+            } = &mut *wrapped;
+            layout.lay_out_for(grid, text.plain_text(), rules);
+            wrapped.needs_layout = false;
+        }
+        wrapped.layer_size = size;
+        wrapped.needs_draw = true;
+    }
+}
+
+/// Clears the layer and draws the visible lines when anything that shows changed.
+fn draw_wrapped_text(mut texts: Query<(&mut WrappedText, GridWriter)>) {
+    for (mut wrapped, mut writer) in &mut texts {
+        let wrapped = wrapped.bypass_change_detection();
+        if !wrapped.needs_draw {
+            continue;
+        }
+        wrapped.needs_draw = false;
+        let clear = CellPaint::new(Color::WHITE, Color::NONE);
+        let area = CellRectangle::new(0, 0, writer.width(), writer.height());
+        writer.fill_rectangle(area, ' ', clear);
+        // Lines above the layer's top row fall off the grid, which the writers skip.
+        let top = -i32::try_from(wrapped.first_line).unwrap_or(i32::MAX);
+        let position = IVec2::new(0, top);
+        let paint = wrapped.text.paint(wrapped.paint.clone());
+        match wrapped.visible_characters {
+            None => writer.write_wrapped_text(position, &wrapped.layout, paint),
+            Some(count) => {
+                writer.write_revealed_wrapped_text(position, &wrapped.layout, paint, count);
+            }
+        }
+    }
+}
+
+/// Logs one warning per entity that has a [`WrappedText`] but no grid to draw on.
+fn warn_about_missing_grids(
+    orphans: Query<Entity, (With<WrappedText>, Without<TerminalGrid>)>,
+    mut warned: Local<EntityHashSet>,
+) {
+    warned.retain(|&entity| orphans.contains(entity));
+    for entity in &orphans {
+        if warned.insert(entity) {
+            warn!("Entity {entity} has a WrappedText but no TerminalGrid, so nothing is drawn");
+        }
+    }
+}
+
+/// Registers the layout and draw systems of [`WrappedText`].
+pub(super) fn add_wrapped_text_systems(app: &mut App) {
+    app.configure_sets(
+        Update,
+        (WrappedTextSystems::Layout, WrappedTextSystems::Draw).chain(),
+    )
+    .add_systems(
+        Update,
+        (
+            lay_out_wrapped_text.in_set(WrappedTextSystems::Layout),
+            draw_wrapped_text.in_set(WrappedTextSystems::Draw),
+            warn_about_missing_grids,
+        ),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+    use crate::terminal::{Cell, GridCanvas};
+
+    #[derive(Component)]
+    struct Journal;
+
+    fn app_with_layer(columns: u32, rows: u32, text: WrappedText) -> (App, Entity) {
+        let mut app = App::new();
+        add_wrapped_text_systems(&mut app);
+        let canvas = GridCanvas::new(columns, rows, Cell::default());
+        let layer = app
+            .world_mut()
+            .spawn((Journal, TerminalGrid::from(canvas), text))
+            .id();
+        (app, layer)
+    }
+
+    fn row_text(app: &App, layer: Entity, row: i32, length: i32) -> String {
+        let grid = app
+            .world()
+            .get::<TerminalGrid>(layer)
+            .expect("the layer has a grid");
+        (0..length)
+            .map(|column| {
+                grid.get(IVec2::new(column, row))
+                    .map_or('?', |cell| cell.glyph())
+            })
+            .collect()
+    }
+
+    fn wrapped(app: &App, layer: Entity) -> &WrappedText {
+        app.world()
+            .get::<WrappedText>(layer)
+            .expect("the layer has wrapped text")
+    }
+
+    #[test]
+    fn fill_rules_in_a_plain_layout_keep_each_paragraph_on_one_line() {
+        let mut layout = WrapLayout::default();
+        layout.lay_out("one two three four\nfive", &WrapRules::fill());
+        assert_eq!(layout.line_count(), 2);
+        assert!(WrapRules::fill().is_fill());
+        assert!(!WrapRules::width(4).is_fill());
+    }
+
+    #[test]
+    fn the_text_wraps_at_the_layer_width_and_draws() {
+        let (mut app, layer) = app_with_layer(7, 4, WrappedText::new("aaa bbb ccc"));
+        app.update();
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 2);
+        assert_eq!(row_text(&app, layer, 0, 7), "aaa bbb");
+        assert_eq!(row_text(&app, layer, 1, 3), "ccc");
+        assert_eq!(wrapped(&app, layer).visible_line_count(), 4);
+    }
+
+    #[test]
+    fn changing_the_text_wraps_and_draws_again() {
+        let (mut app, layer) = app_with_layer(7, 4, WrappedText::new("aaa bbb ccc"));
+        app.update();
+        let mut texts = app.world_mut().query::<&mut WrappedText>();
+        for mut text in texts.iter_mut(app.world_mut()) {
+            text.set_text("xx yy");
+        }
+        app.update();
+        assert_eq!(row_text(&app, layer, 0, 7), "xx yy  ");
+        assert_eq!(row_text(&app, layer, 1, 3), "   ");
+    }
+
+    #[test]
+    fn resizing_the_layer_wraps_again() {
+        let (mut app, layer) = app_with_layer(11, 4, WrappedText::new("aaa bbb ccc"));
+        app.update();
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 1);
+        let resized = |mut writers: Query<GridWriter>| {
+            for mut writer in &mut writers {
+                writer.resize(5, 4, Cell::default());
+            }
+        };
+        app.world_mut()
+            .run_system_once(resized)
+            .expect("the resize system runs");
+        app.update();
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 3);
+        assert_eq!(row_text(&app, layer, 2, 3), "ccc");
+    }
+
+    #[test]
+    fn the_first_line_scrolls_the_text_up() {
+        let text = WrappedText::new("aaa bbb ccc").with_first_line(1);
+        let (mut app, layer) = app_with_layer(3, 2, text);
+        app.update();
+        assert_eq!(wrapped(&app, layer).first_line(), 1);
+        assert_eq!(row_text(&app, layer, 0, 3), "bbb");
+        assert_eq!(row_text(&app, layer, 1, 3), "ccc");
+    }
+
+    #[test]
+    fn visible_characters_reveal_the_start_of_the_text() {
+        let text = WrappedText::new("abcdef").with_visible_characters(Some(2));
+        let (mut app, layer) = app_with_layer(8, 2, text);
+        app.update();
+        assert_eq!(row_text(&app, layer, 0, 6), "ab    ");
+        let mut texts = app.world_mut().query::<&mut WrappedText>();
+        for mut text in texts.iter_mut(app.world_mut()) {
+            text.set_visible_characters(None);
+        }
+        app.update();
+        assert_eq!(row_text(&app, layer, 0, 6), "abcdef");
+    }
+
+    #[test]
+    fn exact_rules_keep_their_own_width() {
+        let text = WrappedText::new("aaa bbb").with_rules(WrapRules::width(3));
+        let (mut app, layer) = app_with_layer(20, 3, text);
+        app.update();
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 2);
+    }
+
+    #[test]
+    fn strings_are_parsed_as_markup_and_plain_shows_brackets_as_written() {
+        assert_eq!(StyledText::from("[red]x[/red]").plain_text(), "x");
+        assert_eq!(
+            StyledText::from(String::from("[red]x[/]")).plain_text(),
+            "x"
+        );
+        assert_eq!(StyledText::plain("[red]x").plain_text(), "[red]x");
+    }
+
+    #[test]
+    fn lay_out_for_fill_rules_use_the_width_of_the_source() {
+        let canvas = GridCanvas::new(7, 2, Cell::default());
+        let mut layout = WrapLayout::default();
+        layout.lay_out_for(&canvas, "aaa bbb ccc", &WrapRules::fill());
+        assert_eq!(layout.line_count(), 2);
+        layout.lay_out_for(&canvas, "aaa bbb ccc", &WrapRules::width(3));
+        assert_eq!(layout.line_count(), 3);
+    }
+
+    #[test]
+    fn the_default_is_empty_text_with_the_new_defaults() {
+        let text = WrappedText::default();
+        assert_eq!(text.text().plain_text(), "");
+        assert!(text.rules().is_fill());
+        assert_eq!(text.first_line(), 0);
+        assert_eq!(text.visible_characters(), None);
+    }
+
+    #[test]
+    fn the_largest_first_line_still_fills_the_page() {
+        let (mut app, layer) = app_with_layer(3, 2, WrappedText::new("aaa bbb ccc ddd"));
+        assert_eq!(wrapped(&app, layer).max_first_line(), 0);
+        app.update();
+        // Four lines, two rows.
+        assert_eq!(wrapped(&app, layer).max_first_line(), 2);
+    }
+}

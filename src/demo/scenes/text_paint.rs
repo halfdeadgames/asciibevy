@@ -5,8 +5,6 @@
 //! R restarts. All words go on the text layer, which has twice as many columns as the art layer
 //! under it; the art layer only holds a band of colors for the keep-background lines.
 
-use std::fmt;
-
 use asciibevy::{
     CellColorPart, GradientDirection, OklabGradient, prelude::*, save_state::SaveStateAppExt,
 };
@@ -67,21 +65,10 @@ const HIGHLIGHT_FOREGROUND: Color = Color::srgb(1.0, 0.9, 0.2);
 const HIGHLIGHT_BACKGROUND: Color = Color::srgb(0.1, 0.25, 0.8);
 const OVERWRITE_BACKGROUND: Color = Color::BLACK;
 
-/// What went wrong while drawing the scene.
-#[derive(Debug)]
-enum TextPaintSceneError {
-    GridMissing,
-}
-
-impl fmt::Display for TextPaintSceneError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::GridMissing => write!(formatter, "the text paint text grid is not spawned"),
-        }
-    }
-}
-
-impl std::error::Error for TextPaintSceneError {}
+/// Marks the text layer that holds every painted line.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct TextPaintText;
 
 /// The time of the typewriter line, in seconds. Saved, so a load shows the same characters.
 #[derive(Component, Reflect, Default, Debug, PartialEq)]
@@ -100,6 +87,7 @@ struct SceneLayouts {
 /// Registers the text paint scene.
 pub fn register(app: &mut App) {
     app.register_saved_component::<TextPaintClock>()
+        .register_saved_component::<TextPaintText>()
         .add_systems(OnEnter(SCREEN), spawn_text_paint)
         .add_systems(FixedUpdate, advance_clock.run_if(in_state(SCREEN)))
         .add_systems(
@@ -142,7 +130,7 @@ fn spawn_text_paint(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
         Saved,
         children![
             (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
-            (Name::new(format!("{NAME} text")), text.into_layer()),
+            (Name::new(TEXT_NAME), TextPaintText, text.into_layer()),
         ],
     ));
     Ok(())
@@ -176,13 +164,10 @@ fn seek_forward(mut clocks: Query<&mut TextPaintClock>) -> Result {
 fn draw_text(
     clocks: Query<&TextPaintClock>,
     mut layouts: Local<SceneLayouts>,
-    mut grids: Query<(&Name, GridWriter)>,
+    mut text_layers: Query<GridWriter, With<TextPaintText>>,
 ) -> Result {
     let clock = clocks.single()?;
-    let (_, mut writer) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == TEXT_NAME)
-        .ok_or(TextPaintSceneError::GridMissing)?;
+    let mut writer = text_layers.single_mut()?;
     draw_scene(&mut writer, &mut layouts, clock.seconds)?;
     Ok(())
 }

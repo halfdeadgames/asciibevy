@@ -18,7 +18,10 @@
 
 use std::fmt;
 
-use asciibevy::{CellEffectParseError, CellEffectRegistry, TweenClock, ZoneShape, prelude::*};
+use asciibevy::{
+    CellEffectParseError, CellEffectRegistry, TweenClock, ZoneShape, prelude::*,
+    save_state::SaveStateAppExt,
+};
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
 
 use crate::demo::{
@@ -178,10 +181,19 @@ const LABELS: [(i32, i32, &str); 13] = [
     (53, 26, "Single cells with effects"),
 ];
 
+/// Marks the art layer that holds the effect blocks.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct EffectsArt;
+
+/// Marks the text layer with the labels and the status lines.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct EffectsText;
+
 /// What went wrong while building or running the scene.
 #[derive(Debug)]
 enum CellEffectsSceneError {
-    GridMissing(&'static str),
     ZonesMissing,
     Effect(CellEffectParseError),
 }
@@ -189,7 +201,6 @@ enum CellEffectsSceneError {
 impl fmt::Display for CellEffectsSceneError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::GridMissing(name) => write!(formatter, "the {name} grid is not spawned"),
             Self::ZonesMissing => write!(formatter, "the scene has no effect zones"),
             Self::Effect(error) => write!(formatter, "an effect text is wrong: {error}"),
         }
@@ -206,22 +217,25 @@ impl From<CellEffectParseError> for CellEffectsSceneError {
 
 /// Registers the cell effects scene.
 pub fn register(app: &mut App) {
-    app.add_systems(OnEnter(SCREEN), spawn_scene).add_systems(
-        Update,
-        (
-            spawn_zones.run_if(zones_missing),
-            toggle_pause.run_if(input_just_pressed(KeyCode::Space)),
-            restart.run_if(input_just_pressed(KeyCode::KeyR)),
-            seek_backward.run_if(input_just_pressed(KeyCode::Comma)),
-            seek_forward.run_if(input_just_pressed(KeyCode::Period)),
-            scroll_map_left.run_if(input_just_pressed(KeyCode::ArrowLeft)),
-            scroll_map_right.run_if(input_just_pressed(KeyCode::ArrowRight)),
-            redraw_map_block,
-            draw_status,
-        )
-            .chain()
-            .run_if(in_state(SCREEN)),
-    );
+    app.register_saved_component::<EffectsArt>()
+        .register_saved_component::<EffectsText>()
+        .add_systems(OnEnter(SCREEN), spawn_scene)
+        .add_systems(
+            Update,
+            (
+                spawn_zones.run_if(zones_missing),
+                toggle_pause.run_if(input_just_pressed(KeyCode::Space)),
+                restart.run_if(input_just_pressed(KeyCode::KeyR)),
+                seek_backward.run_if(input_just_pressed(KeyCode::Comma)),
+                seek_forward.run_if(input_just_pressed(KeyCode::Period)),
+                scroll_map_left.run_if(input_just_pressed(KeyCode::ArrowLeft)),
+                scroll_map_right.run_if(input_just_pressed(KeyCode::ArrowRight)),
+                redraw_map_block,
+                draw_status,
+            )
+                .chain()
+                .run_if(in_state(SCREEN)),
+        );
 }
 
 fn spawn_scene(
@@ -241,8 +255,13 @@ fn spawn_scene(
         DemoScreenContent,
         Saved,
         children![
-            (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
-            (Name::new(TEXT_NAME), text.into_layer()),
+            (
+                Name::new(NAME),
+                EffectsArt,
+                TerminalGrid::from(art),
+                DRAWING_FONT
+            ),
+            (Name::new(TEXT_NAME), EffectsText, text.into_layer()),
         ],
     ));
     Ok(())
@@ -329,13 +348,9 @@ fn parse_effects(
 fn spawn_zones(
     mut commands: Commands,
     registry: Res<CellEffectRegistry>,
-    grids: Query<(Entity, &Name), With<TerminalGrid>>,
+    art: Query<Entity, With<EffectsArt>>,
 ) -> Result {
-    let art = grids
-        .iter()
-        .find(|(_, name)| name.as_str() == NAME)
-        .map(|(entity, _)| entity)
-        .ok_or(CellEffectsSceneError::GridMissing(NAME))?;
+    let art = art.single()?;
     commands.entity(art).insert(MapView::new(MAP_START));
     for (index, block) in BLOCKS.iter().enumerate() {
         let effects =
@@ -446,17 +461,14 @@ fn write_line(target: &mut impl DrawTarget, y: i32, text: &str) {
 fn draw_status(
     zones: Query<(&CellEffectZone, &TweenClock)>,
     views: Query<&MapView, With<TerminalGrid>>,
-    mut grids: Query<(&Name, GridWriter)>,
+    mut text_layers: Query<GridWriter, With<EffectsText>>,
 ) -> Result {
     let (zone, clock) = zones
         .iter()
         .next()
         .ok_or(CellEffectsSceneError::ZonesMissing)?;
     let origin = views.single()?.origin();
-    let (_, mut text) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == TEXT_NAME)
-        .ok_or(CellEffectsSceneError::GridMissing(TEXT_NAME))?;
+    let mut text = text_layers.single_mut()?;
     let state = if zone.is_paused() {
         "paused"
     } else {

@@ -138,9 +138,9 @@
 //! # Layer placement
 //!
 //! A [`LayerPlacement`] on a layer sets its offset (in whole cells, plus a pixel part for
-//! sub-cell movement), zoom, rotation (around a pivot), and parallax against a named camera by
-//! writing the layer's own `Transform`. Picking and the drive tools follow it. [`LayerOffset`]
-//! stays the sub-cell scroll of the drawn cells only.
+//! sub-cell movement), zoom, rotation (around a pivot), and parallax against the camera with the
+//! [`ParallaxCamera`] marker by writing the layer's own `Transform`. Picking and the drive tools
+//! follow it. [`LayerOffset`] stays the sub-cell scroll of the drawn cells only.
 //!
 //! # Panels and clipping
 //!
@@ -299,13 +299,13 @@ pub mod prelude {
     // Layout
     pub use crate::{
         GridCellSize, GridStack, GridStackCommands, InPanel, LayerBounds, LayerOffset,
-        LayerPlacement, LayerPosition, PlacedAtCell, StackCellFont, StackPanels,
+        LayerPlacement, LayerPosition, ParallaxCamera, PlacedAtCell, StackCellFont, StackPanels,
     };
 
     // Text
     pub use crate::{
         GradientSpan, StyledText, StyledTextParser, TextForeground, TextHighlight, TextLine,
-        TextOverlay, TextPaint, TextStyles, TypewriterReveal, WrapLayout, WrapRules,
+        TextOverlay, TextPaint, TextStyles, TypewriterReveal, WrapLayout, WrapRules, WrappedText,
     };
 
     // Map view

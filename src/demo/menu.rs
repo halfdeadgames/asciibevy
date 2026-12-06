@@ -157,10 +157,12 @@ pub enum DemoScene {
     /// Wrapped Latin and CJK text and a text field with a caret, on a grid that gives wide
     /// characters two cells.
     WideCharacters,
+    /// A journal page whose text wraps, hyphenates, and scrolls itself.
+    WrappedTextPage,
 }
 
 impl DemoScene {
-    const ALL: [Self; 36] = [
+    const ALL: [Self; 37] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -197,6 +199,7 @@ impl DemoScene {
         Self::DropShadows,
         Self::TextStyles,
         Self::WideCharacters,
+        Self::WrappedTextPage,
     ];
 }
 
@@ -429,6 +432,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Text tags", DemoScene::TextTags),
                 scene("Text styles", DemoScene::TextStyles),
                 scene("Wide characters", DemoScene::WideCharacters),
+                scene("Wrapped text", DemoScene::WrappedTextPage),
             ],
         },
         MenuNode {
@@ -532,6 +536,11 @@ fn entry_rows(
 #[reflect(Component, Default)]
 pub struct MenuGrid;
 
+/// Marks the header grid that every scene screen shows.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+pub struct SceneHeader;
+
 /// The selected entry index of each menu, so going back highlights the entry you came from.
 #[derive(Resource, Reflect, Default, Debug)]
 #[reflect(Resource, Default)]
@@ -605,7 +614,8 @@ impl Plugin for MenuPlugin {
             .init_resource::<CursorPosition>()
             .register_saved_state::<DemoScreen>()
             .register_saved_resource::<MenuSelections>()
-            .register_saved_component::<MenuGrid>();
+            .register_saved_component::<MenuGrid>()
+            .register_saved_component::<SceneHeader>();
         for menu in DemoMenu::ALL {
             app.add_systems(OnEnter(DemoScreen::Menu(menu)), spawn_menu);
         }
@@ -735,6 +745,7 @@ fn spawn_scene_header(mut commands: Commands, state: Res<State<DemoScreen>>) -> 
     }
     commands.spawn((
         Name::new("Scene header"),
+        SceneHeader,
         TerminalGrid::from(canvas),
         MENU_FONT,
         Transform::from_translation(HEADER_TOP_LEFT),

@@ -5,8 +5,6 @@
 //! effects change only the glyphs or only the backgrounds. The words layer shows what each level
 //! reaches: only the stack and the screen change it.
 
-use std::fmt;
-
 use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::reflect::ReflectResource, input::common_conditions::input_just_pressed, prelude::*,
@@ -75,25 +73,22 @@ pub struct LayerColorEffectsState {
     screen_preset: usize,
 }
 
-#[derive(Debug)]
-enum LayerColorEffectsError {
-    GridMissing(&'static str),
-}
+/// Marks the bottom layer that the layer-level effect applies to.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct ColorEffectsArt;
 
-impl fmt::Display for LayerColorEffectsError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::GridMissing(name) => write!(formatter, "the grid {name} is not spawned"),
-        }
-    }
-}
-
-impl std::error::Error for LayerColorEffectsError {}
+/// Marks the words layer that shows the effect labels.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct ColorEffectsText;
 
 /// Registers the layer color effects scene.
 pub fn register(app: &mut App) {
     app.init_resource::<LayerColorEffectsState>()
         .register_saved_resource::<LayerColorEffectsState>()
+        .register_saved_component::<ColorEffectsArt>()
+        .register_saved_component::<ColorEffectsText>()
         .add_systems(OnEnter(SCREEN), spawn_layer_color_effects)
         .add_systems(OnExit(SCREEN), reset_screen_effect)
         .add_systems(
@@ -126,8 +121,13 @@ fn spawn_layer_color_effects(
         DemoScreenContent,
         Saved,
         children![
-            (Name::new(ART_NAME), TerminalGrid::from(art), DRAWING_FONT),
-            (Name::new(TEXT_NAME), text.into_layer()),
+            (
+                Name::new(ART_NAME),
+                ColorEffectsArt,
+                TerminalGrid::from(art),
+                DRAWING_FONT
+            ),
+            (Name::new(TEXT_NAME), ColorEffectsText, text.into_layer()),
         ],
     ));
     Ok(())
@@ -209,15 +209,12 @@ fn clear_presets(mut state: ResMut<LayerColorEffectsState>) {
 
 fn apply_presets(
     state: Res<LayerColorEffectsState>,
-    layers: Query<(Entity, &Name), With<TerminalGrid>>,
+    bottom_layers: Query<Entity, With<ColorEffectsArt>>,
     stacks: Query<Entity, With<GridStack>>,
     mut screen_effect: ResMut<ScreenEffect>,
     mut commands: Commands,
 ) -> Result {
-    let bottom_layer = layers
-        .iter()
-        .find_map(|(entity, name)| (name.as_str() == ART_NAME).then_some(entity))
-        .ok_or(LayerColorEffectsError::GridMissing(ART_NAME))?;
+    let bottom_layer = bottom_layers.single()?;
     let stack = stacks.single()?;
     commands
         .entity(bottom_layer)
@@ -293,12 +290,9 @@ fn label_lines(
 fn refresh_label(
     state: Res<LayerColorEffectsState>,
     screen_effect: Res<ScreenEffect>,
-    mut grids: Query<(&Name, GridWriter)>,
+    mut text_layers: Query<GridWriter, With<ColorEffectsText>>,
 ) -> Result {
-    let (_, mut writer) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == TEXT_NAME)
-        .ok_or(LayerColorEffectsError::GridMissing(TEXT_NAME))?;
+    let mut writer = text_layers.single_mut()?;
     let width = writer.width();
     for (row, line) in (0..).zip(label_lines(&state, screen_effect.effect())) {
         writer.write_truncated_text(

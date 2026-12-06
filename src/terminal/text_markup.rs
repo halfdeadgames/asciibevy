@@ -184,6 +184,12 @@ impl StyledText {
         TextStyles::default().parse(markup)
     }
 
+    /// `text` exactly as written: no tags are read, so a `[` shows as itself. Use it for names and
+    /// other game text; it is [`escape`](Self::escape) followed by [`new`](Self::new).
+    pub fn plain(text: &str) -> Self {
+        Self::new(&Self::escape(text))
+    }
+
     /// `text` with every `[` doubled to `[[`, so that parsing the result gives back exactly
     /// `text` as plain text, whatever brackets it holds. Use it on names and other game text
     /// that you put inside a tagged line.

@@ -36,6 +36,7 @@ mod tween_timeline;
 mod viewport_picking;
 mod wide_characters;
 mod word_wrap;
+mod wrapped_text_page;
 
 use asciibevy::prelude::*;
 use bevy::prelude::*;
@@ -101,5 +102,6 @@ impl Plugin for ScenesPlugin {
         drop_shadows::register(app);
         text_styles::register(app);
         wide_characters::register(app);
+        wrapped_text_page::register(app);
     }
 }

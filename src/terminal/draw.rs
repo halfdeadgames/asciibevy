@@ -351,11 +351,21 @@ impl sealed::Sealed for TerminalGrid {}
 pub trait HasWideCharacters: sealed::Sealed {
     /// Whether wide characters take two cells on this grid.
     fn wide_characters(&self) -> WideCharacters;
+
+    /// The width in cells that fill rules use in [`WrapLayout::lay_out_for`], or `None` for a
+    /// source without a width (no limit then). Every grid type here has one.
+    fn fill_width(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl HasWideCharacters for TerminalGrid {
     fn wide_characters(&self) -> WideCharacters {
         TerminalGrid::wide_characters(self)
+    }
+
+    fn fill_width(&self) -> Option<u32> {
+        Some(TerminalGrid::width(self))
     }
 }
 
@@ -363,11 +373,19 @@ impl HasWideCharacters for GridCanvas {
     fn wide_characters(&self) -> WideCharacters {
         GridCanvas::wide_characters(self)
     }
+
+    fn fill_width(&self) -> Option<u32> {
+        Some(GridCanvas::width(self))
+    }
 }
 
 impl HasWideCharacters for GridWriterItem<'_, '_> {
     fn wide_characters(&self) -> WideCharacters {
         GridWriterItem::wide_characters(self)
+    }
+
+    fn fill_width(&self) -> Option<u32> {
+        Some(GridWriterItem::width(self))
     }
 }
 
@@ -948,6 +966,7 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
         paint: impl Into<TextPaint>,
     ) {
         let mut layout = WrapLayout::default();
+        let rules = rules.resolved_in(self.width());
         let rules = rules.with_wide_characters(self.wide_characters());
         layout.lay_out(text.plain_text(), &rules);
         self.write_wrapped_text(position, &layout, text.paint(paint));

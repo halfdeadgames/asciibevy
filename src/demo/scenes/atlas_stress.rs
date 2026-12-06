@@ -3,8 +3,6 @@
 
 mod generators;
 
-use std::fmt;
-
 use asciibevy::{FontLookupError, dev::FontAtlases, prelude::*, save_state::SaveStateAppExt};
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
 use generators::{CodePointBoxGenerator, FIRST_GENERATED_CODE_POINT, NoiseGenerator};
@@ -131,20 +129,15 @@ fn take_batch(start: u32, count: usize) -> Batch {
     Batch { characters, next }
 }
 
-#[derive(Debug)]
-enum AtlasStressError {
-    GridMissing(&'static str),
-}
+/// Marks the grid of generated glyphs.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct AtlasArt;
 
-impl fmt::Display for AtlasStressError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::GridMissing(name) => write!(formatter, "the grid {name} is not spawned"),
-        }
-    }
-}
-
-impl std::error::Error for AtlasStressError {}
+/// Marks the text overlay grid.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct AtlasText;
 
 /// Registers the atlas stress scene and its two generated fonts.
 pub fn register(app: &mut App) {
@@ -154,6 +147,8 @@ pub fn register(app: &mut App) {
         .init_resource::<AtlasStressState>()
         .register_saved_resource::<AtlasStressState>()
         .init_resource::<FastFillArmed>()
+        .register_saved_component::<AtlasArt>()
+        .register_saved_component::<AtlasText>()
         .add_systems(OnEnter(SCREEN), spawn_atlas_stress)
         .add_systems(
             Update,
@@ -202,10 +197,11 @@ fn spawn_atlas_stress(
         children![
             (
                 Name::new(ART_NAME),
+                AtlasArt,
                 TerminalGrid::from(art),
                 state.look.font()
             ),
-            (Name::new(TEXT_NAME), text.into_layer()),
+            (Name::new(TEXT_NAME), AtlasText, text.into_layer()),
         ],
     ));
     Ok(())
@@ -239,13 +235,10 @@ fn art_cells(characters: &[char]) -> impl Iterator<Item = (IVec2, Cell)> + '_ {
 
 fn switch_look(
     mut state: ResMut<AtlasStressState>,
-    grids: Query<(Entity, &Name)>,
+    art: Query<Entity, With<AtlasArt>>,
     mut commands: Commands,
 ) -> Result {
-    let entity = grids
-        .iter()
-        .find_map(|(entity, name)| (name.as_str() == ART_NAME).then_some(entity))
-        .ok_or(AtlasStressError::GridMissing(ART_NAME))?;
+    let entity = art.single()?;
     state.look = state.look.other();
     // Inserting (not mutating in place) is what makes the layers rebuild for the new font.
     commands.entity(entity).insert(state.look.font());
@@ -254,15 +247,12 @@ fn switch_look(
 
 fn fill_next_batch(
     mut state: ResMut<AtlasStressState>,
-    mut grids: Query<(&Name, GridWriter)>,
+    mut art: Query<GridWriter, With<AtlasArt>>,
 ) -> Result {
     if state.end_reached() {
         return Ok(());
     }
-    let (_, mut writer) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == ART_NAME)
-        .ok_or(AtlasStressError::GridMissing(ART_NAME))?;
+    let mut writer = art.single_mut()?;
     for (position, cell) in art_cells(&state.advance()) {
         writer.set_checked(position, cell)?;
     }
@@ -273,7 +263,7 @@ fn update_overlay(
     state: Res<AtlasStressState>,
     fonts: Res<GlyphFonts>,
     atlases: Res<FontAtlases>,
-    mut grids: Query<(&Name, GridWriter)>,
+    mut text_layers: Query<GridWriter, With<AtlasText>>,
 ) -> Result {
     let font = state.look.font();
     fonts.loaded(&font)?;
@@ -292,10 +282,7 @@ fn update_overlay(
             maximum_layer_dimension: atlas.maximum_layer_dimension(),
         },
     );
-    let (_, mut writer) = grids
-        .iter_mut()
-        .find(|(name, _)| name.as_str() == TEXT_NAME)
-        .ok_or(AtlasStressError::GridMissing(TEXT_NAME))?;
+    let mut writer = text_layers.single_mut()?;
     let width = writer.width();
     for (row, line) in (0..).zip(lines) {
         writer.write_truncated_text(
