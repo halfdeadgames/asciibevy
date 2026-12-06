@@ -19,17 +19,18 @@
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    collections::{HashMap, HashSet},
-    fmt, fs, io,
+    collections::{HashMap, HashSet, hash_map::Entry},
+    fmt, io,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
 use bevy::{
-    asset::{RenderAssetUsages, io::file::FileAssetReader},
+    asset::{AssetLoader, LoadContext, LoadState, RenderAssetUsages, io::Reader},
     ecs::reflect::ReflectComponent,
-    image::{CompressedImageFormats, ImageSampler, ImageType, TextureError},
+    image::{CompressedImageFormats, ImageLoaderSettings, ImageSampler, ImageType, TextureError},
     prelude::*,
+    reflect::TypePath,
     render::{render_resource::TextureFormat, renderer::RenderDevice},
 };
 
@@ -39,7 +40,7 @@ use super::character_list::{
 };
 use super::dot_glyphs;
 use super::font_atlas::{FontAtlas, FontAtlases};
-use super::glyph_generator::{GeneratedFontRegistrations, SharedGenerator};
+use super::glyph_generator::{GeneratedFontRegistrations, GlyphGenerator, SharedGenerator};
 use super::glyph_sheet::{
     CODE_PAGE_437_SLOT_COUNT, CharacterOrder, DotShape, GlyphSheetLayout, GlyphSheetRegistrations,
     GlyphSheetSource, SheetColors, SheetGeometry, code_page_437_slots, resize_nearest,
@@ -59,8 +60,9 @@ const DEFAULT_MEMORY_BUDGET_BYTES_PER_FONT: u64 = 256 * 1024 * 1024;
 
 /// How much texture memory each font's glyph atlas may use.
 ///
-/// Read when the fonts load in [`TerminalStartup`](super::TerminalStartup), so insert or change it
-/// before the app runs. [`TerminalPlugin`](super::TerminalPlugin) keeps a value inserted earlier.
+/// Read when the fonts start loading in [`TerminalStartup`](super::TerminalStartup), so insert or
+/// change it before the app runs. [`TerminalPlugin`](super::TerminalPlugin) keeps a value
+/// inserted earlier.
 /// The GPU's texture limits apply as well. A budget smaller than one starting row of glyphs makes
 /// that font fail with [`FontLoadError::AtlasBudgetTooSmall`].
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +122,9 @@ const EMBEDDED_FONTS: [EmbeddedFont; 4] = [
 /// Which bitmap font a grid is drawn with, by name. Replace the component to switch fonts.
 ///
 /// The name must belong to a built-in or registered font. Until a loaded font is set, the grid
-/// draws nothing and a warning is logged. Fonts all load once at startup in `TerminalStartup`.
+/// draws nothing and a warning is logged. A registered font whose files are still loading
+/// ([`FontStatus::Pending`]) draws nothing without a warning, and the grid appears on its own once
+/// the font is ready. Ask [`GlyphFonts::status`] or [`GlyphFonts::all_settled`] to wait for it.
 #[derive(Component, Reflect, Clone, Debug, PartialEq, Eq, Hash)]
 #[reflect(Component)]
 pub struct GridFont(Cow<'static, str>);
@@ -219,15 +223,66 @@ impl LoadedFont {
     }
 }
 
+/// Where a font is in its loading, from [`GlyphFonts::status`].
+///
+/// Fonts with files (sheets, layouts, TrueType) load in the background, so a registered font is
+/// [`Pending`](Self::Pending) for a few frames. [`GlyphFonts::load_error`] gives the reason for a
+/// [`Failed`](Self::Failed) font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FontStatus {
+    /// No font with this name is registered, and none is built in, so it will never load. Often a
+    /// misspelled name; a grid with such a font logs a warning.
+    Unknown,
+    /// The font is registered and still loading. Grids that use it draw nothing yet and appear on
+    /// their own once it is ready.
+    Pending,
+    /// The font is ready to draw with.
+    Loaded,
+    /// The font could not load. [`GlyphFonts::load_error`] says why, for example
+    /// `if let Some(error) = fonts.load_error(&font) { warn!("{error}") }`.
+    Failed,
+}
+
 /// Every font that loaded. A font that failed to load is absent, and [`GlyphFonts::load_error`]
-/// says why.
+/// says why. A font that is still loading is absent too; [`GlyphFonts::status`] tells the cases
+/// apart.
 #[derive(Resource, Default, Debug)]
 pub struct GlyphFonts {
     fonts: HashMap<GridFont, LoadedFont>,
     load_errors: HashMap<GridFont, FontLoadError>,
+    pending: HashSet<GridFont>,
 }
 
 impl GlyphFonts {
+    /// Where `font` is in its loading. A name registered twice reports the first registration's
+    /// progress; its rejected duplicate is only visible through [`GlyphFonts::load_error`].
+    ///
+    /// ```ignore
+    /// fn title_ready(fonts: Res<GlyphFonts>) -> bool {
+    ///     matches!(fonts.status(&GridFont::named_static("mira")), FontStatus::Loaded)
+    /// }
+    /// ```
+    pub fn status(&self, font: &GridFont) -> FontStatus {
+        if self.fonts.contains_key(font) {
+            FontStatus::Loaded
+        } else if self.pending.contains(font) {
+            FontStatus::Pending
+        } else if self.load_errors.contains_key(font) {
+            FontStatus::Failed
+        } else {
+            FontStatus::Unknown
+        }
+    }
+
+    /// True when no registered font is still loading: every one has loaded or failed.
+    ///
+    /// A font counts as loading from the moment it is registered with the app, so this is false
+    /// in `Startup` and `OnEnter` too. A failed font counts as finished; check
+    /// [`GlyphFonts::status`] for success.
+    pub fn all_settled(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     /// The loaded font, or `None` if it failed to load or was never registered. For a font that
     /// failed, [`GlyphFonts::load_error`] gives the reason.
     pub fn get(&self, font: &GridFont) -> Option<&LoadedFont> {
@@ -346,15 +401,46 @@ impl GlyphFonts {
     /// loading real fonts.
     #[cfg(test)]
     pub(crate) fn insert_for_test(&mut self, font: GridFont, cell_size: UVec2) {
+        self.pending.remove(&font);
         self.fonts
             .insert(font, LoadedFont::new(cell_size, vec![None], '?'));
     }
 
+    /// Adds a finished font, so tests can play the end of a load.
+    #[cfg(test)]
+    pub(crate) fn insert_loaded_for_test(&mut self, font: GridFont, loaded: LoadedFont) {
+        self.pending.remove(&font);
+        self.fonts.insert(font, loaded);
+    }
+
+    /// Marks `font` as still loading, so tests can check what pending fonts do.
+    #[cfg(test)]
+    pub(crate) fn mark_pending_for_test(&mut self, font: GridFont) {
+        self.pending.insert(font);
+    }
+
+    /// Records that a pending font failed, which also ends its pending state.
+    fn fail_pending(&mut self, font: &GridFont, error: FontLoadError) {
+        self.record_failure(font, error);
+        self.pending.remove(font);
+    }
+
     /// Logs a load failure and keeps it for [`GlyphFonts::load_error`]. The first failure of a
-    /// name wins.
+    /// name wins, except that a real failure replaces a [`FontLoadError::DuplicateName`], which
+    /// is recorded when the second registration arrives, before the first one has finished.
     fn record_failure(&mut self, font: &GridFont, error: FontLoadError) {
         error!("failed to load font {}: {error}", font.name());
-        self.load_errors.entry(font.clone()).or_insert(error);
+        match self.load_errors.entry(font.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(error);
+            }
+            Entry::Occupied(mut slot) => {
+                let was_duplicate = matches!(slot.get(), FontLoadError::DuplicateName);
+                if was_duplicate && !matches!(error, FontLoadError::DuplicateName) {
+                    slot.insert(error);
+                }
+            }
+        }
     }
 
     /// Every loaded font with its name, in no particular order.
@@ -700,6 +786,7 @@ impl FontLoadError {
 }
 
 /// Glyphs on the CPU: one RGBA layer per slot, stacked in slot order.
+#[derive(Clone)]
 struct GlyphSet {
     cell_size: UVec2,
     fallback_glyph: char,
@@ -783,70 +870,570 @@ impl CharacterSource<'_> {
     }
 }
 
-/// Loads the built-in fonts, then every registered sheet, synchronously. A failure is logged and
-/// that font stays absent. Without a render device (headless runs) the atlas is planned for the
-/// WebGL2 minimum limits, which every GPU meets.
+/// The raw bytes of a font file read through the asset server: a TrueType or OpenType font, a
+/// RON layout, or a character list. The files are decoded when the font is built.
+#[derive(Asset, TypePath, Debug)]
+pub(crate) struct FontFile(Vec<u8>);
+
+/// Reads font files as [`FontFile`] bytes, so every font file goes through the asset server.
+#[derive(Default, TypePath)]
+pub(crate) struct FontFileLoader;
+
+impl AssetLoader for FontFileLoader {
+    type Asset = FontFile;
+    type Settings = ();
+    type Error = io::Error;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &Self::Settings,
+        _load_context: &mut LoadContext<'_>,
+    ) -> Result<FontFile, io::Error> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        Ok(FontFile(bytes))
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["ttf", "otf", "ron", "txt"]
+    }
+}
+
+/// The GPU limits and memory budget every atlas is planned with. Computed once when the fonts
+/// first start loading, so fonts added later use the same numbers.
+#[derive(Resource, Clone, Copy)]
+pub(crate) struct AtlasPlan {
+    limits: AtlasLimits,
+    budget: AtlasBudget,
+}
+
+impl Default for AtlasPlan {
+    fn default() -> Self {
+        Self {
+            limits: atlas_limits(None),
+            budget: plan_atlas_budget(&GlyphAtlasSettings::default()),
+        }
+    }
+}
+
+/// One font to load: the same data the registration methods of the app record.
+pub(crate) enum FontRequest {
+    /// A glyph sheet, from a layout file or a layout built in code.
+    Sheet(GlyphSheetSource),
+    /// A font whose glyphs a generator draws, with no files.
+    Generated {
+        cell_size: UVec2,
+        generator: Arc<dyn GlyphGenerator>,
+    },
+    /// A TrueType file, relative to the assets folder.
+    TrueType {
+        path: PathBuf,
+        settings: TrueTypeSettings,
+    },
+}
+
+/// A font whose files are being read by the asset server.
+struct InFlightFont {
+    font: GridFont,
+    stage: LoadStage,
+}
+
+/// The files a sheet font waits for.
+struct SheetFiles {
+    layout: GlyphSheetLayout,
+    image_path: PathBuf,
+    image: Handle<Image>,
+    list: Option<(PathBuf, Handle<FontFile>)>,
+}
+
+/// What an in-flight font is waiting for.
+enum LoadStage {
+    Layout {
+        path: PathBuf,
+        file: Handle<FontFile>,
+    },
+    Sheet(Box<SheetFiles>),
+    TrueType {
+        path: PathBuf,
+        settings: TrueTypeSettings,
+        file: Handle<FontFile>,
+    },
+}
+
+/// The fonts waiting to load and the ones loading. Registrations made before the app runs enter
+/// it when `TerminalStartup` runs; later ones can push into it during play.
+#[derive(Resource)]
+pub(crate) struct FontLoadQueue {
+    taken_names: HashSet<GridFont>,
+    builtins: Vec<(GridFont, GlyphSet)>,
+    waiting: Vec<(GridFont, FontRequest)>,
+    in_flight: Vec<InFlightFont>,
+}
+
+impl Default for FontLoadQueue {
+    fn default() -> Self {
+        Self {
+            taken_names: EMBEDDED_FONTS
+                .iter()
+                .map(|embedded| GridFont::named_static(embedded.name))
+                .collect(),
+            builtins: Vec::new(),
+            waiting: Vec::new(),
+            in_flight: Vec::new(),
+        }
+    }
+}
+
+impl FontLoadQueue {
+    /// Queues `font` to load. A name that is a built-in name or was queued before is recorded as
+    /// a [`FontLoadError::DuplicateName`] failure and not queued. Otherwise the font shows as
+    /// [`FontStatus::Pending`] until it loads or fails.
+    pub(crate) fn push(
+        &mut self,
+        glyph_fonts: &mut GlyphFonts,
+        font: GridFont,
+        request: FontRequest,
+    ) {
+        if !self.taken_names.insert(font.clone()) {
+            glyph_fonts.record_failure(&font, FontLoadError::DuplicateName);
+            // Registering marked the name pending. A built-in name, or one whose first font is
+            // done, has nothing left to wait for.
+            if !self.is_queued(&font) {
+                glyph_fonts.pending.remove(&font);
+            }
+            return;
+        }
+        glyph_fonts.pending.insert(font.clone());
+        self.waiting.push((font, request));
+    }
+
+    /// True while a font with this name waits to start or is loading.
+    fn is_queued(&self, font: &GridFont) -> bool {
+        self.waiting.iter().any(|(queued, _)| queued == font)
+            || self.in_flight.iter().any(|loading| &loading.font == font)
+    }
+
+    /// True while some font still has to start or finish loading.
+    pub(crate) fn has_work(&self) -> bool {
+        !self.waiting.is_empty() || !self.in_flight.is_empty()
+    }
+}
+
+/// Loads the built-in fonts, which are compiled in, and queues every registered font. Generated
+/// fonts have no files, so they are ready at once; fonts with files start loading in the next
+/// system and finish in [`finish_font_loads`]. Without a render device (headless runs) the atlas
+/// is planned for the WebGL2 minimum limits, which every GPU meets.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct resource of the loading system"
+)]
 pub(crate) fn load_glyph_fonts(
     mut glyph_fonts: ResMut<GlyphFonts>,
     mut font_atlases: ResMut<FontAtlases>,
     mut registrations: ResMut<GlyphSheetRegistrations>,
     mut generated_registrations: ResMut<GeneratedFontRegistrations>,
     mut images: ResMut<Assets<Image>>,
+    mut queue: ResMut<FontLoadQueue>,
+    mut plan: ResMut<AtlasPlan>,
     render_device: Option<Res<RenderDevice>>,
     settings: Res<GlyphAtlasSettings>,
 ) {
-    let limits = plan_atlas_limits(render_device.as_deref());
-    let budget = plan_atlas_budget(&settings);
-    let assets_folder = FileAssetReader::get_base_path().join(ASSETS_FOLDER);
+    *plan = AtlasPlan {
+        limits: plan_atlas_limits(render_device.as_deref()),
+        budget: plan_atlas_budget(&settings),
+    };
     let builtins = build_builtin_sets(&mut glyph_fonts);
-    let mut customs = Vec::new();
-    let mut taken_names: HashSet<GridFont> = EMBEDDED_FONTS
-        .iter()
-        .map(|embedded| GridFont::named_static(embedded.name))
-        .collect();
-    load_sheet_fonts(
-        &registrations,
-        &assets_folder,
-        &builtins,
-        &mut taken_names,
-        &mut customs,
-        &mut glyph_fonts,
-    );
-    load_generated_fonts(
-        &generated_registrations,
-        limits,
-        &builtins,
-        &mut taken_names,
-        &mut customs,
-        &mut glyph_fonts,
-    );
-    load_true_type_fonts(
-        &generated_registrations,
-        &assets_folder,
-        limits,
-        &builtins,
-        &mut taken_names,
-        &mut customs,
-        &mut glyph_fonts,
-    );
-    let builtins = builtins.into_iter().map(|(font, set)| (font, set, None));
-    for (font, set, generator) in builtins.chain(customs) {
+    for (font, set) in &builtins {
         register_font_atlas(
-            font,
-            set,
-            generator,
-            limits,
-            budget,
+            font.clone(),
+            set.clone(),
+            None,
+            plan.limits,
+            plan.budget,
             &mut images,
             &mut font_atlases,
             &mut glyph_fonts,
         );
     }
+    queue.builtins = builtins;
+    for (font, source) in registrations.entries() {
+        queue.push(
+            &mut glyph_fonts,
+            font.clone(),
+            FontRequest::Sheet(source.clone()),
+        );
+    }
+    for (font, cell_size, generator) in &generated_registrations.entries {
+        let request = FontRequest::Generated {
+            cell_size: *cell_size,
+            generator: generator.clone(),
+        };
+        queue.push(&mut glyph_fonts, font.clone(), request);
+    }
+    for (font, path, settings) in &generated_registrations.true_type_entries {
+        let request = FontRequest::TrueType {
+            path: path.clone(),
+            settings: *settings,
+        };
+        queue.push(&mut glyph_fonts, font.clone(), request);
+    }
     mark_all_fonts_loaded(&mut registrations, &mut generated_registrations);
+    settle_generated_fonts(
+        &mut queue,
+        *plan,
+        &mut images,
+        &mut font_atlases,
+        &mut glyph_fonts,
+    );
 }
 
-/// A font that is built but not yet uploaded: its name, glyph set, and optional generator.
-type PendingFont = (GridFont, GlyphSet, Option<SharedGenerator>);
+/// Starts the asset server loads of every queued font that has files.
+pub(crate) fn start_font_loads(
+    mut queue: ResMut<FontLoadQueue>,
+    mut glyph_fonts: ResMut<GlyphFonts>,
+    asset_server: Res<AssetServer>,
+) {
+    if queue.waiting.is_empty() {
+        return;
+    }
+    let queue = &mut *queue;
+    for (font, request) in std::mem::take(&mut queue.waiting) {
+        let started = match request {
+            FontRequest::Sheet(source) => start_sheet_load(&source, &asset_server),
+            FontRequest::TrueType { path, settings } => {
+                start_true_type_load(path, settings, &asset_server)
+            }
+            generated @ FontRequest::Generated { .. } => {
+                queue.waiting.push((font, generated));
+                continue;
+            }
+        };
+        match started {
+            Ok(stage) => queue.in_flight.push(InFlightFont { font, stage }),
+            Err(error) => glyph_fonts.fail_pending(&font, error),
+        }
+    }
+}
+
+/// Builds the fonts whose files have been read, uploads their atlases, and redraws the grids and
+/// stacks that were waiting for them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct resource of the loading system"
+)]
+pub(crate) fn finish_font_loads(
+    mut queue: ResMut<FontLoadQueue>,
+    mut glyph_fonts: ResMut<GlyphFonts>,
+    mut font_atlases: ResMut<FontAtlases>,
+    plan: Res<AtlasPlan>,
+    mut images: ResMut<Assets<Image>>,
+    files: Res<Assets<FontFile>>,
+    asset_server: Res<AssetServer>,
+    mut commands: Commands,
+) {
+    let queue = &mut *queue;
+    let mut settled = settle_generated_fonts(
+        queue,
+        *plan,
+        &mut images,
+        &mut font_atlases,
+        &mut glyph_fonts,
+    );
+    for loading in std::mem::take(&mut queue.in_flight) {
+        let environment = LoadEnvironment {
+            asset_server: &asset_server,
+            files: &files,
+            images: &images,
+            builtins: &queue.builtins,
+            limits: plan.limits,
+        };
+        match advance_load(loading.stage, &environment) {
+            Advance::Waiting(stage) => queue.in_flight.push(InFlightFont {
+                font: loading.font,
+                stage,
+            }),
+            Advance::Finished(built) => {
+                settle_font(
+                    loading.font.clone(),
+                    built,
+                    *plan,
+                    &mut images,
+                    &mut font_atlases,
+                    &mut glyph_fonts,
+                );
+                settled.push(loading.font);
+            }
+        }
+    }
+    if !settled.is_empty() {
+        commands.queue(move |world: &mut World| redraw_after_font_loads(world, &settled));
+    }
+}
+
+/// Marks a font as pending the moment it is registered, so [`GlyphFonts::status`] and
+/// [`GlyphFonts::all_settled`] are right before `TerminalStartup` has run.
+pub(crate) fn mark_font_registered(world: &mut World, font: &GridFont) {
+    world
+        .get_resource_or_insert_with(GlyphFonts::default)
+        .pending
+        .insert(font.clone());
+}
+
+/// Run condition that is true once every registered font has loaded or failed, for
+/// `.run_if(fonts_settled)`. A failed font counts as settled; check [`GlyphFonts::status`] for
+/// success.
+///
+/// ```ignore
+/// app.add_systems(Update, spawn_title.run_if(fonts_settled).run_if(run_once));
+/// ```
+pub fn fonts_settled(fonts: Res<GlyphFonts>) -> bool {
+    fonts.all_settled()
+}
+
+/// Run condition: some font has not finished loading.
+pub(crate) fn fonts_are_loading(queue: Res<FontLoadQueue>) -> bool {
+    queue.has_work()
+}
+
+/// Finishes the queued generated fonts, which need no files. Returns the names that settled.
+fn settle_generated_fonts(
+    queue: &mut FontLoadQueue,
+    plan: AtlasPlan,
+    images: &mut Assets<Image>,
+    font_atlases: &mut FontAtlases,
+    glyph_fonts: &mut GlyphFonts,
+) -> Vec<GridFont> {
+    let mut settled = Vec::new();
+    for (font, request) in std::mem::take(&mut queue.waiting) {
+        match request {
+            FontRequest::Generated {
+                cell_size,
+                generator,
+            } => {
+                let built =
+                    build_generated_font(cell_size, generator, plan.limits, &queue.builtins);
+                settle_font(font.clone(), built, plan, images, font_atlases, glyph_fonts);
+                settled.push(font);
+            }
+            other => queue.waiting.push((font, other)),
+        }
+    }
+    settled
+}
+
+/// Registers a built font, or records why it failed, and takes it off the pending list.
+fn settle_font(
+    font: GridFont,
+    built: Result<BuiltFont, FontLoadError>,
+    plan: AtlasPlan,
+    images: &mut Assets<Image>,
+    font_atlases: &mut FontAtlases,
+    glyph_fonts: &mut GlyphFonts,
+) {
+    match built {
+        Ok((set, generator)) => register_font_atlas(
+            font.clone(),
+            set,
+            generator,
+            plan.limits,
+            plan.budget,
+            images,
+            font_atlases,
+            glyph_fonts,
+        ),
+        Err(error) => glyph_fonts.record_failure(&font, error),
+    }
+    glyph_fonts.pending.remove(&font);
+}
+
+/// A built glyph set with the generator that draws on top of it, if any.
+type BuiltFont = (GlyphSet, Option<SharedGenerator>);
+
+/// The shared inputs for checking whether a font's files are ready.
+struct LoadEnvironment<'a> {
+    asset_server: &'a AssetServer,
+    files: &'a Assets<FontFile>,
+    images: &'a Assets<Image>,
+    builtins: &'a [(GridFont, GlyphSet)],
+    limits: AtlasLimits,
+}
+
+enum Advance {
+    Waiting(LoadStage),
+    Finished(Result<BuiltFont, FontLoadError>),
+}
+
+/// How far the asset server is with one file.
+enum FileProgress {
+    Waiting,
+    Ready,
+    Failed(String),
+}
+
+fn file_progress<A: Asset>(asset_server: &AssetServer, handle: &Handle<A>) -> FileProgress {
+    match asset_server.load_state(handle.id()) {
+        LoadState::Loaded => FileProgress::Ready,
+        LoadState::Failed(error) => FileProgress::Failed(error.to_string()),
+        LoadState::NotLoaded | LoadState::Loading => FileProgress::Waiting,
+    }
+}
+
+fn read_error(relative: &Path, message: &str) -> FontLoadError {
+    FontLoadError::Read {
+        path: Path::new(ASSETS_FOLDER).join(relative),
+        source: io::Error::other(message.to_owned()),
+    }
+}
+
+/// Checks a font file's path and starts loading it.
+fn load_font_file(
+    relative: &Path,
+    asset_server: &AssetServer,
+) -> Result<Handle<FontFile>, FontLoadError> {
+    join_asset_path(Path::new(ASSETS_FOLDER), relative)?;
+    Ok(asset_server.load(relative.to_path_buf()))
+}
+
+fn start_sheet_load(
+    source: &GlyphSheetSource,
+    asset_server: &AssetServer,
+) -> Result<LoadStage, FontLoadError> {
+    match source {
+        GlyphSheetSource::LayoutFile(relative) => Ok(LoadStage::Layout {
+            path: relative.clone(),
+            file: load_font_file(relative, asset_server)?,
+        }),
+        GlyphSheetSource::Layout(layout) => Ok(LoadStage::Sheet(Box::new(start_sheet_files(
+            layout.clone(),
+            asset_server,
+        )?))),
+    }
+}
+
+/// Starts loading the sheet image, and the character list when the layout names one. The image
+/// keeps its pixels in main memory only, because the glyphs are cut out of it on the CPU.
+fn start_sheet_files(
+    layout: GlyphSheetLayout,
+    asset_server: &AssetServer,
+) -> Result<SheetFiles, FontLoadError> {
+    join_asset_path(Path::new(ASSETS_FOLDER), &layout.image)?;
+    let image = asset_server
+        .load_builder()
+        .with_settings(|settings: &mut ImageLoaderSettings| {
+            settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+        })
+        .load(layout.image.clone());
+    let list = match &layout.character_order {
+        CharacterOrder::CodePage437 => None,
+        CharacterOrder::CharacterListFile(relative) => {
+            Some((relative.clone(), load_font_file(relative, asset_server)?))
+        }
+    };
+    Ok(SheetFiles {
+        image_path: layout.image.clone(),
+        layout,
+        image,
+        list,
+    })
+}
+
+fn start_true_type_load(
+    path: PathBuf,
+    settings: TrueTypeSettings,
+    asset_server: &AssetServer,
+) -> Result<LoadStage, FontLoadError> {
+    let file = load_font_file(&path, asset_server)?;
+    Ok(LoadStage::TrueType {
+        path,
+        settings,
+        file,
+    })
+}
+
+/// Moves one font along: still waiting, or finished with a built glyph set or an error.
+fn advance_load(stage: LoadStage, environment: &LoadEnvironment<'_>) -> Advance {
+    match stage {
+        LoadStage::Layout { path, file } => match file_progress(environment.asset_server, &file) {
+            FileProgress::Waiting => Advance::Waiting(LoadStage::Layout { path, file }),
+            FileProgress::Failed(message) => Advance::Finished(Err(read_error(&path, &message))),
+            FileProgress::Ready => {
+                let started = parse_layout(environment.files.get(&file), &path)
+                    .and_then(|layout| start_sheet_files(layout, environment.asset_server));
+                match started {
+                    Ok(files) => Advance::Waiting(LoadStage::Sheet(Box::new(files))),
+                    Err(error) => Advance::Finished(Err(error)),
+                }
+            }
+        },
+        LoadStage::Sheet(files) => advance_sheet(files, environment),
+        LoadStage::TrueType {
+            path,
+            settings,
+            file,
+        } => match file_progress(environment.asset_server, &file) {
+            FileProgress::Waiting => Advance::Waiting(LoadStage::TrueType {
+                path,
+                settings,
+                file,
+            }),
+            FileProgress::Failed(message) => Advance::Finished(Err(read_error(&path, &message))),
+            FileProgress::Ready => Advance::Finished(build_true_type_font(
+                &path,
+                settings,
+                environment.files.get(&file),
+                environment.limits,
+                environment.builtins,
+            )),
+        },
+    }
+}
+
+fn advance_sheet(files: Box<SheetFiles>, environment: &LoadEnvironment<'_>) -> Advance {
+    let image_progress = file_progress(environment.asset_server, &files.image);
+    let list_progress = files
+        .list
+        .as_ref()
+        .map(|(_, handle)| file_progress(environment.asset_server, handle));
+    if let FileProgress::Failed(message) = &image_progress {
+        return Advance::Finished(Err(read_error(&files.image_path, message)));
+    }
+    if let (Some((path, _)), Some(FileProgress::Failed(message))) = (&files.list, &list_progress) {
+        return Advance::Finished(Err(read_error(path, message)));
+    }
+    let list_waiting = matches!(list_progress, Some(FileProgress::Waiting));
+    if matches!(image_progress, FileProgress::Waiting) || list_waiting {
+        return Advance::Waiting(LoadStage::Sheet(files));
+    }
+    Advance::Finished(build_sheet_font(&files, environment))
+}
+
+/// Cuts the loaded sheet into glyphs and adds the generated and donor glyphs.
+fn build_sheet_font(
+    files: &SheetFiles,
+    environment: &LoadEnvironment<'_>,
+) -> Result<BuiltFont, FontLoadError> {
+    let sheet = environment
+        .images
+        .get(&files.image)
+        .ok_or(FontLoadError::MissingPixelData)?;
+    let list_text = match &files.list {
+        Some((path, handle)) => {
+            let bytes = environment
+                .files
+                .get(handle)
+                .ok_or_else(|| read_error(path, "the file is no longer loaded"))?;
+            let text = std::str::from_utf8(&bytes.0)
+                .map_err(|error| read_error(path, &error.to_string()))?;
+            Some((path.as_path(), text))
+        }
+        None => None,
+    };
+    let mut set = build_custom_set(&files.layout, sheet, list_text)?;
+    append_dot_glyphs(&mut set, files.layout.dot_shape);
+    append_donor_glyphs(&mut set, environment.builtins);
+    Ok((set, None))
+}
 
 /// Reads the GPU limits (or the WebGL2 minimums without a device) and applies the dev override.
 fn plan_atlas_limits(render_device: Option<&RenderDevice>) -> AtlasLimits {
@@ -874,81 +1461,23 @@ fn plan_atlas_budget(settings: &GlyphAtlasSettings) -> AtlasBudget {
     }
 }
 
-/// Claims `font`'s name; logs, records the error, and returns false when a font already holds it.
-fn claim_font_name(
-    taken_names: &mut HashSet<GridFont>,
-    font: &GridFont,
-    glyph_fonts: &mut GlyphFonts,
-) -> bool {
-    let claimed = taken_names.insert(font.clone());
-    if !claimed {
-        glyph_fonts.record_failure(font, FontLoadError::DuplicateName);
-    }
-    claimed
-}
-
-/// Builds every registered sheet font, skipping failures with a logged error.
-fn load_sheet_fonts(
-    registrations: &GlyphSheetRegistrations,
-    assets_folder: &Path,
-    builtins: &[(GridFont, GlyphSet)],
-    taken_names: &mut HashSet<GridFont>,
-    customs: &mut Vec<PendingFont>,
-    glyph_fonts: &mut GlyphFonts,
-) {
-    for (font, source) in registrations.entries() {
-        if !claim_font_name(taken_names, font, glyph_fonts) {
-            continue;
-        }
-        match build_registered_set(source, assets_folder, builtins) {
-            Ok(set) => customs.push((font.clone(), set, None)),
-            Err(error) => glyph_fonts.record_failure(font, error),
-        }
-    }
-}
-
-/// Builds every registered generated font, skipping failures with a logged error.
-fn load_generated_fonts(
-    generated_registrations: &GeneratedFontRegistrations,
+/// Builds a generated font's glyph set, which has no files.
+fn build_generated_font(
+    cell_size: UVec2,
+    generator: Arc<dyn GlyphGenerator>,
     limits: AtlasLimits,
     builtins: &[(GridFont, GlyphSet)],
-    taken_names: &mut HashSet<GridFont>,
-    customs: &mut Vec<PendingFont>,
-    glyph_fonts: &mut GlyphFonts,
-) {
-    for (font, cell_size, generator) in &generated_registrations.entries {
-        if !claim_font_name(taken_names, font, glyph_fonts) {
-            continue;
-        }
-        if let Err(error) = check_generated_cell_size(*cell_size, limits) {
-            glyph_fonts.record_failure(font, error);
-            continue;
-        }
-        let set = build_generated_set(*cell_size, builtins);
-        let generator = SharedGenerator::new(generator.clone());
-        customs.push((font.clone(), set, Some(generator)));
-    }
+) -> Result<BuiltFont, FontLoadError> {
+    check_generated_cell_size(cell_size, limits)?;
+    let set = build_generated_set(cell_size, builtins);
+    Ok((set, Some(SharedGenerator::new(generator))))
 }
 
-/// Builds every registered TrueType font, skipping failures with a logged error.
-fn load_true_type_fonts(
-    generated_registrations: &GeneratedFontRegistrations,
-    assets_folder: &Path,
-    limits: AtlasLimits,
-    builtins: &[(GridFont, GlyphSet)],
-    taken_names: &mut HashSet<GridFont>,
-    customs: &mut Vec<PendingFont>,
-    glyph_fonts: &mut GlyphFonts,
-) {
-    for (font, relative, settings) in &generated_registrations.true_type_entries {
-        if !claim_font_name(taken_names, font, glyph_fonts) {
-            continue;
-        }
-        match build_true_type_font(relative, *settings, assets_folder, limits, builtins) {
-            Ok((set, generator)) => customs.push((font.clone(), set, Some(generator))),
-            Err(error) => glyph_fonts.record_failure(font, error),
-        }
-    }
+/// Redraws what was waiting for the fonts in `fonts`: stack resizes first, because they change
+/// grid sizes, then every grid that uses one of the fonts.
+fn redraw_after_font_loads(world: &mut World, fonts: &[GridFont]) -> Result {
+    super::stack::resume_stack_resizes(world);
+    super::layers::rebuild_grids_with_fonts(world, fonts)
 }
 
 /// Builds one font's atlas and stores it; a failure is logged and the font stays absent.
@@ -1005,26 +1534,26 @@ fn mark_all_fonts_loaded(
     generated_registrations.mark_fonts_loaded();
 }
 
-/// Reads a TrueType file and builds its glyph set and generator, which flow through the same
-/// path as a generated font.
+/// Builds the glyph set and generator of a TrueType font from its loaded bytes, which flow
+/// through the same path as a generated font.
 fn build_true_type_font(
     relative: &Path,
     settings: TrueTypeSettings,
-    assets_folder: &Path,
+    file: Option<&FontFile>,
     limits: AtlasLimits,
     builtins: &[(GridFont, GlyphSet)],
-) -> Result<(GlyphSet, SharedGenerator), FontLoadError> {
-    let path = join_asset_path(assets_folder, relative)?;
-    let bytes = fs::read(&path).map_err(|source| FontLoadError::Read {
-        path: path.clone(),
-        source,
-    })?;
+) -> Result<BuiltFont, FontLoadError> {
+    let path = Path::new(ASSETS_FOLDER).join(relative);
+    let bytes = file
+        .ok_or_else(|| read_error(relative, "the file is no longer loaded"))?
+        .0
+        .clone();
     let generator = TrueTypeGlyphGenerator::from_bytes(bytes, settings)
         .map_err(|source| FontLoadError::TrueType { path, source })?;
     let cell_size = generator.cell_size();
     check_generated_cell_size(cell_size, limits)?;
     let set = build_generated_set(cell_size, builtins);
-    Ok((set, SharedGenerator::new(Arc::new(generator))))
+    Ok((set, Some(SharedGenerator::new(Arc::new(generator)))))
 }
 
 /// Rejects a size before any glyph is resized to it, so a huge size cannot allocate.
@@ -1073,25 +1602,6 @@ fn build_embedded_set(embedded: &EmbeddedFont) -> Result<GlyphSet, FontLoadError
         SheetColors::default(),
     )?;
     append_dot_glyphs(&mut set, DotShape::default());
-    Ok(set)
-}
-
-fn build_registered_set(
-    source: &GlyphSheetSource,
-    assets_folder: &Path,
-    builtins: &[(GridFont, GlyphSet)],
-) -> Result<GlyphSet, FontLoadError> {
-    let parsed_layout;
-    let layout = match source {
-        GlyphSheetSource::Layout(layout) => layout,
-        GlyphSheetSource::LayoutFile(relative) => {
-            parsed_layout = read_layout(&join_asset_path(assets_folder, relative)?)?;
-            &parsed_layout
-        }
-    };
-    let mut set = build_custom_set(layout, assets_folder)?;
-    append_dot_glyphs(&mut set, layout.dot_shape);
-    append_donor_glyphs(&mut set, builtins);
     Ok(set)
 }
 
@@ -1147,54 +1657,44 @@ fn join_asset_path(assets_folder: &Path, relative: &Path) -> Result<PathBuf, Fon
     }
 }
 
-fn read_layout(path: &Path) -> Result<GlyphSheetLayout, FontLoadError> {
-    let text = fs::read_to_string(path).map_err(|source| FontLoadError::Read {
+/// Parses the bytes of a RON layout file. `relative` names the file in errors.
+fn parse_layout(
+    file: Option<&FontFile>,
+    relative: &Path,
+) -> Result<GlyphSheetLayout, FontLoadError> {
+    let file = file.ok_or_else(|| read_error(relative, "the file is no longer loaded"))?;
+    parse_layout_bytes(&file.0, &Path::new(ASSETS_FOLDER).join(relative))
+}
+
+fn parse_layout_bytes(bytes: &[u8], path: &Path) -> Result<GlyphSheetLayout, FontLoadError> {
+    let text = std::str::from_utf8(bytes).map_err(|error| FontLoadError::Read {
         path: path.to_path_buf(),
-        source,
+        source: io::Error::new(io::ErrorKind::InvalidData, error),
     })?;
-    ron::from_str(&text).map_err(|source| FontLoadError::LayoutParse {
+    ron::from_str(text).map_err(|source| FontLoadError::LayoutParse {
         path: path.to_path_buf(),
         source: Box::new(source),
     })
 }
 
+/// Cuts a loaded sheet into the glyphs the layout describes. `list` is the character list file's
+/// path and text, which is present exactly when the layout names one.
 fn build_custom_set(
     layout: &GlyphSheetLayout,
-    assets_folder: &Path,
+    sheet: &Image,
+    list: Option<(&Path, &str)>,
 ) -> Result<GlyphSet, FontLoadError> {
-    let sheet_path = join_asset_path(assets_folder, &layout.image)?;
-    let sheet_bytes = fs::read(&sheet_path).map_err(|source| FontLoadError::Read {
-        path: sheet_path.clone(),
-        source,
-    })?;
-    let sheet = decode_sheet(&sheet_bytes, &sheet_path)?;
-    match &layout.character_order {
-        CharacterOrder::CodePage437 => build_glyph_set(
-            &sheet,
-            layout.geometry(),
-            &CharacterSource::CodePage437,
-            layout.fallback_glyph,
-            layout.colors(),
-        ),
-        CharacterOrder::CharacterListFile(relative) => {
-            let list_path = join_asset_path(assets_folder, relative)?;
-            let text = fs::read_to_string(&list_path).map_err(|source| FontLoadError::Read {
-                path: list_path.clone(),
-                source,
-            })?;
-            let characters = CharacterSource::List {
-                path: &list_path,
-                text: &text,
-            };
-            build_glyph_set(
-                &sheet,
-                layout.geometry(),
-                &characters,
-                layout.fallback_glyph,
-                layout.colors(),
-            )
-        }
-    }
+    let characters = match list {
+        Some((path, text)) => CharacterSource::List { path, text },
+        None => CharacterSource::CodePage437,
+    };
+    build_glyph_set(
+        sheet,
+        layout.geometry(),
+        &characters,
+        layout.fallback_glyph,
+        layout.colors(),
+    )
 }
 
 fn decode_sheet(bytes: &[u8], path: &Path) -> Result<Image, FontLoadError> {
@@ -1526,7 +2026,10 @@ fn height_rank(target: UVec2, candidate: UVec2) -> (u32, bool) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::{
+        app::TaskPoolPlugin,
         ecs::system::RunSystemOnce,
         render::render_resource::{Extent3d, TextureDimension},
     };
@@ -2123,6 +2626,8 @@ mod tests {
         world.init_resource::<GlyphAtlasSettings>();
         world.init_resource::<GlyphSheetRegistrations>();
         world.init_resource::<Assets<Image>>();
+        world.init_resource::<FontLoadQueue>();
+        world.init_resource::<AtlasPlan>();
 
         world.run_system_once(load_glyph_fonts).unwrap();
 
@@ -2153,6 +2658,8 @@ mod tests {
         world.init_resource::<GlyphAtlasSettings>();
         world.init_resource::<GlyphSheetRegistrations>();
         world.init_resource::<Assets<Image>>();
+        world.init_resource::<FontLoadQueue>();
+        world.init_resource::<AtlasPlan>();
 
         world.run_system_once(load_glyph_fonts).unwrap();
 
@@ -2181,6 +2688,8 @@ mod tests {
         world.init_resource::<GlyphAtlasSettings>();
         world.init_resource::<GlyphSheetRegistrations>();
         world.init_resource::<Assets<Image>>();
+        world.init_resource::<FontLoadQueue>();
+        world.init_resource::<AtlasPlan>();
 
         world.run_system_once(load_glyph_fonts).unwrap();
 
@@ -2196,6 +2705,293 @@ mod tests {
         ));
         assert!(fonts.load_error(&GridFont::SAIKSISTT_8X8).is_none());
         assert_eq!(fonts.load_errors().count(), 2);
+    }
+
+    #[test]
+    fn status_follows_a_font_from_pending_to_loaded() {
+        let mut fonts = GlyphFonts::default();
+        let font = GridFont::named_static("status-font");
+        assert_eq!(fonts.status(&font), FontStatus::Unknown);
+        assert!(fonts.all_settled());
+
+        fonts.mark_pending_for_test(font.clone());
+        assert_eq!(fonts.status(&font), FontStatus::Pending);
+        assert!(!fonts.all_settled());
+
+        fonts.insert_for_test(font.clone(), UVec2::new(8, 8));
+        assert_eq!(fonts.status(&font), FontStatus::Loaded);
+        assert!(fonts.all_settled());
+    }
+
+    #[test]
+    fn a_failed_font_has_the_failed_status_and_settles() {
+        let mut fonts = GlyphFonts::default();
+        let font = GridFont::named_static("failing-font");
+        fonts.mark_pending_for_test(font.clone());
+        fonts.fail_pending(&font, FontLoadError::MissingPixelData);
+        assert_eq!(fonts.status(&font), FontStatus::Failed);
+        assert!(matches!(
+            fonts.load_error(&font),
+            Some(FontLoadError::MissingPixelData)
+        ));
+        assert!(fonts.all_settled());
+    }
+
+    #[test]
+    fn a_duplicate_or_built_in_name_fails_and_the_first_font_stays_pending() {
+        let mut fonts = GlyphFonts::default();
+        let mut queue = FontLoadQueue::default();
+        let name = GridFont::named_static("twice");
+        let request = || FontRequest::Sheet(GlyphSheetSource::LayoutFile(PathBuf::from("a.ron")));
+        queue.push(&mut fonts, name.clone(), request());
+        queue.push(&mut fonts, name.clone(), request());
+        queue.push(&mut fonts, GridFont::SAIKSISTT_8X8, request());
+
+        assert_eq!(fonts.status(&name), FontStatus::Pending);
+        assert!(matches!(
+            fonts.load_error(&name),
+            Some(FontLoadError::DuplicateName)
+        ));
+        assert!(matches!(
+            fonts.load_error(&GridFont::SAIKSISTT_8X8),
+            Some(FontLoadError::DuplicateName)
+        ));
+        assert_eq!(queue.waiting.len(), 1);
+        assert!(queue.has_work());
+    }
+
+    #[test]
+    fn generated_fonts_are_loaded_by_the_startup_system_and_settle_at_once() {
+        let generated = GridFont::named_static("generated-status");
+        let mut app = App::new();
+        app.register_generated_font(generated.clone(), UVec2::new(8, 8), DecliningGenerator);
+        let world = app.world_mut();
+        world.init_resource::<GlyphFonts>();
+        world.init_resource::<FontAtlases>();
+        world.init_resource::<GlyphAtlasSettings>();
+        world.init_resource::<GlyphSheetRegistrations>();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<FontLoadQueue>();
+        world.init_resource::<AtlasPlan>();
+
+        world.run_system_once(load_glyph_fonts).unwrap();
+
+        let fonts = world.resource::<GlyphFonts>();
+        assert_eq!(fonts.status(&generated), FontStatus::Loaded);
+        assert_eq!(fonts.status(&GridFont::SAIKSISTT_16X16), FontStatus::Loaded);
+        assert!(fonts.all_settled());
+        assert!(!world.resource::<FontLoadQueue>().has_work());
+    }
+
+    #[test]
+    fn a_sheet_font_is_pending_after_the_startup_system() {
+        let mut app = font_loading_app();
+        let sheet = GridFont::named_static("pending-sheet");
+        app.register_glyph_sheet(
+            sheet.clone(),
+            GlyphSheetSource::LayoutFile(PathBuf::from("fonts/missing/pending.ron")),
+        );
+        app.world_mut().run_system_once(load_glyph_fonts).unwrap();
+
+        let fonts = app.world().resource::<GlyphFonts>();
+        assert_eq!(fonts.status(&sheet), FontStatus::Pending);
+        assert!(!fonts.all_settled());
+        assert!(app.world().resource::<FontLoadQueue>().has_work());
+    }
+
+    #[test]
+    fn the_real_failure_of_a_first_registration_replaces_the_duplicate_error() {
+        let mut fonts = GlyphFonts::default();
+        let mut queue = FontLoadQueue::default();
+        let name = GridFont::named_static("fails-then-duplicated");
+        let request = || FontRequest::Sheet(GlyphSheetSource::LayoutFile(PathBuf::from("a.ron")));
+        queue.push(&mut fonts, name.clone(), request());
+        queue.push(&mut fonts, name.clone(), request());
+        assert!(matches!(
+            fonts.load_error(&name),
+            Some(FontLoadError::DuplicateName)
+        ));
+
+        fonts.fail_pending(&name, FontLoadError::MissingPixelData);
+
+        assert!(matches!(
+            fonts.load_error(&name),
+            Some(FontLoadError::MissingPixelData)
+        ));
+        assert_eq!(fonts.status(&name), FontStatus::Failed);
+    }
+
+    #[test]
+    fn a_registered_font_is_pending_before_startup_runs() {
+        let mut app = App::new();
+        let sheet = GridFont::named_static("early-sheet");
+        let generated = GridFont::named_static("early-generated");
+        let true_type = GridFont::named_static("early-true-type");
+        app.register_glyph_sheet(
+            sheet.clone(),
+            GlyphSheetSource::LayoutFile(PathBuf::from("a.ron")),
+        )
+        .register_generated_font(generated.clone(), UVec2::new(8, 8), DecliningGenerator)
+        .register_true_type_font(true_type.clone(), "a.ttf", TrueTypeSettings::new(16));
+
+        let fonts = app.world().resource::<GlyphFonts>();
+        for font in [&sheet, &generated, &true_type] {
+            assert_eq!(fonts.status(font), FontStatus::Pending);
+        }
+        assert!(!fonts.all_settled());
+    }
+
+    #[test]
+    fn a_late_registration_is_ignored_and_never_pending() {
+        let mut app = App::new();
+        app.world_mut().init_resource::<GlyphFonts>();
+        let mut registrations = GlyphSheetRegistrations::default();
+        registrations.mark_fonts_loaded();
+        app.world_mut().insert_resource(registrations);
+        let font = GridFont::named_static("too-late");
+        app.register_glyph_sheet(
+            font.clone(),
+            GlyphSheetSource::LayoutFile(PathBuf::from("a.ron")),
+        );
+
+        let fonts = app.world().resource::<GlyphFonts>();
+        assert_eq!(fonts.status(&font), FontStatus::Unknown);
+        assert!(fonts.all_settled());
+    }
+
+    #[test]
+    fn registering_a_built_in_name_does_not_leave_it_pending() {
+        let mut app = font_loading_app();
+        app.register_glyph_sheet(
+            GridFont::SAIKSISTT_8X8,
+            GlyphSheetSource::LayoutFile(PathBuf::from("a.ron")),
+        );
+        assert!(!app.world().resource::<GlyphFonts>().all_settled());
+
+        app.world_mut().run_system_once(load_glyph_fonts).unwrap();
+
+        let fonts = app.world().resource::<GlyphFonts>();
+        assert!(fonts.all_settled());
+        assert_eq!(fonts.status(&GridFont::SAIKSISTT_8X8), FontStatus::Loaded);
+        assert!(matches!(
+            fonts.load_error(&GridFont::SAIKSISTT_8X8),
+            Some(FontLoadError::DuplicateName)
+        ));
+    }
+
+    fn font_loading_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<FontFile>()
+            .init_asset_loader::<FontFileLoader>()
+            .init_resource::<GlyphFonts>()
+            .init_resource::<FontAtlases>()
+            .init_resource::<GlyphAtlasSettings>()
+            .init_resource::<GlyphSheetRegistrations>()
+            .init_resource::<GeneratedFontRegistrations>()
+            .init_resource::<AtlasPlan>()
+            .init_resource::<FontLoadQueue>()
+            .add_systems(Update, (start_font_loads, finish_font_loads).chain());
+        app
+    }
+
+    /// Updates the app until no font is loading, or panics after a few seconds.
+    fn update_until_settled(app: &mut App) {
+        for _ in 0..500 {
+            app.update();
+            if app.world().resource::<GlyphFonts>().all_settled() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the fonts did not settle");
+    }
+
+    #[test]
+    fn a_missing_font_file_becomes_failed_with_a_read_error() {
+        let mut app = font_loading_app();
+        let sheet = GridFont::named_static("missing-sheet");
+        let true_type = GridFont::named_static("missing-true-type");
+        app.register_glyph_sheet(
+            sheet.clone(),
+            GlyphSheetSource::LayoutFile(PathBuf::from("fonts/missing/none.ron")),
+        )
+        .register_true_type_font(
+            true_type.clone(),
+            "fonts/missing/none.ttf",
+            TrueTypeSettings::new(16),
+        );
+        app.world_mut().run_system_once(load_glyph_fonts).unwrap();
+
+        update_until_settled(&mut app);
+
+        let fonts = app.world().resource::<GlyphFonts>();
+        for font in [&sheet, &true_type] {
+            assert_eq!(fonts.status(font), FontStatus::Failed);
+            assert!(matches!(
+                fonts.load_error(font),
+                Some(FontLoadError::Read { .. })
+            ));
+        }
+        assert!(!app.world().resource::<FontLoadQueue>().has_work());
+    }
+
+    #[test]
+    fn a_true_type_file_loads_in_the_background_and_gets_an_atlas() {
+        let mut app = font_loading_app();
+        let font = GridFont::named_static("background-true-type");
+        app.register_true_type_font(
+            font.clone(),
+            "fonts/fira-mono/FiraMono-subset.ttf",
+            TrueTypeSettings::new(16),
+        );
+        app.world_mut().run_system_once(load_glyph_fonts).unwrap();
+        assert_eq!(
+            app.world().resource::<GlyphFonts>().status(&font),
+            FontStatus::Pending
+        );
+
+        update_until_settled(&mut app);
+
+        let fonts = app.world().resource::<GlyphFonts>();
+        assert_eq!(fonts.status(&font), FontStatus::Loaded);
+        assert!(fonts.get(&font).is_some());
+        assert!(app.world().resource::<FontAtlases>().get(&font).is_some());
+    }
+
+    #[test]
+    fn a_layout_with_an_unsafe_path_fails_without_loading_anything() {
+        let mut app = font_loading_app();
+        let font = GridFont::named_static("unsafe-layout");
+        app.register_glyph_sheet(
+            font.clone(),
+            GlyphSheetSource::LayoutFile(PathBuf::from("../outside.ron")),
+        );
+        app.world_mut().run_system_once(load_glyph_fonts).unwrap();
+
+        update_until_settled(&mut app);
+
+        let fonts = app.world().resource::<GlyphFonts>();
+        assert!(matches!(
+            fonts.load_error(&font),
+            Some(FontLoadError::UnsafePath { .. })
+        ));
+    }
+
+    #[test]
+    fn layout_bytes_must_be_text_in_the_layout_format() {
+        let path = Path::new("fonts/a/a.ron");
+        let shipped = include_bytes!("../../assets/fonts/test-12x12/test-12x12.ron");
+        assert!(parse_layout_bytes(shipped, path).is_ok());
+        assert!(matches!(
+            parse_layout_bytes(b"(image: ", path),
+            Err(FontLoadError::LayoutParse { .. })
+        ));
+        assert!(matches!(
+            parse_layout_bytes(&[0xFF, 0xFE], path),
+            Err(FontLoadError::Read { .. })
+        ));
     }
 
     fn saiksistt_sizes() -> Vec<(GridFont, UVec2)> {

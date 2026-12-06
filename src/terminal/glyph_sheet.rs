@@ -38,7 +38,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Deserializer};
 
 use super::{
-    font::GridFont,
+    font::{GridFont, mark_font_registered},
     glyph_generator::{GeneratedFontRegistrations, GlyphGenerator},
     true_type_font::TrueTypeSettings,
 };
@@ -83,7 +83,10 @@ pub enum CharacterOrder {
 /// How one sheet image is cut into glyph cells. See the module docs for the RON form.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct GlyphSheetLayout {
-    /// The PNG sheet, relative to the assets folder. Only PNG is supported.
+    /// The sheet image, relative to the assets folder. The file ending picks the image format: a
+    /// `.png` file works as always, another image type works if Bevy supports it and its feature
+    /// is on, and an unknown ending shows as [`FontStatus::Failed`](super::FontStatus::Failed)
+    /// with the error in [`GlyphFonts::load_error`](super::GlyphFonts::load_error).
     pub image: PathBuf,
     /// Size of one glyph cell in pixels. Written in RON as `(width, height)`.
     #[serde(deserialize_with = "deserialize_cell_size")]
@@ -356,10 +359,12 @@ impl GlyphSheetRegistrations {
 
 /// Adds glyph sheet registration to [`App`].
 pub trait GlyphSheetAppExt {
-    /// Registers a custom font under `font`. It is loaded in `TerminalStartup`, so
-    /// register before the app runs. Characters the sheet lacks come from the closest Saiksistt
-    /// font. A name that is a Saiksistt name or is registered twice is reported at load, and the
-    /// later registration is skipped.
+    /// Registers a custom font under `font`. Its files load in the background through the asset
+    /// server, starting in `TerminalStartup`, so register before the app runs. Until it is ready
+    /// ([`FontStatus::Loaded`](super::FontStatus::Loaded)), grids that use it draw nothing; they
+    /// appear on their own. Characters the sheet lacks come from the closest Saiksistt font. A
+    /// name that is a Saiksistt name or is registered twice is reported at load, and the later
+    /// registration is skipped.
     fn register_glyph_sheet(&mut self, font: GridFont, source: GlyphSheetSource) -> &mut Self;
 
     /// Registers a font whose glyphs `generator` draws on demand. Characters it does not draw
@@ -373,9 +378,10 @@ pub trait GlyphSheetAppExt {
     ) -> &mut Self;
 
     /// Registers a TrueType font file under `font`. `path` is relative to the assets folder and is
-    /// read when the fonts load, so register before the app runs. Cells are sized from the font at
-    /// the pixel height of `settings`; characters the font lacks come from the closest Saiksistt
-    /// font. A missing or unusable file, or a name that is taken, is reported at load and skipped.
+    /// loaded in the background like a sheet, so register before the app runs. Cells are sized
+    /// from the font at the pixel height of `settings`; characters the font lacks come from the
+    /// closest Saiksistt font. A missing or unusable file, or a name that is taken, is reported at
+    /// load and skipped.
     fn register_true_type_font(
         &mut self,
         font: GridFont,
@@ -386,11 +392,17 @@ pub trait GlyphSheetAppExt {
 
 impl GlyphSheetAppExt for App {
     fn register_glyph_sheet(&mut self, font: GridFont, source: GlyphSheetSource) -> &mut Self {
-        let mut registrations = self
-            .world_mut()
-            .get_resource_or_insert_with(GlyphSheetRegistrations::default);
-        warn_if_registered_late(registrations.fonts_loaded(), &font);
-        registrations.entries.push((font, source));
+        let late = {
+            let mut registrations = self
+                .world_mut()
+                .get_resource_or_insert_with(GlyphSheetRegistrations::default);
+            let late = warn_if_registered_late(registrations.fonts_loaded(), &font);
+            registrations.entries.push((font.clone(), source));
+            late
+        };
+        if !late {
+            mark_font_registered(self.world_mut(), &font);
+        }
         self
     }
 
@@ -400,13 +412,19 @@ impl GlyphSheetAppExt for App {
         cell_size: UVec2,
         generator: impl GlyphGenerator,
     ) -> &mut Self {
-        let mut registrations = self
-            .world_mut()
-            .get_resource_or_insert_with(GeneratedFontRegistrations::default);
-        warn_if_registered_late(registrations.fonts_loaded(), &font);
-        registrations
-            .entries
-            .push((font, cell_size, Arc::new(generator)));
+        let late = {
+            let mut registrations = self
+                .world_mut()
+                .get_resource_or_insert_with(GeneratedFontRegistrations::default);
+            let late = warn_if_registered_late(registrations.fonts_loaded(), &font);
+            registrations
+                .entries
+                .push((font.clone(), cell_size, Arc::new(generator)));
+            late
+        };
+        if !late {
+            mark_font_registered(self.world_mut(), &font);
+        }
         self
     }
 
@@ -416,13 +434,21 @@ impl GlyphSheetAppExt for App {
         path: impl Into<String>,
         settings: TrueTypeSettings,
     ) -> &mut Self {
-        let mut registrations = self
-            .world_mut()
-            .get_resource_or_insert_with(GeneratedFontRegistrations::default);
-        warn_if_registered_late(registrations.fonts_loaded(), &font);
-        registrations
-            .true_type_entries
-            .push((font, PathBuf::from(path.into()), settings));
+        let late = {
+            let mut registrations = self
+                .world_mut()
+                .get_resource_or_insert_with(GeneratedFontRegistrations::default);
+            let late = warn_if_registered_late(registrations.fonts_loaded(), &font);
+            registrations.true_type_entries.push((
+                font.clone(),
+                PathBuf::from(path.into()),
+                settings,
+            ));
+            late
+        };
+        if !late {
+            mark_font_registered(self.world_mut(), &font);
+        }
         self
     }
 }

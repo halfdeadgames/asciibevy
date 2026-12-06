@@ -1,4 +1,5 @@
 {"command":"wait_until_drawn"}
+{"command":"wait_until","check":"fonts_loaded","timeout_seconds":10}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"Enter"}

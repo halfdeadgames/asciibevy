@@ -9,6 +9,9 @@
 //! `{"command":"expect","check":"grid_text","arguments":{"grid":"Test card","row":0,"column":0,"length":9},"equals":"Saiksistt"}`.
 //! `column` defaults to 0 and `length` to the rest of the row. Grids are found by their `Name`.
 //!
+//! `{"command":"wait_until","check":"fonts_loaded"}` waits until every registered font has loaded
+//! or failed; fonts with files load in the background for a few frames after startup.
+//!
 //! `{"command":"expect","check":"drawn_cells","arguments":{"grid":"Test card","row":0,"column":0,"length":9,"part":"foreground"},"equals":["#ff0000ff"]}`
 //! reads cells as drawn after cell effects (also as the `game/drawn_cells` BRP method). `part` is
 //! `glyphs` (default, a string), `foreground`, or `background` (lists of `#rrggbbaa`: lowercase
@@ -83,6 +86,11 @@ impl Plugin for DriveChecksPlugin {
             "game/loaded_fonts",
             loaded_fonts_method
                 .described("Every loaded font as name, slots, cell_width, and cell_height"),
+        )
+        .add_check(
+            "fonts_loaded",
+            fonts_loaded_check
+                .described("True once every registered font has loaded or failed to load"),
         )
         .add_check(
             "stack_layers",
@@ -355,6 +363,12 @@ fn loaded_fonts_check(
             )
         })?;
     Ok(loaded)
+}
+
+/// True once no font is still loading. A font that failed counts as finished, so a script that
+/// waits on this goes on and then reads `loaded_fonts` to see which fonts are really there.
+fn fonts_loaded_check(fonts: Res<GlyphFonts>) -> bool {
+    fonts.all_settled()
 }
 
 fn sorted_font_names(fonts: &GlyphFonts) -> Vec<&str> {

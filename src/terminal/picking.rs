@@ -853,6 +853,8 @@ mod tests {
         world.init_resource::<GlyphSheetRegistrations>();
         world.init_resource::<GeneratedFontRegistrations>();
         world.init_resource::<Assets<Image>>();
+        world.init_resource::<crate::terminal::font::FontLoadQueue>();
+        world.init_resource::<crate::terminal::font::AtlasPlan>();
         world.init_resource::<crate::terminal::ScreenEffect>();
         world.run_system_once(load_glyph_fonts).unwrap();
         world

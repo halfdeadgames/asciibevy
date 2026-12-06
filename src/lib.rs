@@ -100,6 +100,12 @@
 //! (see [`GlyphSheetAppExt`]) before the app runs. The RON layout file names the image, the cell
 //! size, an optional margin and spacing, and the character order (see [`GlyphSheetLayout`]).
 //!
+//! Fonts with files load in the background through Bevy's asset server, so a registered font is
+//! ready a few frames after startup. Grids that use it draw nothing until then and appear on their
+//! own. [`GlyphFonts::status`] reports [`FontStatus::Pending`], [`FontStatus::Loaded`], or
+//! [`FontStatus::Failed`] for a name, and [`GlyphFonts::all_settled`] is true once every font has
+//! loaded or failed.
+//!
 //! Characters the sheet lacks are filled in from the Saiksistt font with the closest cell shape,
 //! resized to the sheet's cell size, so a sheet can hold only the glyphs it wants to change. A
 //! character that no font has draws the layout's fallback glyph.
@@ -276,7 +282,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 55 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 57 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -287,7 +293,9 @@ pub use terminal::*;
 /// types of other Bevy crates; import them from the crate root when you need them.
 pub mod prelude {
     // Setup
-    pub use crate::{GlyphFonts, GlyphSheetAppExt, GridFont, TerminalPlugin};
+    pub use crate::{
+        FontStatus, GlyphFonts, GlyphSheetAppExt, GridFont, TerminalPlugin, fonts_settled,
+    };
     pub use bevy_save_state::Saved;
 
     // Drawing

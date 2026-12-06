@@ -63,7 +63,8 @@ pub use color::{
 pub use draw::{BarDirection, CellRectangle, DrawTarget, HasWideCharacters, LineStyle};
 pub use effects::{ColorEffect, LayerEffect, ScreenEffect};
 pub use font::{
-    FontLoadError, FontLookupError, GlyphAtlasSettings, GlyphFonts, GridFont, LoadedFont,
+    FontLoadError, FontLookupError, FontStatus, GlyphAtlasSettings, GlyphFonts, GridFont,
+    LoadedFont, fonts_settled,
 };
 pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{
@@ -118,15 +119,18 @@ pub(crate) mod dev_support {
 }
 
 /// A startup schedule that runs once, before every other startup schedule and before the first
-/// state transition. The fonts load here, so grids spawned in `OnEnter` of the initial state, or
-/// in any startup schedule, find their font.
+/// state transition. The built-in fonts and generated fonts are ready here, so grids spawned in
+/// `OnEnter` of the initial state, or in any startup schedule, find them. Fonts with files (sheets,
+/// layouts, TrueType) start loading here and are ready a few frames later; grids that use them
+/// draw nothing until then and appear on their own. See [`GlyphFonts::status`].
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TerminalStartup;
 
 /// Ordering labels for the terminal's startup work in [`TerminalStartup`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TerminalSystems {
-    /// Loads the built-in and registered fonts into [`GlyphFonts`].
+    /// Loads the built-in and generated fonts into [`GlyphFonts`] and starts the loads of the
+    /// fonts with files.
     LoadFonts,
 }
 
@@ -145,6 +149,10 @@ impl Plugin for TerminalPlugin {
         app.init_resource::<GlyphFonts>()
             .init_resource::<font_atlas::FontAtlases>()
             .init_resource::<font::GlyphAtlasSettings>()
+            .init_resource::<font::AtlasPlan>()
+            .init_resource::<font::FontLoadQueue>()
+            .init_asset::<font::FontFile>()
+            .init_asset_loader::<font::FontFileLoader>()
             .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
             .init_resource::<glyph_generator::GeneratedFontRegistrations>()
             .init_resource::<TextStyles>()
@@ -168,7 +176,16 @@ impl Plugin for TerminalPlugin {
             .add_observer(layers::queue_drawing_rebuild)
             .add_systems(
                 TerminalStartup,
-                font::load_glyph_fonts.in_set(TerminalSystems::LoadFonts),
+                (font::load_glyph_fonts, font::start_font_loads)
+                    .chain()
+                    .in_set(TerminalSystems::LoadFonts),
+            )
+            .add_systems(
+                Update,
+                (font::start_font_loads, font::finish_font_loads)
+                    .chain()
+                    .run_if(font::fonts_are_loading)
+                    .before(layers::sync_changed_grids),
             )
             .add_systems(Update, layers::sync_changed_grids)
             .add_systems(

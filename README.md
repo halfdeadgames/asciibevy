@@ -19,7 +19,7 @@ A grid's font is a `GridFont`, which is a name. Four Saiksistt fonts are built i
 
 ### Adding your own glyph sheet
 
-Draw a PNG sheet of white glyphs on a transparent background, so the grid can tint them. Then register it under a name before the app runs:
+Draw a PNG sheet of white glyphs on a transparent background, so the grid can tint them. The file ending picks the image format. A `.png` file works as always. Another image type works if Bevy supports it and its feature is on. An unknown ending shows as `FontStatus::Failed`, with the error in `load_error`. Then register it under a name before the app runs:
 
 ```rust
 app.register_glyph_sheet(
@@ -71,6 +71,23 @@ For multicolored glyphs, use `glyph_colors: AsDrawn` with `OwnColors`. Saiksistt
 ### Saiksistt as the fallback font
 
 Your sheet only needs the glyphs you want to change. When it loads, every character that Saiksistt has and your sheet lacks is copied in from the Saiksistt font closest to your cell shape, resized to your cell size. A character that neither font has draws the layout's `fallback_glyph`.
+
+### Fonts load in the background
+
+Sheets, layout files, and TrueType files load through Bevy's asset server, so a registered font is ready a few frames after startup. Until then, grids that use it draw nothing. They appear on their own once the font is ready, and no warning is logged. `GlyphFonts::status(&font)` returns `FontStatus::Pending`, `Loaded`, `Failed`, or `Unknown`. A font is `Pending` from the moment you register it. `Unknown` means the name was never registered, so it will never load. A misspelled name is often the cause, and a grid that uses an `Unknown` font logs a warning.
+
+A mistyped path doesn't crash the app. The font shows as `Failed` a few frames in, and `GlyphFonts::load_error(&font)` holds the error, for example `if let Some(error) = fonts.load_error(&font) { warn!("{error}") }`.
+
+`GlyphFonts::all_settled()` is true once every registered font has either loaded or failed. Because it counts failures too, check `status` to confirm success. To wait for fonts, use the `fonts_settled` run condition:
+
+```rust
+app.add_systems(
+    Update,
+    spawn_title.run_if(fonts_settled).run_if(in_state(Screen::Title)),
+);
+```
+
+A drive script waits with `{"command":"wait_until","check":"fonts_loaded"}`.
 
 Cell backgrounds don't use a glyph from any sheet. The grid shader paints them itself, so a sheet's `█` can have gaps without showing through.
 

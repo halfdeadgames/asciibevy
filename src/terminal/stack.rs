@@ -13,7 +13,7 @@ use bevy_save_state::Saved;
 
 use super::{
     Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, StackCellFont, TerminalGrid,
-    font::LoadedFont,
+    font::{FontStatus, LoadedFont},
 };
 
 /// The z distance between two neighboring layers of a stack. A power of two, so layer depths are
@@ -185,9 +185,12 @@ pub trait GridStackCommands {
     /// that is not a multiple of a layer's cell size leaves a strip on the right and bottom, and
     /// a size under one cell gives a layer of 0 cells.
     ///
-    /// A layer whose font is not loaded keeps its old size and logs a warning. It is not
-    /// retried, so call this again after fonts load. Fonts load in `TerminalStartup`, before any
-    /// `OnEnter`. The change happens when the commands are applied.
+    /// A layer whose font is unknown or failed to load keeps its old size and logs a warning; call
+    /// this again once the font is fixed. A layer whose font is still loading
+    /// ([`FontStatus::Pending`](super::FontStatus::Pending)) keeps its old size without a warning,
+    /// and the stack resizes it by itself when the font is ready, so a call in `OnEnter` works
+    /// with fonts that load from files. Calling again replaces the waiting resize. The change
+    /// happens when the commands are applied.
     fn resize_layers(&mut self, pixel_size: UVec2, fills: &[Cell]) -> &mut Self;
 
     /// Resizes every layer so the stack covers `size_in_cells` stack cells: columns in x, rows in
@@ -201,8 +204,9 @@ pub trait GridStackCommands {
     /// [`resize_layers`](Self::resize_layers), which this calls with `size_in_cells` times the
     /// unit. No `Transform` or z is touched.
     ///
-    /// If the unit is unknown (the font is not loaded), nothing changes and a warning is logged. A
-    /// layer whose own font is not loaded keeps its old size, as for `resize_layers`.
+    /// If the unit is unknown (the font is unknown or failed), nothing changes and a warning is
+    /// logged. A font that is still loading is waited for, as for `resize_layers`, and a layer
+    /// whose own font is not loaded keeps its old size.
     fn resize_layers_in_cells(&mut self, size_in_cells: UVec2, fills: &[Cell]) -> &mut Self;
 }
 
@@ -240,50 +244,113 @@ impl GridStackCommands for EntityCommands<'_> {
     }
 
     fn resize_layers(&mut self, pixel_size: UVec2, fills: &[Cell]) -> &mut Self {
-        let fills = fills.to_vec();
+        let request = PendingStackResize::Pixels {
+            pixel_size,
+            fills: fills.to_vec(),
+        };
         self.queue_handled(
-            move |mut stack: EntityWorldMut| {
-                let layers = layer_entities(&stack);
-                stack.world_scope(|world| {
-                    let layers = layer_cell_sizes(world, &layers);
-                    resize_layer_grids(world, &layers, pixel_size, &fills);
-                });
-            },
+            move |mut stack: EntityWorldMut| apply_stack_resize(&mut stack, request),
             bevy::ecs::error::warn,
         )
     }
 
     fn resize_layers_in_cells(&mut self, size_in_cells: UVec2, fills: &[Cell]) -> &mut Self {
-        let fills = fills.to_vec();
+        let request = PendingStackResize::Cells {
+            size_in_cells,
+            fills: fills.to_vec(),
+        };
         self.queue_handled(
-            move |mut stack: EntityWorldMut| {
-                let layers = layer_entities(&stack);
-                let stack_font = stack.get::<StackCellFont>().map(|font| font.font().clone());
-                stack.world_scope(|world| {
-                    let layers = layer_cell_sizes(world, &layers);
-                    let unit = match &stack_font {
-                        Some(font) => {
-                            let loaded = world
-                                .get_resource::<GlyphFonts>()
-                                .and_then(|fonts| fonts.get(font));
-                            if loaded.is_none() {
+            move |mut stack: EntityWorldMut| apply_stack_resize(&mut stack, request),
+            bevy::ecs::error::warn,
+        )
+    }
+}
+
+/// A resize that is waiting for a font that is still loading. The stack keeps it until every font
+/// it needs is ready, then the resize runs again (see [`resume_stack_resizes`]).
+#[derive(Component, Clone, Debug)]
+pub(super) enum PendingStackResize {
+    /// A [`GridStackCommands::resize_layers`] call.
+    Pixels { pixel_size: UVec2, fills: Vec<Cell> },
+    /// A [`GridStackCommands::resize_layers_in_cells`] call.
+    Cells {
+        size_in_cells: UVec2,
+        fills: Vec<Cell>,
+    },
+}
+
+/// Whether `font` is registered and still loading, so a missing size is not a mistake yet.
+fn font_is_pending(world: &World, font: &GridFont) -> bool {
+    world
+        .get_resource::<GlyphFonts>()
+        .is_some_and(|fonts| fonts.status(font) == FontStatus::Pending)
+}
+
+/// Resizes the stack's layers as `request` says. A layer or stack font that is still loading is
+/// skipped without a warning, and the request stays on the stack to run again when the fonts
+/// finish.
+fn apply_stack_resize(stack: &mut EntityWorldMut, request: PendingStackResize) {
+    let layers = layer_entities(stack);
+    let stack_font = stack.get::<StackCellFont>().map(|font| font.font().clone());
+    let waiting = stack.world_scope(|world| {
+        let sizes = layer_cell_sizes(world, &layers);
+        let mut waiting = layers.iter().any(|&layer| {
+            world
+                .get::<GridFont>(layer)
+                .is_some_and(|font| font_is_pending(world, font))
+        });
+        let (pixel_size, fills) = match &request {
+            PendingStackResize::Pixels { pixel_size, fills } => (Some(*pixel_size), fills),
+            PendingStackResize::Cells {
+                size_in_cells,
+                fills,
+            } => {
+                let unit = match &stack_font {
+                    Some(font) => {
+                        let loaded = world
+                            .get_resource::<GlyphFonts>()
+                            .and_then(|fonts| fonts.get(font));
+                        if loaded.is_none() {
+                            if font_is_pending(world, font) {
+                                waiting = true;
+                            } else {
                                 warn!(
                                     "Cannot resize stack: its cell font {} is not loaded",
                                     font.name()
                                 );
                             }
-                            loaded.map(LoadedFont::cell_size)
                         }
-                        None => layers.first().and_then(|(_, size)| *size),
-                    };
-                    let Some(pixel_size) = pixel_size_of_stack_cells(unit, size_in_cells) else {
-                        return;
-                    };
-                    resize_layer_grids(world, &layers, pixel_size, &fills);
-                });
-            },
-            bevy::ecs::error::warn,
-        )
+                        loaded.map(LoadedFont::cell_size)
+                    }
+                    None => sizes.first().and_then(|(_, size)| *size),
+                };
+                (pixel_size_of_stack_cells(unit, *size_in_cells), fills)
+            }
+        };
+        if let Some(pixel_size) = pixel_size {
+            resize_layer_grids(world, &sizes, pixel_size, fills);
+        }
+        waiting
+    });
+    if waiting {
+        stack.insert(request);
+    } else {
+        stack.remove::<PendingStackResize>();
+    }
+}
+
+/// Runs again every stack resize that was waiting for a font, after fonts finished loading.
+pub(super) fn resume_stack_resizes(world: &mut World) {
+    let stacks: Vec<Entity> = world
+        .query_filtered::<Entity, With<PendingStackResize>>()
+        .iter(world)
+        .collect();
+    for stack in stacks {
+        if let Ok(mut stack_mut) = world.get_entity_mut(stack)
+            && let Some(request) = stack_mut.take::<PendingStackResize>()
+        {
+            apply_stack_resize(&mut stack_mut, request);
+        }
     }
 }
 
@@ -307,7 +374,7 @@ fn layer_cell_sizes(world: &World, layers: &[Entity]) -> Vec<(Entity, Option<UVe
                 let loaded = world
                     .get_resource::<GlyphFonts>()
                     .and_then(|fonts| fonts.get(font));
-                if loaded.is_none() {
+                if loaded.is_none() && !font_is_pending(world, font) {
                     warn!(
                         "Cannot resize layer {layer}: font {} is not loaded",
                         font.name()
@@ -1107,6 +1174,61 @@ mod tests {
             .resize_layers_in_cells(UVec2::new(4, 4), &[]);
         app.world_mut().flush();
         assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(2, 2)));
+    }
+
+    #[test]
+    fn a_resize_waits_for_a_pending_font_and_runs_when_it_loads() {
+        let (mut app, stack) = test_app();
+        app.init_resource::<GlyphFonts>();
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .mark_pending_for_test(GridFont::SAIKSISTT_8X8);
+        let layer = push(&mut app, stack);
+        app.world_mut()
+            .commands()
+            .entity(stack)
+            .resize_layers(UVec2::new(40, 24), &[]);
+        app.world_mut().flush();
+        assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(2, 2)));
+        assert!(app.world().get::<PendingStackResize>(stack).is_some());
+
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_for_test(GridFont::SAIKSISTT_8X8, UVec2::new(8, 8));
+        resume_stack_resizes(app.world_mut());
+
+        assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(5, 3)));
+        assert!(app.world().get::<PendingStackResize>(stack).is_none());
+    }
+
+    #[test]
+    fn a_resize_by_cells_waits_for_the_pending_stack_font() {
+        let (mut app, stack) = test_app();
+        app.init_resource::<GlyphFonts>();
+        let font = GridFont::SAIKSISTT_16X16;
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_for_test(GridFont::SAIKSISTT_8X8, UVec2::new(8, 8));
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .mark_pending_for_test(font.clone());
+        app.world_mut()
+            .entity_mut(stack)
+            .insert(StackCellFont::new(font.clone()));
+        let layer = push(&mut app, stack);
+        app.world_mut()
+            .commands()
+            .entity(stack)
+            .resize_layers_in_cells(UVec2::new(4, 4), &[]);
+        app.world_mut().flush();
+        assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(2, 2)));
+
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_for_test(font, UVec2::new(16, 16));
+        resume_stack_resizes(app.world_mut());
+
+        assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(8, 8)));
     }
 
     #[test]

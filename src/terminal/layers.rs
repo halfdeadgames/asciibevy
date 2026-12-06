@@ -15,7 +15,7 @@ use super::{
     cell_data::{cell_data_image, pack_cells, rewrite_cell},
     cell_style::CellWidth,
     effects::effects_in_world,
-    font::{GlyphFonts, GridFont, LoadedFont},
+    font::{FontStatus, GlyphFonts, GridFont, LoadedFont},
     font_atlas::{FontAtlas, FontAtlases},
     grid::{Cell, DirtyCells, PendingCells, TerminalGrid},
     grid_material::GridMaterial,
@@ -545,6 +545,25 @@ fn patch_cell_at(patches: &[CellPatch], index: usize) -> Option<&Cell> {
         .map(|patch| &patch.cell)
 }
 
+/// Rebuilds the drawing of every grid that uses one of `fonts`, after those fonts finished
+/// loading. Grids that waited for a pending font get their drawing now; grids of a failed font
+/// warn once. Every grid is tried, and the first error is returned.
+pub(super) fn rebuild_grids_with_fonts(world: &mut World, fonts: &[GridFont]) -> Result {
+    let grids: Vec<Entity> = world
+        .query_filtered::<(Entity, &GridFont), With<TerminalGrid>>()
+        .iter(world)
+        .filter(|(_, font)| fonts.contains(font))
+        .map(|(grid_entity, _)| grid_entity)
+        .collect();
+    let mut first_error = None;
+    for grid_entity in grids {
+        if let Err(error) = rebuild_grid_drawing(world, grid_entity) {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 fn rebuild_grid_drawing(world: &mut World, grid_entity: Entity) -> Result {
     match plan_drawing_rebuild(world, grid_entity)? {
         DrawingRebuild::ClearDrawing => despawn_drawing_children(world, grid_entity),
@@ -673,10 +692,13 @@ fn plan_with_atlases(
     }
     let (Some(loaded), Some(font_atlas)) = (glyph_fonts.get(font), font_atlases.get_mut(font))
     else {
-        warn!(
-            "font {} is not loaded; grid {grid_entity} is not drawn",
-            font.name()
-        );
+        // A font that is still loading is normal at startup; the grid is rebuilt when it is ready.
+        if glyph_fonts.status(font) != FontStatus::Pending {
+            warn!(
+                "font {} is not loaded; grid {grid_entity} is not drawn",
+                font.name()
+            );
+        }
         return Ok(DrawingRebuild::ClearDrawing);
     };
     let Some(specification) = drawing_specification(grid, loaded, font_atlas) else {
@@ -1036,6 +1058,53 @@ mod tests {
             .id();
         let plan = plan_drawing_rebuild(&mut world, grid);
         assert!(matches!(plan, Ok(DrawingRebuild::ClearDrawing)));
+    }
+
+    #[test]
+    fn a_grid_of_a_pending_font_appears_once_the_font_loads() {
+        let mut world = World::new();
+        world.init_resource::<GlyphFonts>();
+        world.init_resource::<FontAtlases>();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<GridMaterial>>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<crate::terminal::ScreenEffect>();
+        let font = GridFont::named("late-font");
+        let other_font = GridFont::named("other-font");
+        let grid = world
+            .spawn((TerminalGrid::new(2, 2, Cell::default()), font.clone()))
+            .id();
+        let other_grid = world
+            .spawn((TerminalGrid::new(2, 2, Cell::default()), other_font))
+            .id();
+        world
+            .resource_mut::<GlyphFonts>()
+            .mark_pending_for_test(font.clone());
+        assert!(matches!(
+            plan_drawing_rebuild(&mut world, grid),
+            Ok(DrawingRebuild::ClearDrawing)
+        ));
+        let drawing_count = |world: &mut World| {
+            world
+                .query_filtered::<(), With<GridDrawing>>()
+                .iter(world)
+                .count()
+        };
+        assert_eq!(drawing_count(&mut world), 0);
+
+        let (loaded, atlas) = test_font();
+        world
+            .resource_mut::<GlyphFonts>()
+            .insert_loaded_for_test(font.clone(), loaded);
+        world
+            .resource_mut::<FontAtlases>()
+            .insert(font.clone(), atlas);
+        rebuild_grids_with_fonts(&mut world, &[font]).unwrap();
+
+        assert_eq!(drawing_count(&mut world), 1);
+        let drawn_children = world.get::<Children>(grid).map(|children| children.len());
+        assert_eq!(drawn_children, Some(1));
+        assert!(world.get::<Children>(other_grid).is_none());
     }
 
     #[test]
