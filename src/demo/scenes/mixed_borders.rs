@@ -99,21 +99,16 @@ fn draw_divided_box(
     divider: LineStyle,
 ) {
     draw_scene_box(grid, rectangle, frame);
+    let center = rectangle.center();
     draw_scene_horizontal_line(
         grid,
-        IVec2::new(
-            rectangle.x,
-            rectangle.y + (rectangle.height / 2).cast_signed(),
-        ),
+        IVec2::new(rectangle.left(), center.y),
         rectangle.width,
         divider,
     );
     draw_scene_vertical_line(
         grid,
-        IVec2::new(
-            rectangle.x + (rectangle.width / 2).cast_signed(),
-            rectangle.y,
-        ),
+        IVec2::new(center.x, rectangle.top()),
         rectangle.height,
         divider,
     );
@@ -220,9 +215,8 @@ mod tests {
         let boxes: Vec<_> = mixed_corner_boxes().collect();
         assert_eq!(boxes.len(), 6);
         for (name, rectangle, _, _) in boxes {
-            let (left, top) = (rectangle.x, rectangle.y);
-            let right = left + rectangle.width.cast_signed() - 1;
-            let bottom = top + rectangle.height.cast_signed() - 1;
+            let (left, top) = (rectangle.left(), rectangle.top());
+            let (right, bottom) = (rectangle.right(), rectangle.bottom());
             for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
                 let glyph = grid.get(IVec2::new(x, y)).map(|cell| cell.glyph());
                 assert!(

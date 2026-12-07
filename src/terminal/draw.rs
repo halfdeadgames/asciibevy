@@ -96,6 +96,45 @@ impl CellRectangle {
         Self::new(position.x, position.y, size.x, size.y)
     }
 
+    /// The column of the left edge (the same as `x`).
+    #[must_use]
+    pub const fn left(self) -> i32 {
+        self.x
+    }
+
+    /// The row of the top edge (the same as `y`).
+    #[must_use]
+    pub const fn top(self) -> i32 {
+        self.y
+    }
+
+    /// The column of the rightmost cell, inclusive: `x + width - 1`. At width 0 it is one left of
+    /// [`left`](Self::left), so the rectangle has no columns. Values beyond the `i32` range are
+    /// clamped, so this never overflows.
+    #[must_use]
+    pub fn right(self) -> i32 {
+        clamp_to_i32(self.last_column())
+    }
+
+    /// The row of the bottom cell, inclusive: `y + height - 1`. At height 0 it is one above
+    /// [`top`](Self::top), so the rectangle has no rows. Values beyond the `i32` range are
+    /// clamped, so this never overflows.
+    #[must_use]
+    pub fn bottom(self) -> i32 {
+        clamp_to_i32(self.last_row())
+    }
+
+    /// The cell at the middle: `x + width / 2` and `y + height / 2`, clamped to the `i32` range.
+    /// For an even width or height there are two middle cells, and this picks the right (or
+    /// lower) one.
+    #[must_use]
+    pub fn center(self) -> IVec2 {
+        IVec2::new(
+            clamp_to_i32(i64::from(self.x) + i64::from(self.width / 2)),
+            clamp_to_i32(i64::from(self.y) + i64::from(self.height / 2)),
+        )
+    }
+
     /// The top-left corner: the column of the left edge and the row of the top edge.
     #[must_use]
     pub const fn position(self) -> IVec2 {
@@ -719,6 +758,27 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
             for x in 0..self.width() {
                 self.set(cell_position(x, y), fill);
             }
+        }
+    }
+
+    /// Sets every cell of row `row` (counted from 0 at the top) to `fill`, as
+    /// [`clear`](Self::clear) does for the whole grid. A row outside the grid does nothing.
+    ///
+    /// Use it to rewrite a status line, so no old characters stay behind a shorter text:
+    ///
+    /// ```ignore
+    /// target.clear_row(0, Cell::new(' '));
+    /// target.write_text(IVec2::new(0, 0), "HP 7", paint);
+    /// ```
+    fn clear_row(&mut self, row: i32, fill: Cell) {
+        let Ok(unsigned_row) = u32::try_from(row) else {
+            return;
+        };
+        if unsigned_row >= self.height() {
+            return;
+        }
+        for x in 0..self.width() {
+            self.set(cell_position(x, unsigned_row), fill);
         }
     }
 
@@ -3446,6 +3506,70 @@ mod tests {
         assert_eq!(all_rows(&canvas), ["....", "....", "...."]);
         let mut empty = blank_canvas(0, 0);
         empty.clear(marked_cell(SCROLL_FILL));
+    }
+
+    #[test]
+    fn clear_row_leaves_no_old_characters_after_a_shorter_rewrite() {
+        let mut canvas = letter_canvas();
+        canvas.clear_row(1, marked_cell(SCROLL_FILL));
+        canvas.write_text(
+            IVec2::new(0, 1),
+            "xy",
+            CellPaint::new(Color::WHITE, Color::BLACK),
+        );
+        assert_eq!(all_rows(&canvas), ["abcd", "xy..", "ijkl"]);
+    }
+
+    #[test]
+    fn clear_row_outside_the_grid_changes_nothing() {
+        let mut canvas = letter_canvas();
+        for row in [-1, 3, i32::MIN, i32::MAX] {
+            canvas.clear_row(row, marked_cell(SCROLL_FILL));
+        }
+        assert_eq!(all_rows(&canvas), ["abcd", "efgh", "ijkl"]);
+        blank_canvas(0, 0).clear_row(0, marked_cell(SCROLL_FILL));
+    }
+
+    #[test]
+    fn rectangle_edges_and_center_of_a_normal_rectangle() {
+        let rectangle = CellRectangle::new(2, 3, 5, 4);
+        assert_eq!((rectangle.left(), rectangle.top()), (2, 3));
+        assert_eq!((rectangle.right(), rectangle.bottom()), (6, 6));
+        assert_eq!(rectangle.center(), IVec2::new(4, 5));
+    }
+
+    #[test]
+    fn rectangle_edges_of_an_empty_rectangle_have_no_cells() {
+        let rectangle = CellRectangle::new(2, 3, 0, 0);
+        assert_eq!(rectangle.right(), rectangle.left() - 1);
+        assert_eq!(rectangle.bottom(), rectangle.top() - 1);
+        assert_eq!(rectangle.center(), IVec2::new(2, 3));
+    }
+
+    #[test]
+    fn rectangle_edges_of_a_one_cell_rectangle_are_its_corner() {
+        let rectangle = CellRectangle::new(-4, 7, 1, 1);
+        assert_eq!((rectangle.right(), rectangle.bottom()), (-4, 7));
+        assert_eq!(rectangle.center(), IVec2::new(-4, 7));
+    }
+
+    #[test]
+    fn rectangle_edges_work_at_negative_corners() {
+        let rectangle = CellRectangle::new(-10, -6, 4, 2);
+        assert_eq!((rectangle.right(), rectangle.bottom()), (-7, -5));
+        assert_eq!(rectangle.center(), IVec2::new(-8, -5));
+    }
+
+    #[test]
+    fn rectangle_edges_clamp_near_the_largest_values() {
+        let rectangle = CellRectangle::new(i32::MAX - 1, i32::MAX - 1, u32::MAX, u32::MAX);
+        assert_eq!(
+            (rectangle.right(), rectangle.bottom()),
+            (i32::MAX, i32::MAX)
+        );
+        assert_eq!(rectangle.center(), IVec2::MAX);
+        let smallest = CellRectangle::new(i32::MIN, i32::MIN, 0, 0);
+        assert_eq!(smallest.right(), i32::MIN);
     }
 
     #[test]

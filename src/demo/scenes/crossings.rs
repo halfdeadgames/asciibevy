@@ -57,8 +57,8 @@ impl Junction {
         horizontal: LineStyle,
         vertical: LineStyle,
     ) {
-        let middle_column = left + (SAMPLE_WIDTH / 2).cast_signed();
-        let middle_row = top + (SAMPLE_HEIGHT / 2).cast_signed();
+        let middle = CellRectangle::new(left, top, SAMPLE_WIDTH, SAMPLE_HEIGHT).center();
+        let (middle_column, middle_row) = (middle.x, middle.y);
         let draw_through_horizontal = |grid: &mut GridCanvas| {
             draw_scene_horizontal_line(
                 grid,
