@@ -1024,6 +1024,7 @@ pub(super) fn add_picking_systems(app: &mut App) {
     app.register_saved_component::<Pickable>()
         .register_saved_component::<OverlayLayer>()
         .register_saved_component::<PickEmptyCells>()
+        .add_plugins(super::cell_pointer::add_cell_pointer_systems)
         .add_systems(
             PreUpdate,
             pick_grid_layers
@@ -1033,7 +1034,7 @@ pub(super) fn add_picking_systems(app: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6};
 
     use bevy::{
@@ -1075,12 +1076,12 @@ mod tests {
         GridCanvas::new(4, 3, plain_cell(' ', Color::NONE))
     }
 
-    fn filled_canvas() -> GridCanvas {
+    pub(crate) fn filled_canvas() -> GridCanvas {
         GridCanvas::new(4, 3, plain_cell(' ', Color::BLACK))
     }
 
     /// The world point at the middle of cell `x`, `y` of a layer whose corner is the origin.
-    fn cell_center(x: u32, y: u32) -> Vec2 {
+    pub(crate) fn cell_center(x: u32, y: u32) -> Vec2 {
         Vec2::new((x as f32 + 0.5) * 8.0, -(y as f32 + 0.5) * 16.0)
     }
 
@@ -1090,7 +1091,7 @@ mod tests {
         layer_point_from_world(&GlobalTransform::default(), world_point)
     }
 
-    fn world_with_fonts() -> World {
+    pub(crate) fn world_with_fonts() -> World {
         let mut world = World::new();
         world.init_resource::<GlyphFonts>();
         world.init_resource::<FontAtlases>();
@@ -1105,7 +1106,7 @@ mod tests {
         world
     }
 
-    fn spawn_layer(
+    pub(crate) fn spawn_layer(
         world: &mut World,
         stack: Entity,
         canvas: GridCanvas,

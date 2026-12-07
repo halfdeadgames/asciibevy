@@ -22,6 +22,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::{
     cell_layout::GridCellSize,
+    cell_pointer::HoveredCell,
     cell_style::{CellEffectId, CellStyle, CellWidth, WideCharacters},
     paint::CellPaint,
     text_layout::character_cells,
@@ -278,7 +279,7 @@ impl Default for Cell {
 /// corner in world pixels, with y pointing up; add your own `Transform` to put the grid somewhere.
 #[derive(Component, Debug, Reflect)]
 #[reflect(Component)]
-#[require(DirtyCells, GridCellSize, Transform, Visibility)]
+#[require(DirtyCells, GridCellSize, HoveredCell, Transform, Visibility)]
 pub struct TerminalGrid {
     width: u32,
     height: u32,

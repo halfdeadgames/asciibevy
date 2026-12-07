@@ -1,8 +1,11 @@
 //! Pointer picking: the layer and cell under the mouse or a finger, read two ways.
 //!
 //! The "Helper" line comes from `GridPointer::topmost_layer_at` every frame. The "Event" and
-//! "Click" lines come from observers of the picking events `PointerOver`, `PointerMove`, and
-//! `PointerClick` on the layers, with the cell from `GridPointer::cell_at_hit`. The top layer draws
+//! "Click" lines come from observers on the layers: the "Event" line from `PointerOver` and
+//! `PointerMove` with the cell from `GridPointer::cell_at_hit`, the "Click" line from the library's
+//! `CellClicked` event, which already carries the cell. The "Drag" line shows the last
+//! `CellDragEnd` ("Drag: bottom 6,5 to 8,4") or `CellDragCancelled` ("Drag: bottom 6,5 cancelled").
+//! The top layer draws
 //! a magenta box but has `Pickable::IGNORE`, so neither way ever reports it, and the "Ignored" line
 //! shows its cell under the pointer and that it is not pickable. Spaces in the words, and cells
 //! with no glyph and no background, are not hit either, so the layer below shows through.
@@ -19,21 +22,23 @@ use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::PointerPicking);
 const STACK_COLUMNS: u32 = 40;
-const STACK_ROWS: u32 = 21;
+const STACK_ROWS: u32 = 22;
 const LAYER_NAME_PREFIX: &str = "Pointer picking ";
 const HELPER_ROW: i32 = 16;
 const EVENT_ROW: i32 = 17;
 const CLICK_ROW: i32 = 18;
 const IGNORED_ROW: i32 = 19;
 const BLOCKING_ROW: i32 = 20;
+const DRAG_ROW: i32 = 21;
 const EVENT_LABEL: &str = "Event:";
 const CLICK_LABEL: &str = "Click:";
-const INITIAL_READOUT: [(i32, &str); 5] = [
+const INITIAL_READOUT: [(i32, &str); 6] = [
     (HELPER_ROW, "Helper: none"),
     (EVENT_ROW, "Event: none"),
     (CLICK_ROW, "Click: none"),
     (IGNORED_ROW, "Ignored: none"),
     (BLOCKING_ROW, "Blocking: on (B toggles)"),
+    (DRAG_ROW, "Drag: none"),
 ];
 /// The bottom layer cells that draw a dot over the sprite: two cells wide, one tall.
 const SPRITE_CELLS: CellRectangle = CellRectangle::new(16, 13, 2, 1);
@@ -101,6 +106,8 @@ pub fn register(app: &mut App) {
         .add_observer(show_over)
         .add_observer(show_move)
         .add_observer(show_click)
+        .add_observer(show_drag_end)
+        .add_observer(show_drag_cancelled)
         .add_systems(OnEnter(SCREEN), spawn_pointer_picking_demo)
         .add_systems(
             Update,
@@ -271,6 +278,18 @@ fn event_text(label: &str, layer_name: &str, cell: Option<IVec2>) -> String {
     }
 }
 
+/// The drag readout line: from `start` to `end`, or cancelled when the drag ended off the layer.
+fn drag_text(layer_name: &str, start: IVec2, end: Option<IVec2>) -> String {
+    let layer = layer_label(layer_name);
+    match end {
+        Some(end) => format!(
+            "Drag: {layer} {},{} to {},{}",
+            start.x, start.y, end.x, end.y
+        ),
+        None => format!("Drag: {layer} {},{} cancelled", start.x, start.y),
+    }
+}
+
 fn ignored_text(pointer: &GridPointer, layer: Entity, position: Option<Vec2>) -> String {
     let Some(point) = position else {
         return "Ignored: none".to_owned();
@@ -372,6 +391,27 @@ impl EventReadout<'_, '_> {
         let text = event_text(label, layer_name, self.pointer.cell_at_hit(layer, hit));
         self.rows.write(ReadoutRow { row, text });
     }
+
+    fn show_drag(&mut self, layer: Entity, start: IVec2, end: Option<IVec2>) {
+        // Other scenes' grids send cell events to this observer too.
+        let Ok(layer_name) = self.layers.get(layer) else {
+            return;
+        };
+        let text = drag_text(layer_name, start, end);
+        self.rows.write(ReadoutRow {
+            row: DRAG_ROW,
+            text,
+        });
+    }
+
+    fn show_cell(&mut self, layer: Entity, cell: IVec2, row: i32, label: &str) {
+        // Other scenes' grids send cell events to this observer too.
+        let Ok(layer_name) = self.layers.get(layer) else {
+            return;
+        };
+        let text = event_text(label, layer_name, Some(cell));
+        self.rows.write(ReadoutRow { row, text });
+    }
 }
 
 fn show_over(on: On<PointerOver>, mut readout: EventReadout) {
@@ -382,13 +422,35 @@ fn show_move(on: On<PointerMove>, mut readout: EventReadout) {
     readout.show(on.entity, &on.hit, EVENT_ROW, EVENT_LABEL);
 }
 
-fn show_click(on: On<PointerClick>, mut readout: EventReadout) {
-    readout.show(on.entity, &on.hit, CLICK_ROW, CLICK_LABEL);
+fn show_click(click: On<CellClicked>, mut readout: EventReadout) {
+    // A cell event comes only from a layer that was hit, so the cell is always known.
+    readout.show_cell(click.layer, click.cell, CLICK_ROW, CLICK_LABEL);
+}
+
+fn show_drag_end(drag: On<CellDragEnd>, mut readout: EventReadout) {
+    readout.show_drag(drag.layer, drag.start_cell, Some(drag.end_cell));
+}
+
+fn show_drag_cancelled(drag: On<CellDragCancelled>, mut readout: EventReadout) {
+    readout.show_drag(drag.layer, drag.start_cell, None);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drag_line_names_both_cells_or_says_cancelled() {
+        let start = IVec2::new(2, 3);
+        assert_eq!(
+            drag_text("Pointer picking bottom", start, Some(IVec2::new(5, 4))),
+            "Drag: bottom 2,3 to 5,4"
+        );
+        assert_eq!(
+            drag_text("Pointer picking bottom", start, None),
+            "Drag: bottom 2,3 cancelled"
+        );
+    }
 
     #[test]
     fn layer_names_lose_the_scene_prefix() {
@@ -420,7 +482,7 @@ mod tests {
 
     #[test]
     fn readout_rows_fit_the_layers() {
-        const { assert!(BLOCKING_ROW < STACK_ROWS.cast_signed()) };
+        const { assert!(DRAG_ROW < STACK_ROWS.cast_signed()) };
         for (rectangle, _) in FILLED_BLOCKS {
             let bottom = rectangle.y.saturating_add_unsigned(rectangle.height);
             assert!(bottom <= HELPER_ROW);

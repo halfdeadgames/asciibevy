@@ -6,7 +6,7 @@
 //! cells that the scroll uncovered. The grid is one cell larger than the view on every side,
 //! because the offset uncovers up to one cell at the edges; a `LayerBounds` clips the map and the
 //! text layer to the view, so the extra cells never show. The text layer shows the origin, the
-//! offset, and the map cell under the pointer (`map_cell_at`). The bounds put both layers two
+//! offset, and the map cell under the pointer (the map layer's `HoveredCell` and its `MapView`). The bounds put both layers two
 //! cells in from the corner, and a black frame with a see-through window draws the border box.
 //!
 //! Mocks caller task R1 (a scrolling map window with a text readout).
@@ -118,8 +118,8 @@ fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
                 MapView::new(IVec2::ZERO),
                 VIEW_BOUNDS,
             ),
-            // An overlay is not hoverable and not blocking, so `map_cell_at` and picking reach the
-            // map below.
+            // Overlays are not hoverable and not blocking, so picking and the map's
+            // `HoveredCell` reach the map below.
             (
                 Name::new(format!("{NAME} frame")),
                 TerminalGrid::from(build_frame()),
@@ -131,6 +131,7 @@ fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
                 text.into_layer(),
                 MapWindowText,
                 VIEW_BOUNDS,
+                OverlayLayer,
             ),
         ],
     ));
@@ -237,16 +238,15 @@ fn fill_pending_cells(mut views: Query<MapViewWriter, With<MapWindowGrid>>) -> R
 }
 
 fn read_pointer(
-    pointer: GridPointer,
-    grids: Query<Entity, With<MapWindowGrid>>,
+    grids: Query<(&HoveredCell, &MapView), With<MapWindowGrid>>,
     mut cells: MessageWriter<PointerMapCell>,
 ) -> Result {
-    let grid = match grids.single() {
-        Ok(grid) => grid,
+    let (hovered, view) = match grids.single() {
+        Ok(found) => found,
         Err(QuerySingleError::NoEntities(_)) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let map_cell = pointer.map_cell_under_main_pointer(grid);
+    let map_cell = hovered.cell().map(|cell| view.map_cell(cell));
     cells.write(PointerMapCell(map_cell));
     Ok(())
 }

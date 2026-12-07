@@ -54,6 +54,14 @@
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":18,"length":17},"equals":"Click: bottom 8,4"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":16,"length":24},"equals":"Helper: text 7,3 layer 1"}
+{"command":"drag","from":{"target":"grid_cell","grid":"Pointer picking bottom","row":5,"column":6},"to":{"target":"grid_cell","grid":"Pointer picking bottom","row":4,"column":8},"frames":10}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":21,"length":23},"equals":"Drag: bottom 6,5 to 8,4"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":18,"length":17},"equals":"Click: bottom 8,4"}
+{"command":"drag","from":{"target":"grid_cell","grid":"Pointer picking bottom","row":5,"column":6},"to":{"target":"grid_cell","grid":"Scene header","row":0,"column":1},"frames":10}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":21,"length":26},"equals":"Drag: bottom 6,5 cancelled"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Pointer picking text","row":18,"length":17},"equals":"Click: bottom 8,4"}
 {"command":"key_tap","key":"Escape"}
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Input"}

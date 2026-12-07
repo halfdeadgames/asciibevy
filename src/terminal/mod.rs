@@ -8,6 +8,7 @@ mod camera_framing;
 mod cell_data;
 mod cell_effects;
 mod cell_layout;
+mod cell_pointer;
 mod cell_style;
 mod character_list;
 mod color;
@@ -59,6 +60,9 @@ pub use cell_effects::{
     ParameterValue, ZoneShape,
 };
 pub use cell_layout::{GridCellSize, PlacedAtCell, StackCellFont};
+pub use cell_pointer::{
+    CellClicked, CellDragCancelled, CellDragEnd, CellPressed, CellScrolled, HoveredCell,
+};
 pub use cell_style::{CellEffectId, CellStyle, CellWidth, WideCharacters};
 pub use color::{
     CellColorPart, ColorPalette, GradientDirection, OklabGradient, PerceptualMix,
