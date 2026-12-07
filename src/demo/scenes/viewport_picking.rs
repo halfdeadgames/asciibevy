@@ -2,18 +2,13 @@
 //!
 //! The main camera fills the window. A second camera with a higher order draws the right half of
 //! the window at 2x zoom, on top. The picking events report the hit of the higher camera wherever
-//! both see the pointer, and name it. `GridPointer` keeps its one-camera rule, so with two cameras
-//! drawing to the window it has no answer, and the scene shows that too.
+//! both see the pointer, and name it. `GridPointer` picks the camera the same way (the highest
+//! order whose viewport holds the pointer), so its row shows the layer and cell that
+//! `topmost_layer_under_main_pointer` finds, which agrees with the events here.
 
 use asciibevy::{FontLookupError, prelude::*, save_state::SaveStateAppExt};
 use bevy::{
-    camera::Viewport,
-    ecs::system::SystemParam,
-    picking::{
-        backend::HitData,
-        pointer::{PointerId, PointerLocation},
-    },
-    prelude::*,
+    camera::Viewport, ecs::system::SystemParam, picking::backend::HitData, prelude::*,
     window::PrimaryWindow,
 };
 
@@ -217,40 +212,46 @@ fn hit_text(layer_name: &str, cell: Option<IVec2>, camera_name: &str) -> String 
     }
 }
 
-fn pointer_text(position: Option<Vec2>, pointer: &GridPointer) -> String {
-    let Some(point) = position else {
-        return "GridPointer: no pointer".to_owned();
-    };
-    // `world_point` is `None` while several cameras draw to the window.
-    if pointer.world_point(point).is_none() {
-        "GridPointer: none (two cameras)".to_owned()
-    } else {
-        "GridPointer: has a camera".to_owned()
+/// The "GridPointer:" row: the layer and cell under the main pointer, "none" when nothing is hit,
+/// or "no pointer" without a pointer on the window.
+fn pointer_text(has_pointer: bool, hit: Option<(&str, IVec2)>) -> String {
+    match (has_pointer, hit) {
+        (false, _) => "GridPointer: no pointer".to_owned(),
+        (true, None) => "GridPointer: none".to_owned(),
+        (true, Some((layer_name, cell))) => {
+            format!(
+                "GridPointer: {} {},{}",
+                layer_label(layer_name),
+                cell.x,
+                cell.y
+            )
+        }
     }
 }
 
-/// The position of a touch pointer when one has a location, else the first other pointer's.
-fn latest_pointer_position(pointers: &Query<(&PointerId, &PointerLocation)>) -> Option<Vec2> {
-    pointers
-        .iter()
-        .filter_map(|(id, pointer_location)| {
-            pointer_location
-                .location()
-                .map(|location| (id.is_touch(), location.position))
-        })
-        .max_by_key(|(is_touch, _)| *is_touch)
-        .map(|(_, position)| position)
-}
-
 fn show_pointer_readout(
-    pointers: Query<(&PointerId, &PointerLocation)>,
     pointer: GridPointer,
+    drawings: Query<&ChildOf, With<ViewportPickingDrawing>>,
+    names: Query<&Name>,
     mut rows: MessageWriter<ReadoutRow>,
-) {
+) -> Result {
+    // The scene's grids are gone for a frame during a savestate load or a state change.
+    let Ok(drawing_child) = drawings.single() else {
+        return Ok(());
+    };
+    let hit = pointer
+        .topmost_layer_under_main_pointer(drawing_child.parent())
+        .and_then(|hit| {
+            names
+                .get(hit.layer)
+                .ok()
+                .map(|name| (name.as_str(), hit.cell))
+        });
     rows.write(ReadoutRow {
         row: POINTER_ROW,
-        text: pointer_text(latest_pointer_position(&pointers), &pointer),
+        text: pointer_text(pointer.main_pointer_position().is_some(), hit),
     });
+    Ok(())
 }
 
 fn write_readout_rows(

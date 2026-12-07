@@ -14,11 +14,11 @@
 {"command":"mouse_move","at":{"target":"grid_cell","grid":"Viewport picking","row":4,"column":5,"camera":"Main camera"}}
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":16,"length":30},"equals":"Hit: bottom 5,4 by Main camera"}
-{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":17,"length":31},"equals":"GridPointer: none (two cameras)"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":17,"length":23},"equals":"GridPointer: bottom 5,4"}
 {"command":"mouse_move","at":{"target":"grid_cell","grid":"Viewport picking","row":5,"column":14,"camera":"Viewport picking camera"}}
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":16,"length":43},"equals":"Hit: bottom 14,5 by Viewport picking camera"}
-{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":17,"length":31},"equals":"GridPointer: none (two cameras)"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Viewport picking text","row":17,"length":24},"equals":"GridPointer: bottom 14,5"}
 {"command":"screenshot","path":"screenshots/viewport_picking.png"}
 {"command":"key_tap","key":"Escape"}
 {"command":"wait_frames","frames":3}

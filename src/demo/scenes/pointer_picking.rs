@@ -11,10 +11,7 @@ use asciibevy::{FontLookupError, prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectComponent, system::SystemParam},
     input::common_conditions::input_just_pressed,
-    picking::{
-        backend::HitData,
-        pointer::{PointerId, PointerLocation},
-    },
+    picking::backend::HitData,
     prelude::*,
 };
 
@@ -327,24 +324,7 @@ fn write_readout_rows(
     Ok(())
 }
 
-/// The position of the touch pointer if one is down, else the mouse, in logical window pixels.
-fn latest_pointer_position(pointers: &Query<(&PointerId, &PointerLocation)>) -> Option<Vec2> {
-    preferred_position(pointers.iter().filter_map(|(id, pointer_location)| {
-        pointer_location
-            .location()
-            .map(|location| (id.is_touch(), location.position))
-    }))
-}
-
-/// The position of a touch pointer when there is one, else the first other pointer's.
-fn preferred_position(pointers: impl Iterator<Item = (bool, Vec2)>) -> Option<Vec2> {
-    pointers
-        .max_by_key(|(is_touch, _)| *is_touch)
-        .map(|(_, position)| position)
-}
-
 fn show_helper_readout(
-    pointers: Query<(&PointerId, &PointerLocation)>,
     pointer: GridPointer,
     stacks: Query<Entity, With<PointerPickingStack>>,
     ignored_layers: Query<Entity, With<PointerPickingIgnored>>,
@@ -354,8 +334,8 @@ fn show_helper_readout(
     let (Ok(stack), Ok(ignored_layer)) = (stacks.single(), ignored_layers.single()) else {
         return Ok(());
     };
-    let position = latest_pointer_position(&pointers);
-    let hit = position.and_then(|point| pointer.topmost_layer_at(stack, point));
+    let position = pointer.main_pointer_position();
+    let hit = pointer.topmost_layer_under_main_pointer(stack);
     let hit_with_name = hit
         .map(|hit| {
             names
@@ -436,22 +416,6 @@ mod tests {
             event_text(CLICK_LABEL, "Pointer picking bottom", None),
             "Click: bottom outside"
         );
-    }
-
-    #[test]
-    fn a_touch_pointer_wins_over_the_mouse() {
-        let mouse = (false, Vec2::new(1.0, 2.0));
-        let touch = (true, Vec2::new(3.0, 4.0));
-        assert_eq!(
-            preferred_position([mouse, touch].into_iter()),
-            Some(touch.1)
-        );
-        assert_eq!(
-            preferred_position([touch, mouse].into_iter()),
-            Some(touch.1)
-        );
-        assert_eq!(preferred_position([mouse].into_iter()), Some(mouse.1));
-        assert_eq!(preferred_position(std::iter::empty()), None);
     }
 
     #[test]

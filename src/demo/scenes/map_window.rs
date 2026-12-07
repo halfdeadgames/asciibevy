@@ -14,7 +14,6 @@
 use asciibevy::{PendingFill, prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectResource},
-    picking::pointer::{PointerId, PointerLocation},
     prelude::*,
 };
 
@@ -236,22 +235,7 @@ fn fill_pending_cells(mut views: Query<MapViewWriter, With<MapWindowGrid>>) -> R
     Ok(())
 }
 
-/// The position of a touch pointer when there is one, else of the mouse, in logical window
-/// pixels.
-fn pointer_position(pointers: &Query<(&PointerId, &PointerLocation)>) -> Option<Vec2> {
-    pointers
-        .iter()
-        .filter_map(|(id, pointer_location)| {
-            pointer_location
-                .location()
-                .map(|location| (id.is_touch(), location.position))
-        })
-        .max_by_key(|(is_touch, _)| *is_touch)
-        .map(|(_, position)| position)
-}
-
 fn read_pointer(
-    pointers: Query<(&PointerId, &PointerLocation)>,
     pointer: GridPointer,
     grids: Query<Entity, With<MapWindowGrid>>,
     mut cells: MessageWriter<PointerMapCell>,
@@ -261,7 +245,7 @@ fn read_pointer(
         Err(QuerySingleError::NoEntities(_)) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let map_cell = pointer_position(&pointers).and_then(|point| pointer.map_cell_at(grid, point));
+    let map_cell = pointer.map_cell_under_main_pointer(grid);
     cells.write(PointerMapCell(map_cell));
     Ok(())
 }

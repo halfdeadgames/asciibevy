@@ -3,7 +3,7 @@
 //!
 //! A viewport point is a position in logical window pixels, not physical ones, the way
 //! `CursorMoved` and touch events give it: origin at the top-left, y down. [`GridPointer`] turns it
-//! into a camera ray with the single `Camera2d`, then into a point on a layer (pixels from the
+//! into a camera ray with the topmost `Camera2d` under the point, then into a point on a layer (pixels from the
 //! layer's top-left corner, y down) and a cell, the same way the picking backend does.
 //! [`layer_point_from_world`] is the flat 2D version as a plain function: it ignores tilt and the
 //! camera's range. [`cell_at_layer_point`] turns a layer point into a cell.
@@ -320,14 +320,34 @@ pub struct LayerHit {
 /// Turns viewport points into points and cells on grid layers. A viewport point is in logical
 /// window pixels with its origin at the top-left and y down.
 ///
-/// It needs exactly one active `Camera2d` that draws to the primary window: every method returns
-/// `None` or `false` with zero or several. Inactive cameras and cameras that render to an image or
-/// another window are not counted. The picking backend, in contrast, serves every active
-/// `Camera2d` with its own order, viewport, and render target.
+/// With several cameras it follows Bevy's picking: the cameras that count are the active
+/// `Camera2d` cameras that draw to the primary window and whose viewport contains the viewport
+/// point (a camera without a viewport covers the whole window), best first by `Camera::order`.
+/// Equal orders go by entity, which is arbitrary but stable within a run. [`Self::world_point`]
+/// and [`Self::layer_point`] use only the top camera. The other layer methods try the cameras
+/// from the top down and return the first result, because the picking backend also hits a lower
+/// camera's layers where the top camera's layers are not hit. Inactive cameras and cameras that
+/// render to an image or another window are not considered. With no such camera every method
+/// returns `None` or `false`.
 ///
 /// A method also returns `None` or `false` when the camera cannot convert the point yet, when its
 /// projection is not orthographic, when the layer or its font is missing, or when the point is
 /// outside the layer.
+///
+/// The `main_pointer` methods ([`Self::main_pointer_position`],
+/// [`Self::cell_under_main_pointer`], [`Self::map_cell_under_main_pointer`], and
+/// [`Self::topmost_layer_under_main_pointer`]) find the point themselves, so a caller does not
+/// query Bevy's pointers. Only pointers on the primary window count. A touch beats the mouse, and
+/// among several touches the lowest touch id wins. Without a touch the mouse is the main pointer.
+/// They give `None` while no pointer is on the primary window.
+///
+/// ```ignore
+/// fn show_tooltip(pointer: GridPointer, map: Single<Entity, With<MapLayer>>) {
+///     if let Some(cell) = pointer.cell_under_main_pointer(*map) {
+///         // Describe whatever stands on `cell`.
+///     }
+/// }
+/// ```
 ///
 /// The layer methods ([`Self::layer_point`], [`Self::cell_at`], [`Self::map_cell_at`],
 /// [`Self::is_pickable_at`], and [`Self::topmost_layer_at`]) cast the camera's ray through the
@@ -341,6 +361,7 @@ pub struct GridPointer<'w, 's> {
         'w,
         's,
         (
+            Entity,
             &'static Camera,
             &'static RenderTarget,
             &'static GlobalTransform,
@@ -349,6 +370,7 @@ pub struct GridPointer<'w, 's> {
         With<Camera2d>,
     >,
     primary_window: Query<'w, 's, Entity, With<PrimaryWindow>>,
+    pointers: Query<'w, 's, (&'static PointerId, &'static PointerLocation)>,
     geometry: Query<'w, 's, LayerGeometry>,
     map_views: Query<'w, 's, &'static MapView>,
     layers: Query<'w, 's, HitLayer>,
@@ -371,30 +393,138 @@ impl GridPointer<'_, '_> {
         }
     }
 
-    /// The one active `Camera2d` that draws to the primary window, or `None` for none or several.
-    fn window_camera(&self) -> Option<(&Camera, &GlobalTransform, &Projection)> {
-        let mut matching = self
+    /// The cameras whose viewports hold `viewport_point`, best first: see [`camera_priority`].
+    fn window_cameras_at(
+        &self,
+        viewport_point: Vec2,
+    ) -> Vec<(&Camera, &GlobalTransform, &Projection)> {
+        let candidates: Vec<_> = self
             .cameras
             .iter()
-            .filter(|(camera, render_target, _, _)| {
+            .filter(|(_, camera, render_target, _, _)| {
                 camera.is_active && self.draws_to_primary_window(render_target)
             })
-            .map(|(camera, _, transform, projection)| (camera, transform, projection));
-        let only = matching.next()?;
-        matching.next().is_none().then_some(only)
+            .collect();
+        camera_priority(
+            candidates.iter().map(|(entity, camera, _, _, _)| {
+                (*entity, camera.order, camera.logical_viewport_rect())
+            }),
+            viewport_point,
+        )
+        .into_iter()
+        .map(|index| {
+            let (_, camera, _, transform, projection) = candidates[index];
+            (camera, transform, projection)
+        })
+        .collect()
     }
 
-    /// The window camera's ray through `viewport_point`, as the picking backend casts it.
+    /// The top camera that holds `viewport_point`.
+    fn window_camera(
+        &self,
+        viewport_point: Vec2,
+    ) -> Option<(&Camera, &GlobalTransform, &Projection)> {
+        self.window_cameras_at(viewport_point).into_iter().next()
+    }
+
+    /// The top camera's ray through `viewport_point`, as the picking backend casts it.
     fn camera_ray(&self, viewport_point: Vec2) -> Option<CameraRay> {
-        let (camera, camera_transform, projection) = self.window_camera()?;
+        let (camera, camera_transform, projection) = self.window_camera(viewport_point)?;
         CameraRay::through(camera, camera_transform, projection, viewport_point)
+    }
+
+    /// The first result of `find` over the rays of the cameras that hold `viewport_point`, from
+    /// the top camera down. The picking backend also reports a lower camera's layers where the top
+    /// camera's layers are not hit, so the layer methods fall back the same way.
+    fn first_on_rays<T>(
+        &self,
+        viewport_point: Vec2,
+        find: impl Fn(&CameraRay) -> Option<T>,
+    ) -> Option<T> {
+        self.window_cameras_at(viewport_point).into_iter().find_map(
+            |(camera, camera_transform, projection)| {
+                let ray = CameraRay::through(camera, camera_transform, projection, viewport_point)?;
+                find(&ray)
+            },
+        )
+    }
+
+    /// The viewport point of the main pointer, chosen among the pointers that are on the primary
+    /// window: a touch beats the mouse, and the lowest touch id wins among touches.
+    ///
+    /// It is in logical window pixels with the origin at the top-left, y down, so it goes straight
+    /// into [`Self::cell_at`] and the other methods that take a viewport point. `None` while no
+    /// pointer is on the primary window.
+    ///
+    /// Bevy despawns a touch pointer when the finger lifts, so after a tap the main pointer falls
+    /// back to the mouse, or to `None` on a phone. A hover tooltip therefore vanishes when the
+    /// finger lifts. A tap handler should not poll this later: read the cell on the frame of the
+    /// press or release, for example in a `PointerClick` observer with [`Self::cell_at_hit`].
+    ///
+    /// ```ignore
+    /// fn show_position(pointer: GridPointer) {
+    ///     if let Some(point) = pointer.main_pointer_position() {
+    ///         // `point` is where the mouse or the lowest touch is.
+    ///     }
+    /// }
+    /// ```
+    pub fn main_pointer_position(&self) -> Option<Vec2> {
+        let primary = self.primary_window.single().ok()?;
+        let primary_target = RenderTarget::Window(WindowRef::Primary).normalize(Some(primary))?;
+        main_pointer(self.pointers.iter().filter_map(|(id, pointer_location)| {
+            let location = pointer_location.location()?;
+            (location.target == primary_target).then_some((*id, location.position))
+        }))
+    }
+
+    /// The cell of `grid` under the main pointer, like [`Self::cell_at`] at
+    /// [`Self::main_pointer_position`]. `None` when there is no main pointer or no cell.
+    ///
+    /// ```ignore
+    /// fn hover_cell(pointer: GridPointer, board: Single<Entity, With<BoardLayer>>) {
+    ///     if let Some(cell) = pointer.cell_under_main_pointer(*board) {
+    ///         // Highlight `cell`, or select it on a tap.
+    ///     }
+    /// }
+    /// ```
+    pub fn cell_under_main_pointer(&self, grid: Entity) -> Option<IVec2> {
+        self.cell_at(grid, self.main_pointer_position()?)
+    }
+
+    /// The map cell of `grid` under the main pointer, like [`Self::map_cell_at`] at
+    /// [`Self::main_pointer_position`]. `None` when there is no main pointer, the layer has no
+    /// [`MapView`], or no cell is under the pointer.
+    ///
+    /// ```ignore
+    /// fn describe_tile(pointer: GridPointer, map: Single<Entity, With<MapLayer>>) {
+    ///     if let Some(tile) = pointer.map_cell_under_main_pointer(*map) {
+    ///         // Show what lies at map position `tile`.
+    ///     }
+    /// }
+    /// ```
+    pub fn map_cell_under_main_pointer(&self, grid: Entity) -> Option<IVec2> {
+        self.map_cell_at(grid, self.main_pointer_position()?)
+    }
+
+    /// The highest layer of `stack` hit by the main pointer, like [`Self::topmost_layer_at`] at
+    /// [`Self::main_pointer_position`]. `None` when there is no main pointer or no layer is hit.
+    ///
+    /// ```ignore
+    /// fn click_target(pointer: GridPointer, window: Single<Entity, With<MenuStack>>) {
+    ///     if let Some(hit) = pointer.topmost_layer_under_main_pointer(*window) {
+    ///         // `hit.layer` is the layer and `hit.cell` the cell in it.
+    ///     }
+    /// }
+    /// ```
+    pub fn topmost_layer_under_main_pointer(&self, stack: Entity) -> Option<LayerHit> {
+        self.topmost_layer_at(stack, self.main_pointer_position()?)
     }
 
     /// The flat 2D world position under `viewport_point`, ignoring any tilt of layers and the
     /// camera's near and far planes. The layer methods of this type do not use it; they cast the
     /// camera's ray instead.
     pub fn world_point(&self, viewport_point: Vec2) -> Option<Vec2> {
-        let (camera, camera_transform, _) = self.window_camera()?;
+        let (camera, camera_transform, _) = self.window_camera(viewport_point)?;
         camera
             .viewport_to_world_2d(camera_transform, viewport_point)
             .ok()
@@ -432,7 +562,7 @@ impl GridPointer<'_, '_> {
     /// either half of a wide glyph gives the lead (left) cell, so a click on the right half
     /// reports the same cell as a click on the left half.
     pub fn cell_at(&self, grid: Entity, viewport_point: Vec2) -> Option<IVec2> {
-        self.cell_on_ray(grid, &self.camera_ray(viewport_point)?)
+        self.first_on_rays(viewport_point, |ray| self.cell_on_ray(grid, ray))
     }
 
     /// Whether `grid` itself is hit at `viewport_point`: the layer is visible, its `Pickable` is
@@ -440,8 +570,7 @@ impl GridPointer<'_, '_> {
     /// the picking backend. Other layers above it are not considered; use
     /// [`Self::topmost_layer_at`] for that.
     pub fn is_pickable_at(&self, grid: Entity, viewport_point: Vec2) -> bool {
-        self.camera_ray(viewport_point)
-            .and_then(|ray| self.pickable_cell_on_ray(grid, &ray))
+        self.first_on_rays(viewport_point, |ray| self.pickable_cell_on_ray(grid, ray))
             .is_some()
     }
 
@@ -450,7 +579,7 @@ impl GridPointer<'_, '_> {
     /// without being hoverable hides it, so the result is then `None`. The order is the stack's
     /// order, bottom to top, not the depth order of the ray's crossings.
     pub fn topmost_layer_at(&self, stack: Entity, viewport_point: Vec2) -> Option<LayerHit> {
-        self.topmost_layer_on_ray(stack, &self.camera_ray(viewport_point)?)
+        self.first_on_rays(viewport_point, |ray| self.topmost_layer_on_ray(stack, ray))
     }
 
     /// The cell of the layer `grid` that a pointer hit reported.
@@ -541,6 +670,37 @@ impl GridPointer<'_, '_> {
                 }
             })
     }
+}
+
+/// The positions in `cameras` of the cameras whose logical viewport contains `viewport_point`,
+/// best first: the highest order, and for equal orders the lower entity (arbitrary, but stable
+/// within a run). A camera whose viewport is not known yet (`None`) is left out.
+fn camera_priority(
+    cameras: impl IntoIterator<Item = (Entity, isize, Option<Rect>)>,
+    viewport_point: Vec2,
+) -> Vec<usize> {
+    let mut holding: Vec<(usize, Entity, isize)> = cameras
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, _, viewport))| viewport.is_some_and(|rect| rect.contains(viewport_point)))
+        .map(|(index, (entity, order, _))| (index, entity, order))
+        .collect();
+    holding.sort_by_key(|&(_, entity, order)| (Reverse(order), entity));
+    holding.into_iter().map(|(index, _, _)| index).collect()
+}
+
+/// The value of the main pointer among `pointers`, each a pointer id with a value (its position).
+/// A touch beats the mouse, the lowest touch id wins among touches, the mouse beats any custom
+/// pointer, and custom pointers go by their order in `pointers`.
+fn main_pointer<T>(pointers: impl IntoIterator<Item = (PointerId, T)>) -> Option<T> {
+    pointers
+        .into_iter()
+        .min_by_key(|(id, _)| match id {
+            PointerId::Touch(touch_id) => (0, *touch_id),
+            PointerId::Mouse => (1, 0),
+            PointerId::Custom(_) => (2, 0),
+        })
+        .map(|(_, value)| value)
 }
 
 /// A camera's ray through a viewport point, and where it ends.
@@ -1517,7 +1677,7 @@ mod tests {
     }
 
     #[test]
-    fn viewport_points_need_exactly_one_camera() {
+    fn viewport_points_need_a_camera() {
         let mut world = world_with_fonts();
         let stack = world.spawn(GridStack).id();
         let layer = spawn_layer(
@@ -1540,32 +1700,215 @@ mod tests {
         };
         assert_eq!(point_and_cell(&mut world), (None, None, None));
         spawn_sized_camera(&mut world);
-        spawn_sized_camera(&mut world);
-        assert_eq!(point_and_cell(&mut world), (None, None, None));
+        assert!(point_and_cell(&mut world).0.is_some());
+    }
+
+    /// Makes the camera draw the right half of the 1280 by 720 window above the others, centered
+    /// on world x = 1000.
+    fn make_right_half_camera(world: &mut World, camera: Entity) {
+        let mut entity = world.entity_mut(camera);
+        let mut camera = entity.get_mut::<Camera>().unwrap();
+        camera.order = 1;
+        camera.viewport = Some(bevy::camera::Viewport {
+            physical_position: UVec2::new(640, 0),
+            physical_size: UVec2::new(640, 720),
+            depth: 0.0..1.0,
+        });
+        entity.insert(GlobalTransform::from_xyz(1000.0, 0.0, 0.0));
     }
 
     #[test]
-    fn inactive_and_non_window_cameras_are_not_counted() {
+    fn the_highest_order_camera_whose_viewport_holds_the_point_serves_it() {
         let mut world = world_with_fonts();
         spawn_sized_camera(&mut world);
-        let inactive = world
-            .spawn((Camera2d, Camera::default(), GlobalTransform::default()))
-            .id();
-        world
-            .entity_mut(inactive)
-            .get_mut::<Camera>()
-            .unwrap()
-            .is_active = false;
-        let image_camera = world
-            .spawn((Camera2d, Camera::default(), GlobalTransform::default()))
-            .id();
-        world
-            .entity_mut(image_camera)
-            .insert(RenderTarget::None { size: UVec2::ONE });
+        let right_half = spawn_sized_camera(&mut world);
+        make_right_half_camera(&mut world, right_half);
+        let world_point_at = |world: &mut World, viewport_point: Vec2| {
+            world
+                .run_system_once(move |pointer: GridPointer| pointer.world_point(viewport_point))
+                .unwrap()
+                .unwrap()
+        };
+        // Inside the right half the higher camera answers: its world is centered on x = 1000.
+        assert!(world_point_at(&mut world, Vec2::new(900.0, 360.0)).x > 500.0);
+        // Left of its viewport only the full-window camera holds the point.
+        assert_close(
+            world_point_at(&mut world, Vec2::new(100.0, 360.0)),
+            Vec2::new(-540.0, 0.0),
+        );
+    }
+
+    #[test]
+    fn inactive_and_non_window_cameras_are_ignored() {
+        let mut world = world_with_fonts();
+        spawn_sized_camera(&mut world);
+        // Both would win on order if they counted, and both know their size.
+        let inactive = spawn_sized_camera(&mut world);
+        let mut inactive_camera = world.entity_mut(inactive);
+        let mut camera = inactive_camera.get_mut::<Camera>().unwrap();
+        camera.is_active = false;
+        camera.order = 5;
+        inactive_camera.insert(GlobalTransform::from_xyz(1000.0, 0.0, 0.0));
+        let image_camera = spawn_sized_camera(&mut world);
+        let mut image_entity = world.entity_mut(image_camera);
+        image_entity.get_mut::<Camera>().unwrap().order = 6;
+        image_entity.insert((
+            RenderTarget::None { size: UVec2::ONE },
+            GlobalTransform::from_xyz(1000.0, 0.0, 0.0),
+        ));
         let world_point = world
             .run_system_once(|pointer: GridPointer| pointer.world_point(Vec2::new(640.0, 360.0)))
             .unwrap();
         assert_close(world_point.unwrap(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn camera_choice_prefers_the_highest_order_that_holds_the_point() {
+        let window = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let right_half = Rect::new(50.0, 0.0, 100.0, 100.0);
+        let point = Vec2::new(75.0, 10.0);
+        let mut world = World::new();
+        let low = world.spawn_empty().id();
+        let high = world.spawn_empty().id();
+        assert!(camera_priority([], point).is_empty());
+        // Every camera that holds the point, the higher order first.
+        assert_eq!(
+            camera_priority([(low, 0, Some(window)), (high, 1, Some(right_half))], point),
+            vec![1, 0]
+        );
+        assert_eq!(
+            camera_priority([(high, 1, Some(right_half)), (low, 0, Some(window))], point),
+            vec![0, 1]
+        );
+        assert_eq!(
+            camera_priority(
+                [(low, 0, Some(window)), (high, 1, Some(right_half))],
+                Vec2::new(10.0, 10.0)
+            ),
+            vec![0]
+        );
+        assert!(
+            camera_priority(
+                [(low, 0, Some(window)), (high, 1, Some(right_half))],
+                Vec2::splat(500.0)
+            )
+            .is_empty()
+        );
+        // A camera that is not sized yet never serves a point.
+        assert_eq!(
+            camera_priority([(high, 9, None), (low, 0, Some(window))], point),
+            vec![1]
+        );
+        // Equal orders go by entity, whatever the iteration order. Entity ids are not ordered by
+        // spawn order, so name the two by which id is lower.
+        let (lower_id, higher_id) = if low < high { (low, high) } else { (high, low) };
+        assert_eq!(
+            camera_priority(
+                [(higher_id, 2, Some(window)), (lower_id, 2, Some(window))],
+                point
+            ),
+            vec![1, 0]
+        );
+        assert_eq!(
+            camera_priority(
+                [(lower_id, 2, Some(window)), (higher_id, 2, Some(window))],
+                point
+            ),
+            vec![0, 1]
+        );
+        // Negative orders still compare correctly.
+        assert_eq!(
+            camera_priority([(low, -3, Some(window)), (high, -1, Some(window))], point),
+            vec![1, 0]
+        );
+    }
+
+    #[test]
+    fn a_lower_camera_answers_where_the_top_camera_hits_no_layer() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let layer = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        world
+            .entity_mut(layer)
+            .insert(GlobalTransform::from_xyz(250.0, 0.0, 0.0));
+        spawn_sized_camera(&mut world);
+        let right_half = spawn_sized_camera(&mut world);
+        make_right_half_camera(&mut world, right_half);
+        // The right-half camera sees world x about 620 here, off the layer. The full-window camera
+        // sees world (260, -10), which is cell (1, 0).
+        let viewport_point = Vec2::new(900.0, 370.0);
+        let (cell, pickable, topmost, layer_point) = world
+            .run_system_once(move |pointer: GridPointer| {
+                (
+                    pointer.cell_at(layer, viewport_point),
+                    pointer.is_pickable_at(layer, viewport_point),
+                    pointer.topmost_layer_at(stack, viewport_point),
+                    pointer.layer_point(layer, viewport_point),
+                )
+            })
+            .unwrap();
+        assert_eq!(cell, Some(IVec2::new(1, 0)));
+        assert!(pickable);
+        assert_eq!(topmost.map(|hit| hit.layer), Some(layer));
+        // layer_point uses only the top camera, so it lands far right of the layer.
+        assert!(layer_point.unwrap().x > 300.0);
+    }
+
+    #[test]
+    fn the_main_pointer_is_the_lowest_touch_then_the_mouse() {
+        assert_eq!(main_pointer::<u32>([]), None);
+        assert_eq!(main_pointer([(PointerId::Mouse, 1)]), Some(1));
+        assert_eq!(
+            main_pointer([(PointerId::Mouse, 1), (PointerId::Touch(9), 2)]),
+            Some(2)
+        );
+        assert_eq!(
+            main_pointer([
+                (PointerId::Touch(9), 2),
+                (PointerId::Mouse, 1),
+                (PointerId::Touch(4), 3),
+            ]),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn the_main_pointer_position_ignores_pointers_off_the_primary_window() {
+        use bevy::picking::pointer::{Location, PointerMap};
+
+        let mut world = world_with_fonts();
+        world.init_resource::<PointerMap>();
+        let primary = world.spawn(PrimaryWindow).id();
+        let other = world.spawn_empty().id();
+        let location_on = |window: Entity, position: Vec2| {
+            PointerLocation::new(Location {
+                target: RenderTarget::Window(WindowRef::Entity(window))
+                    .normalize(Some(primary))
+                    .unwrap(),
+                position,
+            })
+        };
+        let position = |world: &mut World| {
+            world
+                .run_system_once(|pointer: GridPointer| pointer.main_pointer_position())
+                .unwrap()
+        };
+        assert_eq!(position(&mut world), None);
+        world.spawn((PointerId::Mouse, location_on(primary, Vec2::new(1.0, 2.0))));
+        assert_eq!(position(&mut world), Some(Vec2::new(1.0, 2.0)));
+        world.spawn((PointerId::Touch(0), location_on(other, Vec2::new(3.0, 4.0))));
+        assert_eq!(position(&mut world), Some(Vec2::new(1.0, 2.0)));
+        world.spawn((
+            PointerId::Touch(2),
+            location_on(primary, Vec2::new(5.0, 6.0)),
+        ));
+        assert_eq!(position(&mut world), Some(Vec2::new(5.0, 6.0)));
     }
 
     #[test]
