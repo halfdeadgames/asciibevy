@@ -5,7 +5,12 @@
 //! be split across two lines. The American English patterns are built in; see
 //! [`Hyphenator::english_us`]. The pattern file and its license are named in `CREDITS.md`.
 
-use std::{collections::HashMap, error::Error, fmt, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    error::Error,
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use bevy::prelude::*;
 
@@ -81,18 +86,34 @@ impl Error for HyphenationError {}
 /// Finds the places where a word may be split across two lines.
 ///
 /// A word needs at least 2 letters before the first break and at least 3 letters after the last
-/// one. A hyphenator never changes after it is built, so one can be shared everywhere; the rules
-/// of a wrap hold a `&'static Hyphenator`. Two hyphenators are equal only when they are the same
-/// instance.
-#[derive(Default)]
+/// one. A hyphenator never changes after it is built, and cloning one is cheap: the clones share
+/// the same patterns, so load them once and clone the hyphenator into every
+/// [`WrapRules`](super::WrapRules) that needs it. A loaded hyphenator frees its patterns when its
+/// last clone is dropped; the built-in English one lives for the whole program. Two hyphenators
+/// are equal only when they share the same patterns, so a clone equals its original and two
+/// separately loaded hyphenators never do, even from the same source. Load once (for example
+/// into a `Resource`) and clone from there: rules rebuilt from a fresh load every frame compare
+/// unequal and look changed every frame.
+///
+/// ```ignore
+/// let patterns = Hyphenator::from_tex_patterns(&source)?;
+/// let rules = WrapRules::hyphenated().with_hyphenator(patterns.clone());
+/// ```
+#[derive(Clone)]
 pub struct Hyphenator {
+    data: Arc<HyphenatorData>,
+}
+
+/// The patterns and exception words behind a [`Hyphenator`], shared by its clones.
+#[derive(Default)]
+struct HyphenatorData {
     trie: PatternTrie,
     exceptions: HashMap<String, Vec<bool>>,
 }
 
 impl PartialEq for Hyphenator {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other)
+        Arc::ptr_eq(&self.data, &other.data)
     }
 }
 
@@ -102,26 +123,40 @@ impl fmt::Debug for Hyphenator {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Hyphenator")
-            .field("pattern_nodes", &self.trie.nodes.len())
-            .field("exceptions", &self.exceptions.len())
+            .field("pattern_nodes", &self.data.trie.nodes.len())
+            .field("exceptions", &self.data.exceptions.len())
             .finish()
     }
 }
 
 impl Hyphenator {
     /// The hyphenator for American English, built once from the embedded TeX patterns and their
-    /// exception words, and shared by every later call.
+    /// exception words. Every call returns a clone that shares those patterns, so two results
+    /// are equal.
     ///
     /// The embedded file is known to parse. If it ever did not, the error is logged and the
     /// result is a hyphenator that finds no breaks, so text still wraps.
-    pub fn english_us() -> &'static Self {
+    pub fn english_us() -> Self {
+        Self::shared_english_us().clone()
+    }
+
+    /// The built-in English hyphenator without a clone, for code that only needs a reference.
+    pub(super) fn shared_english_us() -> &'static Self {
         static ENGLISH_US: OnceLock<Hyphenator> = OnceLock::new();
         ENGLISH_US.get_or_init(|| {
             Self::from_tex_patterns(ENGLISH_US_SOURCE).unwrap_or_else(|error| {
                 error!("the embedded English hyphenation patterns are not valid: {error}");
-                Self::default()
+                Self::empty()
             })
         })
+    }
+
+    /// A hyphenator without patterns, which finds no breaks. Private on purpose: callers who
+    /// want no hyphenation leave the hyphenator out of their rules instead.
+    fn empty() -> Self {
+        Self {
+            data: Arc::default(),
+        }
     }
 
     /// Builds a hyphenator from text in the TeX pattern file format: a required
@@ -151,7 +186,9 @@ impl Hyphenator {
             let (key, breaks) = parse_exception(word)?;
             exceptions.insert(key, breaks);
         }
-        Ok(Self { trie, exceptions })
+        Ok(Self {
+            data: Arc::new(HyphenatorData { trie, exceptions }),
+        })
     }
 
     /// The places where `word` may be split, as byte offsets into `word`. Each offset is where
@@ -188,11 +225,11 @@ impl Hyphenator {
             .iter()
             .map(|&(_, letter)| letter.to_ascii_lowercase())
             .collect();
-        match self.exceptions.get(&key) {
+        match self.data.exceptions.get(&key) {
             Some(breaks) => breaks.clone(),
             None => {
                 let word: Vec<char> = letters.iter().map(|&(_, letter)| letter).collect();
-                self.trie.break_flags(&word)
+                self.data.trie.break_flags(&word)
             }
         }
     }
@@ -426,7 +463,7 @@ mod tests {
     #[test]
     fn english_us_hyphenates_with_patterns() {
         assert_eq!(
-            hyphenate(Hyphenator::english_us(), "hyphenation"),
+            hyphenate(&Hyphenator::english_us(), "hyphenation"),
             "hy-phen-ation"
         );
     }
@@ -434,19 +471,38 @@ mod tests {
     #[test]
     fn english_us_applies_the_exception_words() {
         let hyphenator = Hyphenator::english_us();
-        assert_eq!(hyphenate(hyphenator, "table"), "ta-ble");
-        assert_eq!(hyphenate(hyphenator, "associate"), "as-so-ciate");
-        assert_eq!(hyphenate(hyphenator, "project"), "project");
+        assert_eq!(hyphenate(&hyphenator, "table"), "ta-ble");
+        assert_eq!(hyphenate(&hyphenator, "associate"), "as-so-ciate");
+        assert_eq!(hyphenate(&hyphenator, "project"), "project");
     }
 
     #[test]
-    fn english_us_is_one_shared_instance() {
-        assert!(std::ptr::eq(
-            Hyphenator::english_us(),
-            Hyphenator::english_us()
-        ));
+    fn english_us_shares_one_set_of_patterns() {
         assert_eq!(Hyphenator::english_us(), Hyphenator::english_us());
-        assert_ne!(&simple(), Hyphenator::english_us());
+        assert_ne!(simple(), Hyphenator::english_us());
+    }
+
+    #[test]
+    fn a_clone_shares_the_patterns_of_its_original() {
+        let original = simple();
+        let copy = original.clone();
+        assert_eq!(original, copy);
+        assert!(Arc::ptr_eq(&original.data, &copy.data));
+    }
+
+    #[test]
+    fn two_separately_loaded_hyphenators_are_not_equal() {
+        assert_ne!(simple(), simple());
+    }
+
+    #[test]
+    fn a_dropped_clone_leaves_the_other_working() {
+        let original = simple();
+        drop(original.clone());
+        assert_eq!(original.find_breaks("abcdefg"), [2, 3, 4]);
+        let copy = original.clone();
+        drop(original);
+        assert_eq!(copy.find_breaks("abcdefg"), [2, 3, 4]);
     }
 
     #[test]
@@ -494,8 +550,8 @@ mod tests {
     #[test]
     fn matching_ignores_case() {
         let hyphenator = Hyphenator::english_us();
-        assert_eq!(hyphenate(hyphenator, "Hyphenation"), "Hy-phen-ation");
-        assert_eq!(hyphenate(hyphenator, "TABLE"), "TA-BLE");
+        assert_eq!(hyphenate(&hyphenator, "Hyphenation"), "Hy-phen-ation");
+        assert_eq!(hyphenate(&hyphenator, "TABLE"), "TA-BLE");
     }
 
     #[test]
@@ -531,8 +587,8 @@ mod tests {
     #[test]
     fn mixed_case_ascii_words_still_hyphenate() {
         let hyphenator = Hyphenator::english_us();
-        assert_eq!(hyphenate(hyphenator, "HyPhEnAtIoN"), "Hy-PhEn-AtIoN");
-        assert_eq!(hyphenate(hyphenator, "HYPHENATION"), "HY-PHEN-ATION");
+        assert_eq!(hyphenate(&hyphenator, "HyPhEnAtIoN"), "Hy-PhEn-AtIoN");
+        assert_eq!(hyphenate(&hyphenator, "HYPHENATION"), "HY-PHEN-ATION");
     }
 
     #[test]
@@ -623,6 +679,6 @@ mod tests {
 
     #[test]
     fn the_empty_hyphenator_finds_no_breaks() {
-        assert!(Hyphenator::default().find_breaks("hyphenation").is_empty());
+        assert!(Hyphenator::empty().find_breaks("hyphenation").is_empty());
     }
 }

@@ -104,7 +104,7 @@ pub enum WrapAffinity {
 /// layout.lay_out(text, &rules);
 /// grid.write_wrapped_text(IVec2::new(2, 5), &layout, CellPaint::new(WHITE, BLACK));
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrapRules {
     /// `None` for fill rules, whose width comes from the container.
     width_cells: Option<u32>,
@@ -113,7 +113,7 @@ pub struct WrapRules {
     maximum_lines: usize,
     break_mode: BreakMode,
     ellipsis: char,
-    hyphenator: Option<&'static Hyphenator>,
+    hyphenator: Option<Hyphenator>,
     wide_characters: WideCharacters,
 }
 
@@ -165,12 +165,11 @@ impl WrapRules {
     }
 
     /// A copy with the exact width `width_cells` (0 counts as 1), whatever the rules were.
-    const fn with_resolved_width(self, width_cells: u32) -> Self {
+    const fn with_resolved_width(mut self, width_cells: u32) -> Self {
         let width_cells = if width_cells == 0 { 1 } else { width_cells };
-        Self {
-            width_cells: Some(width_cells),
-            ..self
-        }
+        // Assigning one field keeps this a const fn: a struct update would drop the hyphenator.
+        self.width_cells = Some(width_cells);
+        self
     }
 
     /// Fill rules become exact rules of `container_width` cells; exact rules stay as they are.
@@ -260,9 +259,10 @@ impl WrapRules {
     }
 
     /// A copy that finds hyphenation points with `hyphenator` in [`BreakMode::Hyphenate`], instead
-    /// of [`Hyphenator::english_us`]. Other break modes ignore it.
+    /// of [`Hyphenator::english_us`]. Other break modes ignore it. A hyphenator is cheap to clone,
+    /// so one loaded set of patterns can serve many rules.
     #[must_use]
-    pub fn with_hyphenator(self, hyphenator: &'static Hyphenator) -> Self {
+    pub fn with_hyphenator(self, hyphenator: Hyphenator) -> Self {
         Self {
             hyphenator: Some(hyphenator),
             ..self
@@ -456,7 +456,7 @@ impl WrapLayout {
     pub fn lay_out(&mut self, text: &str, rules: &WrapRules) {
         self.text.clear();
         self.text.push_str(text);
-        self.rules = Some(*rules);
+        self.rules = Some(rules.clone());
         self.lines.clear();
         self.truncated = false;
         self.glyphs.clear();
@@ -497,8 +497,8 @@ impl WrapLayout {
     /// ```
     pub fn lay_out_for(&mut self, source: &impl HasWideCharacters, text: &str, rules: &WrapRules) {
         let rules = match source.fill_width() {
-            Some(width) => rules.resolved_in(width),
-            None => *rules,
+            Some(width) => rules.clone().resolved_in(width),
+            None => rules.clone(),
         };
         self.lay_out(text, &rules.with_wide_characters(source.wide_characters()));
     }
@@ -507,6 +507,7 @@ impl WrapLayout {
     /// that was never laid out reports [`WideCharacters::OneCell`].
     pub fn wide_characters(&self) -> WideCharacters {
         self.rules
+            .as_ref()
             .map_or(WideCharacters::OneCell, |rules| rules.wide_characters)
     }
 
@@ -549,7 +550,7 @@ impl WrapLayout {
     /// Returns `None` before the first `lay_out`, and for an offset past the text or inside a
     /// character.
     pub fn line_of_index(&self, index: usize, affinity: WrapAffinity) -> Option<usize> {
-        self.rules?;
+        self.rules.as_ref()?;
         self.text
             .is_char_boundary(index)
             .then(|| self.line_for(index, affinity))
@@ -771,7 +772,10 @@ impl WrapLayout {
         {
             return None;
         }
-        let hyphenator = rules.hyphenator.unwrap_or_else(Hyphenator::english_us);
+        let hyphenator = match &rules.hyphenator {
+            Some(own) => own,
+            None => Hyphenator::shared_english_us(),
+        };
         let word = if word_cache
             .as_ref()
             .is_some_and(|cached| cached.contains(overflow_index))
@@ -981,6 +985,7 @@ impl WrapLayout {
         }
         let wide_characters = self
             .rules
+            .as_ref()
             .map_or(WideCharacters::OneCell, |rules| rules.wide_characters);
         let Some(last) = self.lines.last_mut() else {
             return;
@@ -1826,12 +1831,14 @@ mod tests {
     }
 
     /// Breaks before the letters b to f, so the breaks of a word are easy to predict.
-    fn simple_hyphenator() -> &'static Hyphenator {
+    fn simple_hyphenator() -> Hyphenator {
         static SIMPLE: OnceLock<Hyphenator> = OnceLock::new();
-        SIMPLE.get_or_init(|| {
-            Hyphenator::from_tex_patterns("\\patterns{ 1b 1c 1d 1e 1f }")
-                .expect("the test patterns are valid")
-        })
+        SIMPLE
+            .get_or_init(|| {
+                Hyphenator::from_tex_patterns("\\patterns{ 1b 1c 1d 1e 1f }")
+                    .expect("the test patterns are valid")
+            })
+            .clone()
     }
 
     fn hyphenating(end_column: i32) -> WrapRules {
@@ -1893,6 +1900,21 @@ mod tests {
     }
 
     #[test]
+    fn rules_with_a_loaded_hyphenator_wrap_like_the_built_in_one() {
+        let loaded =
+            Hyphenator::from_tex_patterns(include_str!("../../assets/hyphenation/hyph-en-us.tex"))
+                .expect("the English patterns are valid");
+        let rules = WrapRules::width(8)
+            .with_break_mode(BreakMode::Hyphenate)
+            .with_hyphenator(loaded);
+        assert_eq!(displayed("hyphenation", &rules), ["hyphen-", "ation"]);
+        assert_eq!(
+            displayed("hyphenation", &rules.clone()),
+            ["hyphen-", "ation"]
+        );
+    }
+
+    #[test]
     fn hyphenated_rules_fill_the_container_and_hyphenate_with_the_english_patterns() {
         let rules = WrapRules::hyphenated();
         assert!(rules.is_fill());
@@ -1900,7 +1922,8 @@ mod tests {
         assert!(
             rules
                 .hyphenator
-                .is_some_and(|hyphenator| std::ptr::eq(hyphenator, Hyphenator::english_us()))
+                .as_ref()
+                .is_some_and(|hyphenator| *hyphenator == Hyphenator::english_us())
         );
         assert_eq!(
             displayed("hyphenation", &rules.resolved_in(8)),

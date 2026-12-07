@@ -1258,7 +1258,10 @@ fn write_laid_out_text<T: DrawTarget + ?Sized>(
                 );
             }
             let mut again = WrapLayout::default();
-            again.lay_out(layout.text(), &rules.with_wide_characters(wide_characters));
+            again.lay_out(
+                layout.text(),
+                &rules.clone().with_wide_characters(wide_characters),
+            );
             relaid_out = again;
             &relaid_out
         }
