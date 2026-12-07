@@ -4,7 +4,7 @@ use bevy::{
     ecs::{
         entity::EntityHashSet,
         error::{ResultSeverityExt, Severity},
-        system::EntityCommands,
+        system::{EntityCommands, SystemParam},
     },
     prelude::*,
     transform::TransformSystems,
@@ -578,6 +578,77 @@ fn layer_entities(stack: &EntityWorldMut) -> Vec<Entity> {
         .collect()
 }
 
+/// Reads the layers of [`GridStack`] entities: which grids a stack holds, their order, and the
+/// neighbors of a layer.
+///
+/// A stack's layers are its children that have a [`TerminalGrid`], bottom first in child order;
+/// children without a grid are skipped. It only reads, so it never conflicts with `GridWriter` or
+/// `Commands` in the same system.
+///
+/// ```ignore
+/// #[derive(Resource)]
+/// struct Selection {
+///     stack: Entity,
+///     layer: Entity,
+/// }
+///
+/// fn raise_selected(mut commands: Commands, layers: StackLayers, selection: Res<Selection>) {
+///     if let Some(above) = layers.above(selection.layer) {
+///         commands
+///             .entity(selection.stack)
+///             .move_layer(selection.layer, LayerPosition::Above(above));
+///     }
+/// }
+/// ```
+#[derive(SystemParam)]
+pub struct StackLayers<'w, 's> {
+    stacks: Query<'w, 's, &'static Children, With<GridStack>>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    grids: Query<'w, 's, (), With<TerminalGrid>>,
+}
+
+impl StackLayers<'_, '_> {
+    /// The grid layers of `stack`, bottom first. Empty when the entity is not a [`GridStack`] or
+    /// has no grid children.
+    pub fn of(&self, stack: Entity) -> Vec<Entity> {
+        let Ok(children) = self.stacks.get(stack) else {
+            return Vec::new();
+        };
+        children
+            .iter()
+            .filter(|&child| self.grids.contains(child))
+            .collect()
+    }
+
+    /// The layer directly above `layer` in its stack. `None` when `layer` is the top layer or is
+    /// not a grid layer of a [`GridStack`].
+    pub fn above(&self, layer: Entity) -> Option<Entity> {
+        let (layers, index) = self.siblings(layer)?;
+        layers.get(index + 1).copied()
+    }
+
+    /// The layer directly below `layer` in its stack. `None` when `layer` is the bottom layer or
+    /// is not a grid layer of a [`GridStack`].
+    pub fn below(&self, layer: Entity) -> Option<Entity> {
+        let (layers, index) = self.siblings(layer)?;
+        layers.get(index.checked_sub(1)?).copied()
+    }
+
+    /// The index of `layer` in its stack, counted from 0 at the bottom (the same count as
+    /// [`LayerPosition::Index`]). `None` when `layer` is not a grid layer of a [`GridStack`].
+    pub fn index_of(&self, layer: Entity) -> Option<usize> {
+        self.siblings(layer).map(|(_, index)| index)
+    }
+
+    /// The layers of the stack that holds `layer`, and where `layer` is among them.
+    fn siblings(&self, layer: Entity) -> Option<(Vec<Entity>, usize)> {
+        let stack = self.parents.get(layer).ok()?.parent();
+        let layers = self.of(stack);
+        let index = layers.iter().position(|&candidate| candidate == layer)?;
+        Some((layers, index))
+    }
+}
+
 /// The translation that puts the layer at `layer_index` at the stack's top-left corner.
 fn layer_translation(layer_index: usize) -> Vec3 {
     let depth_index = layer_index.min(HIGHEST_DEPTH_LAYER);
@@ -719,6 +790,8 @@ pub(super) fn add_stack_systems(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
     use crate::terminal::{Cell, GridCanvas, GridFont};
 
@@ -766,6 +839,97 @@ mod tests {
         app.world()
             .get::<Children>(stack)
             .map_or_else(Vec::new, |children| children.iter().collect())
+    }
+
+    /// A stack with three grid layers and a non-grid child between the first two.
+    fn stack_with_plain_child(world: &mut World) -> (Entity, [Entity; 3], Entity) {
+        let stack = world
+            .spawn((
+                GridStack,
+                children![
+                    layer_bundle(),
+                    Name::new("plain"),
+                    layer_bundle(),
+                    layer_bundle()
+                ],
+            ))
+            .id();
+        let children: Vec<Entity> = world
+            .get::<Children>(stack)
+            .map_or_else(Vec::new, |children| children.iter().collect());
+        (stack, [children[0], children[2], children[3]], children[1])
+    }
+
+    #[test]
+    fn stack_layers_lists_grid_children_bottom_first() {
+        let mut world = World::new();
+        let (stack, layers, plain) = stack_with_plain_child(&mut world);
+        let listed = world
+            .run_system_once(move |stack_layers: StackLayers| stack_layers.of(stack))
+            .expect("system runs");
+        assert_eq!(listed, layers.to_vec());
+        assert!(!listed.contains(&plain));
+    }
+
+    #[test]
+    fn stack_layers_of_a_non_stack_or_empty_stack_is_empty() {
+        let mut world = World::new();
+        let (_, layers, plain) = stack_with_plain_child(&mut world);
+        let empty_stack = world.spawn(GridStack).id();
+        let lists = world
+            .run_system_once(move |stack_layers: StackLayers| {
+                [
+                    stack_layers.of(layers[0]),
+                    stack_layers.of(plain),
+                    stack_layers.of(empty_stack),
+                ]
+            })
+            .expect("system runs");
+        assert!(lists.iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn stack_layers_finds_neighbors_and_indexes() {
+        let mut world = World::new();
+        let (_, layers, _) = stack_with_plain_child(&mut world);
+        let found = world
+            .run_system_once(move |stack_layers: StackLayers| {
+                layers.map(|layer| {
+                    (
+                        stack_layers.below(layer),
+                        stack_layers.above(layer),
+                        stack_layers.index_of(layer),
+                    )
+                })
+            })
+            .expect("system runs");
+        assert_eq!(found[0], (None, Some(layers[1]), Some(0)));
+        assert_eq!(found[1], (Some(layers[0]), Some(layers[2]), Some(1)));
+        assert_eq!(found[2], (Some(layers[1]), None, Some(2)));
+    }
+
+    #[test]
+    fn stack_layers_gives_none_for_non_layers() {
+        let mut world = World::new();
+        let (stack, _, plain) = stack_with_plain_child(&mut world);
+        let loose_grid = world.spawn(layer_bundle()).id();
+        let plain_parent = world.spawn(children![layer_bundle()]).id();
+        let grid_in_plain_parent = world
+            .get::<Children>(plain_parent)
+            .map(|children| children[0])
+            .expect("child exists");
+        let found = world
+            .run_system_once(move |stack_layers: StackLayers| {
+                [stack, plain, loose_grid, grid_in_plain_parent].map(|entity| {
+                    (
+                        stack_layers.above(entity),
+                        stack_layers.below(entity),
+                        stack_layers.index_of(entity),
+                    )
+                })
+            })
+            .expect("system runs");
+        assert!(found.iter().all(|entry| *entry == (None, None, None)));
     }
 
     fn has_saved(app: &App, entity: Entity) -> bool {

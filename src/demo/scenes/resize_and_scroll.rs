@@ -120,9 +120,11 @@ fn build_pattern() -> Result<GridCanvas, DemoError> {
 }
 
 /// The bottom layer and the text layer of the scene's stack.
-fn layer_pair(children: &Children) -> Result<[Entity; 2], StackLayersMissing> {
-    let layers: &[Entity] = children;
-    match layers {
+fn layer_pair(
+    stack: Entity,
+    stack_layers: &StackLayers,
+) -> Result<[Entity; 2], StackLayersMissing> {
+    match stack_layers.of(stack).as_slice() {
         [bottom, text] => Ok([*bottom, *text]),
         _ => Err(StackLayersMissing),
     }
@@ -147,14 +149,15 @@ fn arrow_shift(keys: &ButtonInput<KeyCode>) -> IVec2 {
 
 fn scroll_with_arrows(
     keys: Res<ButtonInput<KeyCode>>,
-    stacks: Query<&Children, With<GridStack>>,
+    stacks: Query<Entity, With<GridStack>>,
+    stack_layers: StackLayers,
     mut grids: Query<GridWriter>,
 ) -> Result {
     let shift = arrow_shift(&keys);
     if shift == IVec2::ZERO {
         return Ok(());
     }
-    let [bottom, _] = layer_pair(stacks.single()?)?;
+    let [bottom, _] = layer_pair(stacks.single()?, &stack_layers)?;
     grids.get_mut(bottom)?.scroll(shift, BOTTOM_FILL);
     Ok(())
 }
@@ -162,11 +165,12 @@ fn scroll_with_arrows(
 fn resize_with_keys(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
-    stacks: Query<(Entity, &Children), With<GridStack>>,
+    stacks: Query<Entity, With<GridStack>>,
+    stack_layers: StackLayers,
     grids: Query<&TerminalGrid>,
 ) -> Result {
-    let (stack, children) = stacks.single()?;
-    let [bottom, _] = layer_pair(children)?;
+    let stack = stacks.single()?;
+    let [bottom, _] = layer_pair(stack, &stack_layers)?;
     let bottom_layer = grids.get(bottom)?;
     let current = UVec2::new(bottom_layer.width(), bottom_layer.height());
     let resized = if keys.just_pressed(KeyCode::KeyB) {
@@ -185,10 +189,11 @@ fn resize_with_keys(
 }
 
 fn clear_bottom_layer(
-    stacks: Query<&Children, With<GridStack>>,
+    stacks: Query<Entity, With<GridStack>>,
+    stack_layers: StackLayers,
     mut grids: Query<GridWriter>,
 ) -> Result {
-    let [bottom, _] = layer_pair(stacks.single()?)?;
+    let [bottom, _] = layer_pair(stacks.single()?, &stack_layers)?;
     grids.get_mut(bottom)?.clear(BOTTOM_FILL);
     Ok(())
 }
@@ -217,11 +222,12 @@ fn status_lines(columns: u32, rows: u32, cell_size: UVec2) -> Vec<String> {
 
 fn refresh_status(
     fonts: Res<GlyphFonts>,
-    stacks: Query<&Children, With<GridStack>>,
+    stacks: Query<Entity, With<GridStack>>,
+    stack_layers: StackLayers,
     mut grids: Query<GridWriter>,
 ) -> Result {
     let cell_size = fonts.cell_size(&DRAWING_FONT)?;
-    let [bottom, text] = layer_pair(stacks.single()?)?;
+    let [bottom, text] = layer_pair(stacks.single()?, &stack_layers)?;
     let [bottom_layer, mut text_layer] = grids.get_many_mut([bottom, text])?;
     let lines = status_lines(bottom_layer.width(), bottom_layer.height(), cell_size);
     for (row, line) in (FIRST_TEXT_ROW..).zip(lines) {

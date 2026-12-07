@@ -228,14 +228,6 @@ fn build_added_layer(number: u32) -> GridCanvas {
     canvas
 }
 
-/// The stack's children that are grid layers, bottom first.
-fn layer_entities(children: &Children, grids: &Query<(), With<TerminalGrid>>) -> Vec<Entity> {
-    children
-        .iter()
-        .filter(|&child| grids.contains(child))
-        .collect()
-}
-
 /// The saved selection kept inside the layers, because a savestate may hold an old index.
 fn clamped_selection(state: &LayerStackDemoState, layer_count: usize) -> usize {
     state
@@ -251,11 +243,11 @@ fn select_layer(mut state: Mut<LayerStackDemoState>, layer_index: usize) {
 }
 
 fn select_layer_above(
-    mut stacks: Query<(&Children, &mut LayerStackDemoState), With<GridStack>>,
-    grids: Query<(), With<TerminalGrid>>,
+    mut stacks: Query<(Entity, &mut LayerStackDemoState), With<GridStack>>,
+    stack_layers: StackLayers,
 ) -> Result {
-    let (children, mut state) = stacks.single_mut()?;
-    let layer_count = layer_entities(children, &grids).len();
+    let (stack, mut state) = stacks.single_mut()?;
+    let layer_count = stack_layers.of(stack).len();
     let selected = clamped_selection(&state, layer_count);
     let above = (selected + 1).min(layer_count.saturating_sub(1));
     select_layer(state.reborrow(), above);
@@ -263,11 +255,11 @@ fn select_layer_above(
 }
 
 fn select_layer_below(
-    mut stacks: Query<(&Children, &mut LayerStackDemoState), With<GridStack>>,
-    grids: Query<(), With<TerminalGrid>>,
+    mut stacks: Query<(Entity, &mut LayerStackDemoState), With<GridStack>>,
+    stack_layers: StackLayers,
 ) -> Result {
-    let (children, mut state) = stacks.single_mut()?;
-    let layer_count = layer_entities(children, &grids).len();
+    let (stack, mut state) = stacks.single_mut()?;
+    let layer_count = stack_layers.of(stack).len();
     let selected = clamped_selection(&state, layer_count);
     select_layer(state.reborrow(), selected.saturating_sub(1));
     Ok(())
@@ -275,13 +267,15 @@ fn select_layer_below(
 
 fn move_layer_up(
     mut commands: Commands,
-    mut stacks: Query<(Entity, &Children, &mut LayerStackDemoState), With<GridStack>>,
-    grids: Query<(), With<TerminalGrid>>,
+    mut stacks: Query<(Entity, &mut LayerStackDemoState), With<GridStack>>,
+    stack_layers: StackLayers,
 ) -> Result {
-    let (stack, children, mut state) = stacks.single_mut()?;
-    let layers = layer_entities(children, &grids);
+    let (stack, mut state) = stacks.single_mut()?;
+    let layers = stack_layers.of(stack);
     let selected = clamped_selection(&state, layers.len());
-    if let (Some(&layer), Some(&neighbor)) = (layers.get(selected), layers.get(selected + 1)) {
+    if let Some(&layer) = layers.get(selected)
+        && let Some(neighbor) = stack_layers.above(layer)
+    {
         commands
             .entity(stack)
             .move_layer(layer, LayerPosition::Above(neighbor));
@@ -292,16 +286,15 @@ fn move_layer_up(
 
 fn move_layer_down(
     mut commands: Commands,
-    mut stacks: Query<(Entity, &Children, &mut LayerStackDemoState), With<GridStack>>,
-    grids: Query<(), With<TerminalGrid>>,
+    mut stacks: Query<(Entity, &mut LayerStackDemoState), With<GridStack>>,
+    stack_layers: StackLayers,
 ) -> Result {
-    let (stack, children, mut state) = stacks.single_mut()?;
-    let layers = layer_entities(children, &grids);
+    let (stack, mut state) = stacks.single_mut()?;
+    let layers = stack_layers.of(stack);
     let selected = clamped_selection(&state, layers.len());
-    if let (Some(&layer), Some(&neighbor)) = (
-        layers.get(selected),
-        selected.checked_sub(1).and_then(|below| layers.get(below)),
-    ) {
+    if let Some(&layer) = layers.get(selected)
+        && let Some(neighbor) = stack_layers.below(layer)
+    {
         commands
             .entity(stack)
             .move_layer(layer, LayerPosition::Below(neighbor));
@@ -311,12 +304,12 @@ fn move_layer_down(
 }
 
 fn toggle_layer_visibility(
-    stacks: Query<(&Children, &LayerStackDemoState), With<GridStack>>,
-    grids: Query<(), With<TerminalGrid>>,
+    stacks: Query<(Entity, &LayerStackDemoState), With<GridStack>>,
+    stack_layers: StackLayers,
     mut visibilities: Query<&mut Visibility, With<TerminalGrid>>,
 ) -> Result {
-    let (children, state) = stacks.single()?;
-    let layers = layer_entities(children, &grids);
+    let (stack, state) = stacks.single()?;
+    let layers = stack_layers.of(stack);
     let selected = clamped_selection(state, layers.len());
     let Some(&layer) = layers.get(selected) else {
         return Ok(());
@@ -332,11 +325,11 @@ fn toggle_layer_visibility(
 
 fn add_layer_above(
     mut commands: Commands,
-    mut stacks: Query<(Entity, &Children, &mut LayerStackDemoState), With<GridStack>>,
-    grids: Query<(), With<TerminalGrid>>,
+    mut stacks: Query<(Entity, &mut LayerStackDemoState), With<GridStack>>,
+    stack_layers: StackLayers,
 ) -> Result {
-    let (stack, children, mut state) = stacks.single_mut()?;
-    let layers = layer_entities(children, &grids);
+    let (stack, mut state) = stacks.single_mut()?;
+    let layers = stack_layers.of(stack);
     let selected = clamped_selection(&state, layers.len());
     let below = layers
         .get(selected)
@@ -357,11 +350,11 @@ fn add_layer_above(
 
 fn remove_selected_layer(
     mut commands: Commands,
-    mut stacks: Query<(Entity, &Children, &mut LayerStackDemoState), With<GridStack>>,
-    grids: Query<(), With<TerminalGrid>>,
+    mut stacks: Query<(Entity, &mut LayerStackDemoState), With<GridStack>>,
+    stack_layers: StackLayers,
 ) -> Result {
-    let (stack, children, mut state) = stacks.single_mut()?;
-    let layers = layer_entities(children, &grids);
+    let (stack, mut state) = stacks.single_mut()?;
+    let layers = stack_layers.of(stack);
     let layer_count = layers.len();
     // A stack always keeps one layer.
     if layer_count <= 1 {
@@ -408,18 +401,18 @@ type ChangedStackFilter = (
 fn refresh_status(
     changed_stacks: Query<(), ChangedStackFilter>,
     changed_layers: Query<(), (With<TerminalGrid>, Changed<Visibility>)>,
-    stacks: Query<(&Children, &LayerStackDemoState), With<GridStack>>,
-    grids: Query<(), With<TerminalGrid>>,
+    stacks: Query<(Entity, &LayerStackDemoState), With<GridStack>>,
+    stack_layers: StackLayers,
     layers: Query<(&Name, &Visibility), With<TerminalGrid>>,
     mut status: Query<GridWriter, With<LayerStackStatus>>,
 ) -> Result {
     if changed_stacks.is_empty() && changed_layers.is_empty() {
         return Ok(());
     }
-    let (children, state) = stacks.single()?;
-    let stack_layers = layer_entities(children, &grids);
-    let mut entries = Vec::with_capacity(stack_layers.len());
-    for layer in &stack_layers {
+    let (stack, state) = stacks.single()?;
+    let stack_layer_entities = stack_layers.of(stack);
+    let mut entries = Vec::with_capacity(stack_layer_entities.len());
+    for layer in &stack_layer_entities {
         let (name, visibility) = layers.get(*layer)?;
         entries.push(LayerEntry {
             display_name: name

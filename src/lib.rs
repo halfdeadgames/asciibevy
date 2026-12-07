@@ -134,7 +134,9 @@
 //! one z unit. Add and rearrange layers with [`GridStackCommands`] on the stack's
 //! `EntityCommands`; layers are named by their entity, and a [`LayerPosition`] says where one goes
 //! (`Index` counts grid layers only, 0 is the bottom). A bad layer or position gives a
-//! [`StackError`] through Bevy's error handler. To hide or show a layer, set its `Visibility`.
+//! [`StackError`] through Bevy's error handler. [`StackLayers`] reads a stack: `of(stack)` lists
+//! its grid layers bottom first, and `above`, `below`, and `index_of` answer for one layer. To
+//! hide or show a layer, set its `Visibility`.
 //!
 //! Spawn a stack with Bevy's `children![]`, each layer holding a [`TerminalGrid`] and a
 //! [`GridFont`]. When the stack has `Saved`, its layers get `Saved` too, at the end of the frame
@@ -282,7 +284,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 67 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 68 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -308,7 +310,8 @@ pub mod prelude {
     // Layout
     pub use crate::{
         GridCellSize, GridStack, GridStackCommands, InPanel, LayerBounds, LayerOffset,
-        LayerPlacement, LayerPosition, ParallaxCamera, PlacedAtCell, StackCellFont, StackPanels,
+        LayerPlacement, LayerPosition, ParallaxCamera, PlacedAtCell, StackCellFont, StackLayers,
+        StackPanels,
     };
 
     // Text

@@ -94,7 +94,9 @@ pub use shadow::{
     DropShadowWriter, DropShadowWriterItem,
 };
 pub use shape::{CellShape, CenteredShape, FittedShape, ShapeCells, ShapeFill, shape_cells};
-pub use stack::{GridStack, GridStackCommands, LAYER_DEPTH_STEP, LayerPosition, StackError};
+pub use stack::{
+    GridStack, GridStackCommands, LAYER_DEPTH_STEP, LayerPosition, StackError, StackLayers,
+};
 pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
 pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
