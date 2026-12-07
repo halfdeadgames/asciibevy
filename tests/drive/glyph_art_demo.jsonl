@@ -1,0 +1,49 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":13},"equals":"Demos > Fonts"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":9,"column":1,"length":11},"equals":"> Glyph art"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_until","check":"fonts_loaded"}
+{"command":"wait_frames","frames":40}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Glyph art labels","row":1,"column":0,"length":29},"equals":"Fit Clip, art 40 columns wide"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Glyph art labels","row":2,"column":0,"length":43},"equals":"Runtime font Loaded, FontSettled messages 1"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Glyph art sample","row":0,"column":0,"length":13},"equals":"Runtime font:"}
+{"command":"screenshot","path":"screenshots/glyph_art/01-clip-narrow.png"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Glyph art labels","row":1,"column":0,"length":30},"equals":"Fit Scale, art 40 columns wide"}
+{"command":"screenshot","path":"screenshots/glyph_art/02-scale-narrow.png"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Glyph art labels","row":1,"column":0,"length":44},"equals":"Fit Fit, art 40 columns wide, anchor TopLeft"}
+{"command":"screenshot","path":"screenshots/glyph_art/03-fit-top-left.png"}
+{"command":"key_tap","key":"KeyA"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Glyph art labels","row":1,"column":0,"length":43},"equals":"Fit Fit, art 40 columns wide, anchor Center"}
+{"command":"screenshot","path":"screenshots/glyph_art/04-fit-centered.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Glyph art labels","row":1,"column":0,"length":28},"equals":"Fit Fit, art 80 columns wide"}
+{"command":"screenshot","path":"screenshots/glyph_art/05-fit-wide-centered.png"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Glyph art labels","row":1,"column":0,"length":29},"equals":"Fit Clip, art 80 columns wide"}
+{"command":"screenshot","path":"screenshots/glyph_art/06-clip-wide-centered.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

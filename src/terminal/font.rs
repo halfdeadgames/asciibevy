@@ -27,7 +27,7 @@ use std::{
 
 use bevy::{
     asset::{AssetLoader, LoadContext, LoadState, RenderAssetUsages, io::Reader},
-    ecs::reflect::ReflectComponent,
+    ecs::{reflect::ReflectComponent, system::SystemParam},
     image::{CompressedImageFormats, ImageLoaderSettings, ImageSampler, ImageType, TextureError},
     prelude::*,
     reflect::TypePath,
@@ -212,6 +212,11 @@ impl LoadedFont {
             .unwrap_or(0)
     }
 
+    /// Whether the font has its own slot for `character`, so it is not drawn as the fallback.
+    pub fn has_character(&self, character: char) -> bool {
+        self.slot_by_character.contains_key(&character)
+    }
+
     /// The character drawn for characters the font lacks.
     pub fn fallback_glyph(&self) -> char {
         self.fallback_glyph
@@ -251,9 +256,24 @@ pub struct GlyphFonts {
     fonts: HashMap<GridFont, LoadedFont>,
     load_errors: HashMap<GridFont, FontLoadError>,
     pending: HashSet<GridFont>,
+    /// Fonts that left the pending list and have no [`FontSettled`] message yet.
+    unannounced: Vec<GridFont>,
 }
 
 impl GlyphFonts {
+    /// Takes `font` off the pending list and queues its [`FontSettled`] message. A font that was
+    /// not pending announces nothing, so each registration is announced once.
+    fn settle_pending(&mut self, font: &GridFont) {
+        if self.pending.remove(font) {
+            self.unannounced.push(font.clone());
+        }
+    }
+
+    /// Forgets the failure of `font`, so it can be registered again.
+    fn clear_failure(&mut self, font: &GridFont) {
+        self.load_errors.remove(font);
+    }
+
     /// Where `font` is in its loading. A name registered twice reports the first registration's
     /// progress; its rejected duplicate is only visible through [`GlyphFonts::load_error`].
     ///
@@ -422,7 +442,7 @@ impl GlyphFonts {
     /// Records that a pending font failed, which also ends its pending state.
     fn fail_pending(&mut self, font: &GridFont, error: FontLoadError) {
         self.record_failure(font, error);
-        self.pending.remove(font);
+        self.settle_pending(font);
     }
 
     /// Logs a load failure and keeps it for [`GlyphFonts::load_error`]. The first failure of a
@@ -1000,12 +1020,33 @@ impl FontLoadQueue {
             // Registering marked the name pending. A built-in name, or one whose first font is
             // done, has nothing left to wait for.
             if !self.is_queued(&font) {
-                glyph_fonts.pending.remove(&font);
+                glyph_fonts.settle_pending(&font);
             }
             return;
         }
         glyph_fonts.pending.insert(font.clone());
         self.waiting.push((font, request));
+    }
+
+    /// Queues `font` during play, for [`GlyphFontRegistry`]. A name that is pending or loaded is
+    /// refused. A name that failed is forgotten first, so the registration is a retry.
+    fn register(
+        &mut self,
+        glyph_fonts: &mut GlyphFonts,
+        font: GridFont,
+        request: FontRequest,
+    ) -> Result<(), GlyphFontRegistryError> {
+        match glyph_fonts.status(&font) {
+            FontStatus::Pending => return Err(GlyphFontRegistryError::Pending(font)),
+            FontStatus::Loaded => return Err(GlyphFontRegistryError::AlreadyLoaded(font)),
+            FontStatus::Failed => {
+                glyph_fonts.clear_failure(&font);
+                self.taken_names.remove(&font);
+            }
+            FontStatus::Unknown => {}
+        }
+        self.push(glyph_fonts, font, request);
+        Ok(())
     }
 
     /// True while a font with this name waits to start or is loading.
@@ -1196,6 +1237,172 @@ pub(crate) fn fonts_are_loading(queue: Res<FontLoadQueue>) -> bool {
     queue.has_work()
 }
 
+/// Run condition: a font settled and its [`FontSettled`] message is not written yet.
+pub(crate) fn fonts_await_announcement(fonts: Res<GlyphFonts>) -> bool {
+    !fonts.unannounced.is_empty()
+}
+
+/// Sent once for each font registration when it stops loading, with the status it ended in.
+///
+/// It fires for fonts registered with the [`App`] methods and with [`GlyphFontRegistry`] alike:
+/// when a generated font is built, when a font with files loads or fails, and when its start
+/// fails (for example an unsafe path). A registration whose name is already taken (a built-in
+/// name, or a font registered twice) is refused at load: it is announced when it no longer waits
+/// for another font of that name, with that name's status, so a refused duplicate of a loaded
+/// font reports [`FontStatus::Loaded`]. A [`GlyphFontRegistry`] call that returns an error
+/// registers nothing and sends nothing.
+///
+/// The message is written during `Update`, and Bevy keeps a message for two frames. A reader in
+/// `Update` that runs every frame sees it; a system gated by a state or a run condition, or one in
+/// `FixedUpdate`, can miss it. Such systems should poll [`GlyphFonts::status`] instead.
+///
+/// ```no_run
+/// use asciibevy::prelude::*;
+/// use bevy::prelude::*;
+///
+/// fn show_portrait(mut settled: MessageReader<FontSettled>) {
+///     for message in settled.read() {
+///         if message.font == GridFont::named_static("mira") && message.status == FontStatus::Loaded
+///         {
+///             // spawn the portrait
+///         }
+///     }
+/// }
+/// # fn main() {}
+/// ```
+#[derive(Message, Clone, Debug, PartialEq, Eq)]
+pub struct FontSettled {
+    /// The font that stopped loading.
+    pub font: GridFont,
+    /// [`FontStatus::Loaded`] or [`FontStatus::Failed`]. [`GlyphFonts::load_error`] gives the
+    /// reason for a failure.
+    pub status: FontStatus,
+}
+
+/// Writes a [`FontSettled`] message for every font that settled since the last run.
+pub(crate) fn announce_settled_fonts(
+    mut glyph_fonts: ResMut<GlyphFonts>,
+    mut writer: MessageWriter<FontSettled>,
+) {
+    for font in std::mem::take(&mut glyph_fonts.unannounced) {
+        let status = glyph_fonts.status(&font);
+        writer.write(FontSettled { font, status });
+    }
+}
+
+/// Why [`GlyphFontRegistry`] refused a font.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GlyphFontRegistryError {
+    /// A font with this name is registered and still loading.
+    Pending(GridFont),
+    /// A font with this name is loaded, or is built in.
+    AlreadyLoaded(GridFont),
+}
+
+impl fmt::Display for GlyphFontRegistryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pending(font) => write!(formatter, "font {} is still loading", font.name()),
+            Self::AlreadyLoaded(font) => {
+                write!(formatter, "font {} is already loaded", font.name())
+            }
+        }
+    }
+}
+
+impl std::error::Error for GlyphFontRegistryError {}
+
+/// A system parameter that registers fonts while the game runs, for example a portrait sheet
+/// when a scene starts. It queues the font like the [`App`] methods do, so the font is
+/// [`FontStatus::Pending`] at once and loads in the background; watch [`GlyphFonts::status`],
+/// the [`fonts_settled`] run condition, or the [`FontSettled`] message.
+///
+/// A name that is pending or loaded (built-in names included) is refused with a
+/// [`GlyphFontRegistryError`]. A name registered with the [`App`] methods counts as taken from the
+/// moment of that call, so it is pending here too. A name whose font failed may be registered
+/// again, which retries it.
+///
+/// Registering in `Startup` is safe: `TerminalStartup` runs before it, so the queue is ready.
+///
+/// ```no_run
+/// use asciibevy::{GlyphSheetSource, prelude::*};
+/// use bevy::prelude::*;
+///
+/// fn load_portrait(mut fonts: GlyphFontRegistry) -> Result {
+///     fonts.register_glyph_sheet(
+///         GridFont::named("mira"),
+///         GlyphSheetSource::LayoutFile("art/mira.ron".into()),
+///     )?;
+///     Ok(())
+/// }
+/// # fn main() {}
+/// ```
+#[derive(SystemParam)]
+pub struct GlyphFontRegistry<'w> {
+    glyph_fonts: ResMut<'w, GlyphFonts>,
+    queue: ResMut<'w, FontLoadQueue>,
+}
+
+impl GlyphFontRegistry<'_> {
+    /// Registers a glyph sheet under `font`.
+    ///
+    /// # Errors
+    /// Returns [`GlyphFontRegistryError`] when `font` is pending or loaded.
+    pub fn register_glyph_sheet(
+        &mut self,
+        font: GridFont,
+        source: GlyphSheetSource,
+    ) -> Result<(), GlyphFontRegistryError> {
+        self.queue
+            .register(&mut self.glyph_fonts, font, FontRequest::Sheet(source))
+    }
+
+    /// Registers a font whose glyphs `generator` draws. It is ready within the same frame.
+    ///
+    /// # Errors
+    /// Returns [`GlyphFontRegistryError`] when `font` is pending or loaded.
+    pub fn register_generated_font(
+        &mut self,
+        font: GridFont,
+        cell_size: UVec2,
+        generator: impl GlyphGenerator,
+    ) -> Result<(), GlyphFontRegistryError> {
+        let request = FontRequest::Generated {
+            cell_size,
+            generator: Arc::new(generator),
+        };
+        self.queue.register(&mut self.glyph_fonts, font, request)
+    }
+
+    /// Registers a TrueType file, relative to the assets folder.
+    ///
+    /// # Errors
+    /// Returns [`GlyphFontRegistryError`] when `font` is pending or loaded.
+    pub fn register_true_type_font(
+        &mut self,
+        font: GridFont,
+        path: impl Into<String>,
+        settings: TrueTypeSettings,
+    ) -> Result<(), GlyphFontRegistryError> {
+        let request = FontRequest::TrueType {
+            path: PathBuf::from(path.into()),
+            settings,
+        };
+        self.queue.register(&mut self.glyph_fonts, font, request)
+    }
+
+    /// Where `font` is in its loading, like [`GlyphFonts::status`].
+    pub fn status(&self, font: &GridFont) -> FontStatus {
+        self.glyph_fonts.status(font)
+    }
+
+    /// Why `font` failed to load, like [`GlyphFonts::load_error`].
+    pub fn load_error(&self, font: &GridFont) -> Option<&FontLoadError> {
+        self.glyph_fonts.load_error(font)
+    }
+}
+
 /// Finishes the queued generated fonts, which need no files. Returns the names that settled.
 fn settle_generated_fonts(
     queue: &mut FontLoadQueue,
@@ -1244,7 +1451,7 @@ fn settle_font(
         ),
         Err(error) => glyph_fonts.record_failure(&font, error),
     }
-    glyph_fonts.pending.remove(&font);
+    glyph_fonts.settle_pending(&font);
 }
 
 /// A built glyph set with the generator that draws on top of it, if any.
@@ -3111,5 +3318,137 @@ mod tests {
         assert_eq!(parse_positive_whole_number("0"), None);
         assert_eq!(parse_positive_whole_number("3.5"), None);
         assert_eq!(parse_positive_whole_number("4294967296"), None);
+    }
+
+    fn missing_sheet() -> GlyphSheetSource {
+        GlyphSheetSource::LayoutFile(PathBuf::from("fonts/missing/registry.ron"))
+    }
+
+    fn announcing_app() -> App {
+        let mut app = font_loading_app();
+        app.add_message::<FontSettled>()
+            .add_systems(Update, announce_settled_fonts.after(finish_font_loads));
+        app
+    }
+
+    fn drain_settled(app: &mut App) -> Vec<FontSettled> {
+        app.world_mut()
+            .resource_mut::<Messages<FontSettled>>()
+            .drain()
+            .collect()
+    }
+
+    #[test]
+    fn the_registry_refuses_pending_and_loaded_names() {
+        let mut app = font_loading_app();
+        let pending = GridFont::named_static("registry-pending");
+        let loaded = GridFont::named_static("registry-loaded");
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_for_test(loaded.clone(), UVec2::new(8, 8));
+        let results = app
+            .world_mut()
+            .run_system_once(move |mut registry: GlyphFontRegistry| {
+                (
+                    registry.register_glyph_sheet(pending.clone(), missing_sheet()),
+                    registry.register_glyph_sheet(pending.clone(), missing_sheet()),
+                    registry.register_glyph_sheet(loaded.clone(), missing_sheet()),
+                )
+            })
+            .unwrap();
+        assert_eq!(results.0, Ok(()));
+        assert_eq!(
+            results.1,
+            Err(GlyphFontRegistryError::Pending(GridFont::named_static(
+                "registry-pending"
+            )))
+        );
+        assert_eq!(
+            results.2,
+            Err(GlyphFontRegistryError::AlreadyLoaded(
+                GridFont::named_static("registry-loaded")
+            ))
+        );
+        let fonts = app.world().resource::<GlyphFonts>();
+        assert_eq!(
+            fonts.status(&GridFont::named_static("registry-pending")),
+            FontStatus::Pending
+        );
+    }
+
+    #[test]
+    fn a_failed_font_can_be_registered_again_as_a_retry() {
+        let mut app = announcing_app();
+        let font = GridFont::named_static("registry-retry");
+        let first = font.clone();
+        app.world_mut()
+            .run_system_once(move |mut registry: GlyphFontRegistry| {
+                registry.register_glyph_sheet(first.clone(), missing_sheet())
+            })
+            .unwrap()
+            .unwrap();
+        update_until_settled(&mut app);
+        assert_eq!(
+            app.world().resource::<GlyphFonts>().status(&font),
+            FontStatus::Failed
+        );
+
+        let second = font.clone();
+        app.world_mut()
+            .run_system_once(move |mut registry: GlyphFontRegistry| {
+                registry.register_glyph_sheet(second.clone(), missing_sheet())
+            })
+            .unwrap()
+            .unwrap();
+        let fonts = app.world().resource::<GlyphFonts>();
+        assert_eq!(fonts.status(&font), FontStatus::Pending);
+        assert!(fonts.load_error(&font).is_none());
+    }
+
+    #[test]
+    fn a_generated_font_from_the_registry_settles_and_announces_once() {
+        let mut app = announcing_app();
+        let font = GridFont::named_static("registry-generated");
+        let name = font.clone();
+        app.world_mut()
+            .run_system_once(move |mut registry: GlyphFontRegistry| {
+                registry.register_generated_font(name.clone(), UVec2::new(8, 8), DecliningGenerator)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            app.world().resource::<GlyphFonts>().status(&font),
+            FontStatus::Pending
+        );
+        app.update();
+        let mut messages = drain_settled(&mut app);
+        app.update();
+        messages.extend(drain_settled(&mut app));
+        assert_eq!(
+            messages,
+            vec![FontSettled {
+                font: font.clone(),
+                status: FontStatus::Loaded
+            }]
+        );
+        assert_eq!(
+            app.world().resource::<GlyphFonts>().status(&font),
+            FontStatus::Loaded
+        );
+    }
+
+    #[test]
+    fn a_failed_load_announces_the_failed_status() {
+        let mut app = announcing_app();
+        let font = GridFont::named_static("registry-failing");
+        app.register_glyph_sheet(font.clone(), missing_sheet());
+        app.world_mut().run_system_once(load_glyph_fonts).unwrap();
+        update_until_settled(&mut app);
+        let mut messages = drain_settled(&mut app);
+        app.update();
+        messages.extend(drain_settled(&mut app));
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].font, font);
+        assert_eq!(messages[0].status, FontStatus::Failed);
     }
 }

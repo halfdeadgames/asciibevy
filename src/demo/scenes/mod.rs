@@ -12,6 +12,7 @@ mod eighth_block_bars;
 mod fallback_sheet;
 mod fill_and_dim;
 mod font_cycle;
+mod glyph_art;
 mod hyphenated_wrap;
 mod junction_gallery;
 mod layer_color_effects;
@@ -103,5 +104,6 @@ impl Plugin for ScenesPlugin {
         text_styles::register(app);
         wide_characters::register(app);
         wrapped_text_page::register(app);
+        glyph_art::register(app);
     }
 }

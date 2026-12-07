@@ -17,6 +17,7 @@ mod draw;
 mod effects;
 mod font;
 mod font_atlas;
+mod glyph_art;
 mod glyph_generator;
 mod glyph_sheet;
 mod grid;
@@ -65,9 +66,10 @@ pub use color::{
 pub use draw::{BarDirection, CellRectangle, DrawTarget, HasWideCharacters, LineStyle};
 pub use effects::{ColorEffect, LayerEffect, ScreenEffect};
 pub use font::{
-    FontLoadError, FontLookupError, FontStatus, GlyphAtlasSettings, GlyphFonts, GridFont,
-    LoadedFont, fonts_settled,
+    FontLoadError, FontLookupError, FontSettled, FontStatus, GlyphAtlasSettings, GlyphFontRegistry,
+    GlyphFontRegistryError, GlyphFonts, GridFont, LoadedFont, fonts_settled,
 };
+pub use glyph_art::{GlyphArt, GlyphArtAnchor, GlyphArtFit, GlyphArtSystems};
 pub use glyph_generator::{GlyphGenerator, GlyphPixels};
 pub use glyph_sheet::{
     CharacterOrder, DotShape, GlyphColors, GlyphSheetAppExt, GlyphSheetLayout, GlyphSheetSource,
@@ -155,6 +157,7 @@ impl Plugin for TerminalPlugin {
             .init_resource::<font::GlyphAtlasSettings>()
             .init_resource::<font::AtlasPlan>()
             .init_resource::<font::FontLoadQueue>()
+            .add_message::<FontSettled>()
             .init_asset::<font::FontFile>()
             .init_asset_loader::<font::FontFileLoader>()
             .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
@@ -191,6 +194,12 @@ impl Plugin for TerminalPlugin {
                     .run_if(font::fonts_are_loading)
                     .before(layers::sync_changed_grids),
             )
+            .add_systems(
+                Update,
+                font::announce_settled_fonts
+                    .after(font::finish_font_loads)
+                    .run_if(font::fonts_await_announcement),
+            )
             .add_systems(Update, layers::sync_changed_grids)
             .add_systems(
                 PostUpdate,
@@ -208,6 +217,7 @@ impl Plugin for TerminalPlugin {
         wrapped_text::add_wrapped_text_systems(app);
         paged_text::add_paged_text_systems(app);
         typewriter::add_typewriter_systems(app);
+        glyph_art::add_glyph_art_systems(app);
         map_view::add_map_view_support(app);
         shadow::add_shadow_systems(app);
         app

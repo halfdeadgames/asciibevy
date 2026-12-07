@@ -282,7 +282,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 60 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 67 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -294,7 +294,8 @@ pub use terminal::*;
 pub mod prelude {
     // Setup
     pub use crate::{
-        FontStatus, GlyphFonts, GlyphSheetAppExt, GridFont, TerminalPlugin, fonts_settled,
+        FontSettled, FontStatus, GlyphFontRegistry, GlyphFonts, GlyphSheetAppExt, GridFont,
+        TerminalPlugin, fonts_settled,
     };
     pub use bevy_save_state::Saved;
 
@@ -316,6 +317,9 @@ pub mod prelude {
         TextLine, TextOverlay, TextPaint, TextStyles, TypewriterFinished, TypewriterReveal,
         TypewriterRun, WrapLayout, WrapRules, WrappedText,
     };
+
+    // Art
+    pub use crate::{GlyphArt, GlyphArtAnchor, GlyphArtFit};
 
     // Map view
     pub use crate::{MapFraming, MapView, MapViewWriter, MapViewWriterItem};

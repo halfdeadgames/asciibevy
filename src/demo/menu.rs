@@ -159,10 +159,12 @@ pub enum DemoScene {
     WideCharacters,
     /// A journal page whose text wraps, hyphenates, and scrolls itself.
     WrappedTextPage,
+    /// An image drawn in half-block glyphs, and a font registered while the scene runs.
+    GlyphArt,
 }
 
 impl DemoScene {
-    const ALL: [Self; 37] = [
+    const ALL: [Self; 38] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -200,6 +202,7 @@ impl DemoScene {
         Self::TextStyles,
         Self::WideCharacters,
         Self::WrappedTextPage,
+        Self::GlyphArt,
     ];
 }
 
@@ -377,6 +380,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Atlas stress", DemoScene::AtlasStress),
                 scene("Color-keyed sheets", DemoScene::ColorKeyedSheets),
                 scene("TrueType font", DemoScene::TrueTypeFont),
+                scene("Glyph art", DemoScene::GlyphArt),
             ],
         },
         MenuNode {

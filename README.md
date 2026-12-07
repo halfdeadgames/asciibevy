@@ -91,6 +91,53 @@ A drive script waits with `{"command":"wait_until","check":"fonts_loaded"}`.
 
 Cell backgrounds don't use a glyph from any sheet. The grid shader paints them itself, so a sheet's `█` can have gaps without showing through.
 
+### Registering a font while the game runs
+
+A system can register a font after startup with the `GlyphFontRegistry` parameter, for example a portrait sheet when a scene starts. The font is queued the same way `register_glyph_sheet` queues it, so it is `Pending` at once and loads in the background:
+
+```rust
+fn load_portrait(mut fonts: GlyphFontRegistry) -> Result {
+    fonts.register_glyph_sheet(
+        GridFont::named("mira"),
+        GlyphSheetSource::LayoutFile("art/mira.ron".into()),
+    )?;
+    Ok(())
+}
+```
+
+`register_generated_font` and `register_true_type_font` work the same way. Each returns a `GlyphFontRegistryError` if the name is already pending or loaded, built-in names included. A name registered with the `App` methods counts as pending from the moment of that call. A name whose font failed can be registered again, which retries it. `fonts.status(&font)` and `fonts.load_error(&font)` report progress and failures. Registering in `Startup` is safe, because `TerminalStartup` runs before it.
+
+When a font stops loading, a `FontSettled { font, status }` message is sent once, with `Loaded` or `Failed`. It is written in `Update`, and Bevy keeps a message for two frames. A `MessageReader<FontSettled>` in a system that runs every `Update` frame sees it. A system gated by a state or run condition, or one in `FixedUpdate`, can miss it, so poll `GlyphFonts::status` there instead. Use `GlyphFonts::status` or `fonts_settled` to wait for all fonts.
+
+## Image art
+
+`GlyphArt` draws an image on its own grid layer, two pixels per cell: the upper half block (`▀`) takes the top pixel as its foreground color and the bottom pixel as its background color.
+
+```rust
+commands.spawn((art_layer, GlyphArt::from_image("art/map.png")));
+```
+
+A half-block pixel is one cell wide and half a cell tall, so its shape follows the layer's font: pixels are square in an 8 by 16 font and twice as wide as they are tall in an 8 by 8 font. Pick a fit for how you want that handled:
+
+- `GlyphArtFit::Clip` (the default): one image pixel fills one half cell, and anything past the layer is cut off. Use it for pixel art already at the size you want.
+- `GlyphArtFit::Scale`: nearest-neighbor scaling of the whole image to the layer's columns and rows. It stretches when the shapes differ, and it fills the layer, so the anchor has no effect.
+- `GlyphArtFit::Fit`: nearest-neighbor scaling as large as fits without stretching, using the font's cell size for the shape of a pixel. Use it for portraits and maps that must not look squashed.
+
+`with_anchor(GlyphArtAnchor::Center)` places a clipped or fitted image in the middle of the layer instead of the top-left corner.
+
+```rust
+commands.spawn((
+    art_layer,
+    GlyphArt::from_image("art/mira.png")
+        .with_fit(GlyphArtFit::Fit)
+        .with_anchor(GlyphArtAnchor::Center),
+));
+```
+
+Pixels with an alpha below 128 (change it with `with_alpha_threshold`) are transparent, so layers below show through. The art redraws when the image loads or changes, when the layer resizes, and when its font finishes loading. With a font that lacks the half blocks, or one that failed to load, each cell is one solid color (the average of its two pixels) and one warning is logged. An image that fails to load, has no pixel data, or uses a format that cannot be read also logs one warning.
+
+Use `GlyphArt::from_handle` for an image you already hold; it must keep its pixels in main memory (`RenderAssetUsages::MAIN_WORLD`). `with_image` and `with_handle` swap the source of existing art. `GlyphArt::handle()` is `None` for art made with a path until the first run of `GlyphArtSystems::Load` after spawning. `GlyphArt` is not saved by savestates, so re-add it from a saved marker, as the demo does.
+
 ## Glyphs the drawing helpers rely on
 
 To restyle the drawing helpers, give your sheet glyphs for these characters. Anything you leave out comes from Saiksistt.
