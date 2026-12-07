@@ -225,6 +225,99 @@ pub enum CellEffect {
 }
 
 impl CellEffect {
+    /// Cells flash to `color` on their background, each at its own moment. Period 1 second, duty
+    /// 0.2, spread 1.0, target the background: the same as the text `flash period=1`.
+    ///
+    /// ```ignore
+    /// // A highlighted key word.
+    /// CellEffectZone::new(CellRectangle::new(8, 2, 5, 1), [CellEffect::flash(YELLOW)]);
+    /// ```
+    #[must_use]
+    pub fn flash(color: impl Into<Color>) -> Self {
+        Self::Flash {
+            period_seconds: 1.0,
+            duty: 0.2,
+            spread: 1.0,
+            color: color.into(),
+            target: CellColorPart::Background,
+        }
+    }
+
+    /// Every cell blends toward `color` and back. Period 1 second, strength 1.0, target both
+    /// colors: the same as the text `pulse period=1`.
+    #[must_use]
+    pub fn pulse(color: impl Into<Color>) -> Self {
+        Self::Pulse {
+            period_seconds: 1.0,
+            color: color.into(),
+            strength: 1.0,
+            target: CellColorPart::ForegroundAndBackground,
+        }
+    }
+
+    /// A band of `color` sweeping to the right. Speed 4 cells per second, length 8 cells,
+    /// direction 0 degrees, strength 1.0, target both colors: the same as the text
+    /// `wave speed=4 length=8`.
+    #[must_use]
+    pub fn wave(color: impl Into<Color>) -> Self {
+        Self::Wave {
+            speed: 4.0,
+            length: 8.0,
+            direction_degrees: 0.0,
+            color: color.into(),
+            strength: 1.0,
+            target: CellColorPart::ForegroundAndBackground,
+        }
+    }
+
+    /// A moving rainbow over the glyphs. Length 12 cells, speed 4 cells per second, direction 0
+    /// degrees, lightness 0.8, chroma 0.15, target the foreground: the same as the text
+    /// `rainbow length=12`.
+    #[must_use]
+    pub const fn rainbow() -> Self {
+        Self::Rainbow {
+            speed: 4.0,
+            length: 12.0,
+            direction_degrees: 0.0,
+            lightness: 0.8,
+            chroma: 0.15,
+            target: CellColorPart::Foreground,
+        }
+    }
+
+    /// The glyph steps through `glyphs`. 4 steps per second, spread 1.0: the same as the text
+    /// `glyph_cycle glyphs=...`.
+    #[must_use]
+    pub fn glyph_cycle(glyphs: impl IntoIterator<Item = char>) -> Self {
+        Self::GlyphCycle {
+            glyphs: glyphs.into_iter().collect(),
+            steps_per_second: 4.0,
+            spread: 1.0,
+        }
+    }
+
+    /// Rings of `color` spreading out from `center` (zone cell coordinates). Speed 6 cells per
+    /// second, spacing 10 cells, width 2 cells, strength 1.0, target both colors: the same as the
+    /// text `ripple center_x=... center_y=...`.
+    ///
+    /// ```ignore
+    /// // A burst at the cell where a spell lands.
+    /// let burst = CellEffect::ripple(Vec2::new(12.0, 7.0), ORANGE);
+    /// CellEffectZone::new(CellRectangle::new(0, 0, 40, 20), [burst]).with_lifetime_seconds(1.5);
+    /// ```
+    #[must_use]
+    pub fn ripple(center: Vec2, color: impl Into<Color>) -> Self {
+        Self::Ripple {
+            center,
+            speed: 6.0,
+            spacing: 10.0,
+            width: 2.0,
+            color: color.into(),
+            strength: 1.0,
+            target: CellColorPart::ForegroundAndBackground,
+        }
+    }
+
     /// The cell after this effect, for the cell and moment `context` describes.
     ///
     /// Pure: the same cell and context always give the same result.
@@ -501,6 +594,13 @@ pub enum ZoneShape {
     },
 }
 
+impl From<CellRectangle> for ZoneShape {
+    /// The rectangle as a [`ZoneShape::Rectangle`].
+    fn from(rectangle: CellRectangle) -> Self {
+        Self::Rectangle(rectangle)
+    }
+}
+
 enum ResolvedShape {
     Fitted(FittedShape),
     Centered(CenteredShape),
@@ -592,20 +692,86 @@ pub struct CellEffectZone {
     paused: bool,
     hash_seed: u32,
     order: i32,
+    // Keep this the last field: the old-snapshot test cuts the saved text at it. It is defaulted
+    // so savestates written before it existed still load.
+    #[reflect(default)]
+    lifetime_seconds: Option<f32>,
 }
 
 impl CellEffectZone {
     /// A zone over `shape` that runs `effects` in order from clock time 0, in grid cells, running.
-    pub const fn new(shape: ZoneShape, effects: Vec<CellEffect>) -> Self {
+    ///
+    /// `shape` is a [`ZoneShape`] or a [`CellRectangle`], and `effects` any collection of
+    /// [`CellEffect`]s. A zone runs forever unless it gets a lifetime with
+    /// [`with_lifetime_seconds`](Self::with_lifetime_seconds).
+    ///
+    /// ```ignore
+    /// // A spell radius flashes for just over half a second, then removes itself.
+    /// commands.spawn((
+    ///     CellEffectZone::new(CellRectangle::new(2, 3, 10, 1), [CellEffect::flash(RED)])
+    ///         .with_lifetime_seconds(0.6),
+    ///     ChildOf(layer),
+    ///     Saved,
+    /// ));
+    /// ```
+    pub fn new(shape: impl Into<ZoneShape>, effects: impl IntoIterator<Item = CellEffect>) -> Self {
         Self {
-            shape,
-            effects,
+            shape: shape.into(),
+            effects: effects.into_iter().collect(),
             start_seconds: 0.0,
             map_anchored: false,
             paused: false,
             hash_seed: 0,
             order: 0,
+            lifetime_seconds: None,
         }
+    }
+
+    /// The zone that despawns itself `lifetime_seconds` after its start time, on the zone's own
+    /// clock (which starts at 0).
+    ///
+    /// The end is `start_seconds + lifetime_seconds`, so changing the start time moves the end; for
+    /// a short burst leave the start time at 0. Once the clock reaches the end, the zone despawns
+    /// for good: seeking the clock back or restarting it cannot revive it, and seeking past the end
+    /// despawns it. The clock stands still while the zone is paused, so a paused zone does not end.
+    /// A lifetime that is negative or not finite counts as 0: the zone ends as soon as its clock
+    /// reaches its start time (the first frame, for a start time of 0). The zone is checked every
+    /// frame, before the effects are drawn. It must carry `Saved` to come back after a savestate
+    /// load.
+    ///
+    /// ```ignore
+    /// // A piece pops: a short pulse on its cell, gone after a quarter second.
+    /// let pop = CellEffectZone::new(CellRectangle::new(4, 4, 1, 1), [CellEffect::pulse(WHITE)])
+    ///     .with_lifetime_seconds(0.25);
+    /// ```
+    #[must_use]
+    pub const fn with_lifetime_seconds(mut self, lifetime_seconds: f32) -> Self {
+        self.lifetime_seconds = Some(lifetime_seconds);
+        self
+    }
+
+    /// The seconds after the start time at which the zone despawns itself, or `None` to run
+    /// forever.
+    pub const fn lifetime_seconds(&self) -> Option<f32> {
+        self.lifetime_seconds
+    }
+
+    /// Replaces the lifetime. `None` runs forever. See
+    /// [`with_lifetime_seconds`](Self::with_lifetime_seconds) for the rules.
+    pub const fn set_lifetime_seconds(&mut self, lifetime_seconds: Option<f32>) {
+        self.lifetime_seconds = lifetime_seconds;
+    }
+
+    /// The clock time at which the zone ends, if it has a lifetime.
+    fn end_seconds(&self) -> Option<f32> {
+        self.lifetime_seconds.map(|lifetime| {
+            let lifetime = if lifetime.is_finite() {
+                lifetime.max(0.0)
+            } else {
+                0.0
+            };
+            self.start_seconds + lifetime
+        })
     }
 
     /// The zone that applies at `order` among the zones of its layer: lower orders apply first.
@@ -684,8 +850,8 @@ impl CellEffectZone {
     }
 
     /// Replaces the effects.
-    pub fn set_effects(&mut self, effects: Vec<CellEffect>) {
-        self.effects = effects;
+    pub fn set_effects(&mut self, effects: impl IntoIterator<Item = CellEffect>) {
+        self.effects = effects.into_iter().collect();
     }
 
     /// Replaces the clock time at which the effects start.
@@ -1028,6 +1194,25 @@ fn advance_zone_clocks(time: Res<Time>, mut zones: Query<(&CellEffectZone, &mut 
     }
 }
 
+/// Despawns every running zone whose clock has reached the end of its lifetime. A paused zone
+/// does not end.
+fn end_finished_zones(
+    zones: Query<(Entity, &CellEffectZone, &TweenClock)>,
+    mut commands: Commands,
+) {
+    for (entity, zone, clock) in &zones {
+        if zone.is_paused() {
+            continue;
+        }
+        if zone
+            .end_seconds()
+            .is_some_and(|end| clock.elapsed_seconds() >= end)
+        {
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
 fn advance_cell_effect_clock(time: Res<Time>, mut cell_effects: ResMut<CellEffects>) {
     if !cell_effects.paused {
         cell_effects.clock.advance(time.delta_secs());
@@ -1141,9 +1326,14 @@ pub(super) fn add_cell_effect_systems(app: &mut App) {
         )
         .add_systems(
             Update,
-            apply_cell_effects
-                .after(layers::sync_changed_grids)
-                .run_if(effects_are_active),
+            (
+                // Judged on the clock that is about to be drawn, so a burst ends on the frame its
+                // clock reaches the end, not on the next fixed step.
+                end_finished_zones.before(apply_cell_effects),
+                apply_cell_effects
+                    .after(layers::sync_changed_grids)
+                    .run_if(effects_are_active),
+            ),
         );
 }
 
@@ -1697,6 +1887,115 @@ mod tests {
             strength: 1.0,
             target: BOTH,
         }
+    }
+
+    fn parsed(text: &str) -> CellEffect {
+        CellEffectRegistry::default()
+            .parse(text)
+            .expect("the text is a valid effect")
+    }
+
+    #[test]
+    fn the_shortcuts_match_the_text_defaults() {
+        assert_eq!(
+            CellEffect::flash(RED),
+            parsed("flash period=1 color=#ff0000")
+        );
+        assert_eq!(
+            CellEffect::pulse(BLUE),
+            parsed("pulse period=1 color=#0000ff")
+        );
+        assert_eq!(
+            CellEffect::wave(RED),
+            parsed("wave speed=4 length=8 color=#ff0000")
+        );
+        assert_eq!(CellEffect::rainbow(), parsed("rainbow length=12"));
+        assert_eq!(
+            CellEffect::glyph_cycle(['a', 'b']),
+            parsed("glyph_cycle glyphs=ab")
+        );
+        assert_eq!(
+            CellEffect::ripple(Vec2::new(3.0, 4.0), BLUE),
+            parsed("ripple center_x=3 center_y=4 color=#0000ff")
+        );
+    }
+
+    #[test]
+    fn a_rectangle_makes_a_rectangle_zone_and_effects_come_from_any_collection() {
+        let rectangle = CellRectangle::new(2, 3, 10, 1);
+        let zone = CellEffectZone::new(rectangle, [CellEffect::flash(RED)]);
+        assert_eq!(zone.shape(), ZoneShape::Rectangle(rectangle));
+        assert_eq!(zone.effects(), [CellEffect::flash(RED)]);
+        assert_eq!(zone.lifetime_seconds(), None);
+    }
+
+    fn zone_world(lifetime_seconds: f32, paused: bool, clock_seconds: f32) -> (World, Entity) {
+        let mut world = World::new();
+        let mut clock = TweenClock::default();
+        clock.seek(clock_seconds).unwrap();
+        let mut zone = CellEffectZone::new(CellRectangle::new(0, 0, 1, 1), [pulse(RED)])
+            .with_start_seconds(1.0)
+            .with_lifetime_seconds(lifetime_seconds);
+        zone.set_paused(paused);
+        let entity = world.spawn((zone, clock)).id();
+        (world, entity)
+    }
+
+    fn zone_survives(lifetime_seconds: f32, paused: bool, clock_seconds: f32) -> bool {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (mut world, entity) = zone_world(lifetime_seconds, paused, clock_seconds);
+        world.run_system_once(end_finished_zones).unwrap();
+        world.get_entity(entity).is_ok()
+    }
+
+    #[test]
+    fn a_zone_despawns_when_its_clock_reaches_start_plus_lifetime() {
+        assert!(zone_survives(0.5, false, 1.4));
+        assert!(!zone_survives(0.5, false, 1.5));
+        assert!(!zone_survives(0.5, false, 3.0));
+    }
+
+    #[test]
+    fn a_paused_zone_does_not_end() {
+        assert!(zone_survives(0.5, true, 3.0));
+    }
+
+    #[test]
+    fn a_negative_or_non_finite_lifetime_ends_the_zone_at_its_start() {
+        assert!(zone_survives(-2.0, false, 0.9));
+        assert!(!zone_survives(-2.0, false, 1.0));
+        assert!(!zone_survives(f32::NAN, false, 1.0));
+    }
+
+    #[test]
+    fn a_zone_saved_before_lifetimes_existed_loads_without_one() {
+        use bevy::reflect::{
+            FromReflect, TypeRegistry,
+            serde::{TypedReflectDeserializer, TypedReflectSerializer},
+        };
+        use serde::de::DeserializeSeed;
+
+        let mut registry = TypeRegistry::default();
+        registry.register::<CellEffectZone>();
+        let original = CellEffectZone::new(CellRectangle::new(0, 0, 2, 2), [pulse(RED)]);
+        let full = ron::ser::to_string(&TypedReflectSerializer::new(&original, &registry))
+            .expect("the zone serializes");
+        let (old_shape, _) = full
+            .split_once(",lifetime_seconds:")
+            .expect("the lifetime is the last field");
+        let old_text = format!("{old_shape})");
+        let registration = registry
+            .get(std::any::TypeId::of::<CellEffectZone>())
+            .expect("the zone is registered");
+        let mut deserializer = ron::de::Deserializer::from_str(&old_text).expect("the text is RON");
+        let partial = TypedReflectDeserializer::new(registration, &registry)
+            .deserialize(&mut deserializer)
+            .expect("the old shape deserializes");
+        let loaded =
+            CellEffectZone::from_reflect(partial.as_ref()).expect("the lifetime takes its default");
+        assert_eq!(loaded.lifetime_seconds(), None);
+        assert_eq!(loaded, original);
     }
 
     #[test]

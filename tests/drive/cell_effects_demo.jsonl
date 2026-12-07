@@ -80,6 +80,11 @@
 {"command":"expect","check":"grid_text","arguments":{"grid":"Cell effects","row":28,"column":64,"length":3},"equals":"+@+"}
 {"command":"expect","check":"drawn_cells","arguments":{"grid":"Cell effects","row":28,"column":64,"length":3},"equals":"+@+"}
 {"command":"screenshot","path":"screenshots/cell-effects-demo/07-single-cells.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Cell effects","row":20,"column":40}}
+{"command":"wait_frames","frames":6}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/08-click-burst.png"}
+{"command":"wait_frames","frames":64}
+{"command":"screenshot","path":"screenshots/cell-effects-demo/09-burst-gone.png"}
 {"command":"time_real"}
 {"command":"key_tap","key":"Escape"}
 {"command":"wait_frames","frames":3}

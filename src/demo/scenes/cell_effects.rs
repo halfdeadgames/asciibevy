@@ -10,6 +10,9 @@
 //! cells around an `@` pulse their background and the `@` itself runs a rainbow on its glyph; those
 //! cells carry an effect id from the [`CellEffects`] store.
 //!
+//! A click on the art layer spawns a zone over the 3 by 3 cells around the click, with a short
+//! flash and a lifetime of 0.6 s, so it removes itself (caller task R2, a burst plays).
+//!
 //! Space pauses, Comma and Period seek by half a second (backward too), and R restarts; each key
 //! moves the zones and the store's clock together, so the single cells follow the zones. The zones
 //! carry their own clocks, which a savestate saves, and the store with its clock is saved too. The
@@ -55,6 +58,14 @@ const MAP_BLOCK_START: IVec2 = IVec2::new(27, 23);
 
 const SEEK_STEP_SECONDS: f32 = 0.5;
 const HELP_TEXT: &str = "Space pauses, Comma and Period seek 0.5 s, R restarts, arrows scroll";
+
+const CLICK_HELP_TEXT: &str = "Click the grid for a burst";
+const CLICK_HELP_COLUMN: i32 = 90;
+const CLICK_HELP_WIDTH: u32 = 40;
+const BURST_PERIOD_SECONDS: f32 = 0.3;
+const BURST_LIFETIME_SECONDS: f32 = 0.6;
+const BURST_COLOR: Color = Color::srgb(1.0, 0.9, 0.2);
+const BURST_ORDER: i32 = 100;
 
 /// A block's zone: its shape, its effect texts for the registry, and its hash seed.
 struct BlockDefinition {
@@ -219,6 +230,7 @@ impl From<CellEffectParseError> for CellEffectsSceneError {
 pub fn register(app: &mut App) {
     app.register_saved_component::<EffectsArt>()
         .register_saved_component::<EffectsText>()
+        .add_observer(burst_on_click)
         .add_systems(OnEnter(SCREEN), spawn_scene)
         .add_systems(
             Update,
@@ -479,5 +491,47 @@ fn draw_status(
     let map = format!("Map origin {}, {}", origin.x, origin.y);
     write_line(&mut text, MAP_TEXT_ROW, &map);
     write_line(&mut text, HELP_TEXT_ROW, HELP_TEXT);
+    let click_line = TextLine::new(
+        IVec2::new(CLICK_HELP_COLUMN, HELP_TEXT_ROW),
+        CLICK_HELP_WIDTH,
+    );
+    text.write_truncated_text(click_line, CLICK_HELP_TEXT, TEXT_PAINT);
     Ok(())
+}
+
+/// Plays a short burst on the cells around a click on the art layer, as a caller would: a zone
+/// that despawns itself.
+fn burst_on_click(
+    on: On<PointerClick>,
+    pointer: GridPointer,
+    art: Query<(), With<EffectsArt>>,
+    mut commands: Commands,
+) {
+    // Clicks bubble up from every grid and its stack; only the art layer takes a burst.
+    if !art.contains(on.entity) {
+        return;
+    }
+    // A hit with no cell (the point is off the layer) plays no burst.
+    let Some(cell) = pointer.cell_at_hit(on.entity, &on.hit) else {
+        return;
+    };
+    commands.spawn((
+        Name::new("Click burst"),
+        CellEffectZone::new(
+            CellRectangle::new(cell.x - 1, cell.y - 1, 3, 3),
+            // The shortcut's 1 s period would light each cell once at a random moment within
+            // 0.6 s, so a burst needs a shorter period.
+            [CellEffect::Flash {
+                period_seconds: BURST_PERIOD_SECONDS,
+                duty: 0.8,
+                spread: 0.5,
+                color: BURST_COLOR,
+                target: CellColorPart::Background,
+            }],
+        )
+        .with_order(BURST_ORDER)
+        .with_lifetime_seconds(BURST_LIFETIME_SECONDS),
+        ChildOf(on.entity),
+        Saved,
+    ));
 }
