@@ -2,15 +2,18 @@
 //! tags, whose width the keys change.
 //!
 //! Left and Right make the page layer narrower or wider by two cells, and the text wraps again
-//! with no code in the scene. Space swaps to the other entry, and Up and Down move the first
-//! drawn line. A separate label layer holds the key hints and a status line, because a
+//! with no code in the scene. Space swaps to the other entry, and Up and Down nudge the first
+//! drawn line. PageDown and PageUp turn pages (`PagedText`), each page types itself out
+//! (`TypewriterRun`), S shows the page at once, and a prompt appears when the page is typed. A
+//! separate label layer holds the key hints, a status line, and the prompt, because a
 //! `WrappedText` owns its whole layer.
 //!
 //! Mocks caller task S2 (a story page: styled, hyphenated text on a panel that re-wraps when the
 //! panel changes size, and scrolls).
 
 use asciibevy::{
-    BreakMode, Hyphenator, WrappedTextSystems, prelude::*, save_state::SaveStateAppExt,
+    BreakMode, Hyphenator, PagedTextSystems, TypewriterSystems, WrappedTextSystems, prelude::*,
+    save_state::SaveStateAppExt,
 };
 use bevy::{ecs::reflect::ReflectResource, prelude::*};
 
@@ -33,6 +36,9 @@ const MAXIMUM_WIDTH: u32 = 60;
 const WIDTH_STEP: u32 = 2;
 const STATUS_ROW: i32 = 15;
 const STATUS_WIDTH: u32 = 70;
+const PROMPT_ROW: i32 = 14;
+const REVEAL_CHARACTERS_PER_SECOND: f32 = 80.0;
+const REVEAL_SENTENCE_PAUSE_SECONDS: f32 = 0.2;
 const PANEL_BACKGROUND: Color = Color::srgb(0.1, 0.1, 0.18);
 const ART_FILL: Cell = Cell::new(' ', Color::WHITE, Color::srgb(0.04, 0.04, 0.08));
 
@@ -77,13 +83,14 @@ impl JournalEntry {
     }
 }
 
-/// What the keys changed: the page width in text cells, the entry, and the first drawn line.
+/// What the keys changed: the page width in text cells, the entry, and the page number. A scroll
+/// nudge from Up and Down is not kept.
 #[derive(Resource, Reflect, Clone, Debug, PartialEq)]
 #[reflect(Resource, Default)]
 struct WrappedTextDemo {
     width: u32,
     entry: JournalEntry,
-    first_line: usize,
+    page: usize,
 }
 
 impl Default for WrappedTextDemo {
@@ -91,7 +98,7 @@ impl Default for WrappedTextDemo {
         Self {
             width: START_WIDTH,
             entry: JournalEntry::First,
-            first_line: 0,
+            page: 0,
         }
     }
 }
@@ -113,11 +120,14 @@ pub fn register(app: &mut App) {
         .register_saved_resource::<WrappedTextDemo>()
         .register_saved_component::<JournalPage>()
         .register_saved_component::<JournalLabels>()
+        .add_observer(show_prompt)
         .add_systems(OnEnter(SCREEN), spawn_wrapped_text_page)
         .add_systems(
             Update,
             (
-                change_page.before(WrappedTextSystems::Layout),
+                change_page
+                    .before(PagedTextSystems)
+                    .before(TypewriterSystems),
                 write_status.after(WrappedTextSystems::Draw),
             )
                 .run_if(in_state(SCREEN)),
@@ -151,11 +161,15 @@ fn spawn_wrapped_text_page(
     );
     labels.label(
         IVec2::new(1, 1),
-        "The page is one layer with a WrappedText; the keys only change its width.",
+        "The page is one layer with WrappedText, PagedText, and TypewriterRun.",
     );
     labels.label(IVec2::new(1, 17), "Left and Right: narrower or wider page");
     labels.label(IVec2::new(1, 18), "Up and Down: scroll the page");
     labels.label(IVec2::new(1, 19), "Space: the other entry");
+    labels.label(IVec2::new(1, 20), "PageDown and PageUp: turn the page");
+    labels.label(IVec2::new(1, 21), "S: show the whole page at once");
+    let reveal = TypewriterReveal::new(REVEAL_CHARACTERS_PER_SECOND)?
+        .with_pause_after(".", REVEAL_SENTENCE_PAUSE_SECONDS)?;
     let rules = WrapRules::fill()
         .with_break_mode(BreakMode::Hyphenate)
         .with_hyphenator(Hyphenator::english_us());
@@ -173,6 +187,8 @@ fn spawn_wrapped_text_page(
                 JournalPage,
                 page.into_layer(),
                 text,
+                PagedText::new(),
+                TypewriterRun::new(reveal),
                 LayerPlacement::new().with_offset_in_cells(PAGE_CELL),
                 Pickable::IGNORE,
             ),
@@ -192,9 +208,17 @@ fn spawn_wrapped_text_page(
 fn change_page(
     keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<WrappedTextDemo>,
-    mut pages: Query<(GridWriter, &mut WrappedText), With<JournalPage>>,
+    mut pages: Query<
+        (
+            GridWriter,
+            &mut WrappedText,
+            &mut PagedText,
+            &mut TypewriterRun,
+        ),
+        With<JournalPage>,
+    >,
 ) -> Result {
-    let (mut layer, mut page) = pages.single_mut()?;
+    let (mut layer, mut page, mut paging, mut typing) = pages.single_mut()?;
     let mut next = state.clone();
     if keys.just_pressed(KeyCode::ArrowLeft) {
         next.width = next.width.saturating_sub(WIDTH_STEP).max(MINIMUM_WIDTH);
@@ -204,48 +228,91 @@ fn change_page(
     }
     if keys.just_pressed(KeyCode::Space) {
         next.entry = next.entry.other();
-        next.first_line = 0;
+        next.page = 0;
+    }
+    if keys.just_pressed(KeyCode::PageDown) {
+        next.page += 1;
+    }
+    if keys.just_pressed(KeyCode::PageUp) {
+        next.page = next.page.saturating_sub(1);
     }
     if keys.just_pressed(KeyCode::ArrowUp) {
-        next.first_line = next.first_line.saturating_sub(1);
+        page.scroll_by(-1);
     }
     if keys.just_pressed(KeyCode::ArrowDown) {
-        next.first_line += 1;
+        page.scroll_by(1);
     }
-    // The layout is from the last frame, so a width change is caught up with one frame later.
-    next.first_line = next.first_line.min(page.max_first_line());
+    if keys.just_pressed(KeyCode::KeyS) {
+        typing.skip();
+    }
     if layer.width() != next.width {
         layer.resize(next.width, PAGE_ROWS, Cell::default());
     }
     if next.entry != state.entry {
         page.set_text(StyledText::new(next.entry.markup()));
     }
-    page.set_first_line(next.first_line);
+    // The page is held to the last one once the layout is known, so read it back.
+    if paging.page() != next.page {
+        paging.set_page(next.page);
+    }
+    next.page = paging.page();
     if next != *state {
         *state = next;
     }
     Ok(())
 }
 
-fn write_status(
-    state: Res<WrappedTextDemo>,
-    pages: Query<&WrappedText, With<JournalPage>>,
+/// Shows the prompt under the page when its typing finishes.
+fn show_prompt(
+    finished: On<TypewriterFinished>,
     mut labels: Query<GridWriter, With<JournalLabels>>,
 ) -> Result {
-    let page = pages.single()?;
     let mut layer = labels.single_mut()?;
+    let prompt = if finished.last_page {
+        "Press Space for the other entry"
+    } else {
+        "Press PageDown for the next page"
+    };
+    layer.write_truncated_text(
+        TextLine::new(IVec2::new(1, PROMPT_ROW), STATUS_WIDTH),
+        prompt,
+        CellPaint::new(Color::WHITE, Color::BLACK),
+    );
+    Ok(())
+}
+
+fn write_status(
+    state: Res<WrappedTextDemo>,
+    pages: Query<(&WrappedText, &PagedText, &TypewriterRun), With<JournalPage>>,
+    mut labels: Query<GridWriter, With<JournalLabels>>,
+) -> Result {
+    let (page, paging, typing) = pages.single()?;
+    let mut layer = labels.single_mut()?;
+    let black = CellPaint::new(Color::WHITE, Color::BLACK);
+    let page_text = if paging.page_count() > 0 {
+        format!(", page {} of {}", paging.page() + 1, paging.page_count())
+    } else {
+        String::new()
+    };
     let status = format!(
-        "Width {} cells, first line {} of {}, entry {}",
+        "Width {} cells, first line {} of {}, entry {}{page_text}",
         state.width,
         page.first_line(),
         page.layout().line_count(),
-        state.entry.number()
+        state.entry.number(),
     );
     layer.write_truncated_text(
         TextLine::new(IVec2::new(1, STATUS_ROW), STATUS_WIDTH),
         &status,
-        CellPaint::new(Color::WHITE, Color::BLACK),
+        black,
     );
+    if !typing.is_done() {
+        layer.write_truncated_text(
+            TextLine::new(IVec2::new(1, PROMPT_ROW), STATUS_WIDTH),
+            &" ".repeat(STATUS_WIDTH as usize),
+            black,
+        );
+    }
     Ok(())
 }
 

@@ -83,6 +83,9 @@ pub struct WrappedText {
     paint: TextPaint,
     first_line: usize,
     visible_characters: Option<usize>,
+    /// Counts the text replacements, so the typewriter can tell a new text from an edit of
+    /// something else.
+    text_revision: u64,
     layout: WrapLayout,
     /// The layer size (columns, rows) of the last layout pass, `ZERO` before the first.
     layer_size: UVec2,
@@ -109,6 +112,7 @@ impl WrappedText {
             paint: TextPaint::solid(Color::WHITE),
             first_line: 0,
             visible_characters: None,
+            text_revision: 0,
             layout: WrapLayout::default(),
             layer_size: UVec2::ZERO,
             needs_layout: true,
@@ -138,9 +142,10 @@ impl WrappedText {
         self
     }
 
-    /// This text showing only the first `visible_characters` characters (`None` shows all).
+    /// This text showing only the first `visible_characters` characters. Pass a count, as in
+    /// `with_visible_characters(0)` to start hidden, or `None` to show all.
     #[must_use]
-    pub fn with_visible_characters(mut self, visible_characters: Option<usize>) -> Self {
+    pub fn with_visible_characters(mut self, visible_characters: impl Into<Option<usize>>) -> Self {
         self.set_visible_characters(visible_characters);
         self
     }
@@ -153,8 +158,15 @@ impl WrappedText {
     /// Replaces the text (see [`new`](Self::new) for what is accepted). It wraps and draws again.
     pub fn set_text(&mut self, text: impl Into<StyledText>) {
         self.text = text.into();
+        self.text_revision = self.text_revision.wrapping_add(1);
         self.needs_layout = true;
         self.needs_draw = true;
+    }
+
+    /// How many times the text was replaced. A [`TypewriterRun`](super::TypewriterRun) restarts
+    /// when it changes.
+    pub(super) const fn text_revision(&self) -> u64 {
+        self.text_revision
     }
 
     /// The wrap rules.
@@ -195,14 +207,41 @@ impl WrappedText {
         }
     }
 
+    /// Moves the first drawn line by `lines` (positive scrolls down the text, negative up), held
+    /// to 0 and [`max_first_line`](Self::max_first_line). Like `max_first_line`, it uses the
+    /// layout of the last layout pass, so right after spawning or a text change it holds the line
+    /// at 0 until that pass has run. Scrolling while a [`TypewriterRun`](super::TypewriterRun)
+    /// is still typing a page is not supported, because the reveal counts from the page start.
+    ///
+    /// ```ignore
+    /// if keys.just_pressed(KeyCode::ArrowDown) {
+    ///     journal.scroll_by(1);
+    /// }
+    /// ```
+    pub fn scroll_by(&mut self, lines: isize) {
+        let target = self.first_line.saturating_add_signed(lines);
+        self.set_first_line(target.min(self.max_first_line()));
+    }
+
+    /// Scrolls to the last page: [`first_line`](Self::first_line) becomes
+    /// [`max_first_line`](Self::max_first_line), so the last line sits on the bottom row.
+    pub fn scroll_to_end(&mut self) {
+        self.set_first_line(self.max_first_line());
+    }
+
     /// How many characters are shown, or `None` for all of them.
     pub const fn visible_characters(&self) -> Option<usize> {
         self.visible_characters
     }
 
-    /// Replaces the number of shown characters: `None` draws everything, `Some(count)` draws the
-    /// first `count` characters of the plain text, like a typewriter reveal.
-    pub fn set_visible_characters(&mut self, visible_characters: Option<usize>) {
+    /// Replaces the number of shown characters: `None` draws everything, a count draws the
+    /// first `count` characters of the plain text, like a typewriter reveal. Both
+    /// `set_visible_characters(0)` and `set_visible_characters(None)` work.
+    ///
+    /// A [`TypewriterRun`](super::TypewriterRun) on the same entity sets this every frame, so
+    /// leave it to the run there.
+    pub fn set_visible_characters(&mut self, visible_characters: impl Into<Option<usize>>) {
+        let visible_characters = visible_characters.into();
         if self.visible_characters != visible_characters {
             self.visible_characters = visible_characters;
             self.needs_draw = true;
@@ -451,6 +490,56 @@ mod tests {
         assert!(text.rules().is_fill());
         assert_eq!(text.first_line(), 0);
         assert_eq!(text.visible_characters(), None);
+    }
+
+    #[test]
+    fn visible_characters_accept_a_count_or_none() {
+        let mut text = WrappedText::new("abc").with_visible_characters(0);
+        assert_eq!(text.visible_characters(), Some(0));
+        text.set_visible_characters(2);
+        assert_eq!(text.visible_characters(), Some(2));
+        text.set_visible_characters(None);
+        assert_eq!(text.visible_characters(), None);
+    }
+
+    #[test]
+    fn scrolling_by_lines_stays_between_the_first_line_and_the_largest() {
+        let (mut app, layer) = app_with_layer(3, 2, WrappedText::new("aaa bbb ccc ddd"));
+        app.update();
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.scroll_by(1);
+        assert_eq!(text.first_line(), 1);
+        text.scroll_by(10);
+        assert_eq!(text.first_line(), 2);
+        text.scroll_by(-10);
+        assert_eq!(text.first_line(), 0);
+        text.scroll_to_end();
+        assert_eq!(text.first_line(), 2);
+    }
+
+    #[test]
+    fn the_layout_lists_its_lines_in_order() {
+        let (mut app, layer) = app_with_layer(3, 2, WrappedText::new("aaa bbb"));
+        app.update();
+        let starts: Vec<usize> = wrapped(&app, layer)
+            .layout()
+            .lines()
+            .map(|line| line.start)
+            .collect();
+        assert_eq!(starts, [0, 4]);
+    }
+
+    #[test]
+    fn replacing_the_text_counts_a_new_revision() {
+        let mut text = WrappedText::new("a");
+        assert_eq!(text.text_revision(), 0);
+        text.set_text("b");
+        assert_eq!(text.text_revision(), 1);
+        text.set_first_line(1);
+        assert_eq!(text.text_revision(), 1);
     }
 
     #[test]

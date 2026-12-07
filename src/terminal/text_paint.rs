@@ -704,6 +704,20 @@ impl TypewriterReveal {
     /// negative, zero, or NaN, and never more than the number of characters in `text`. Pass the
     /// result as `visible_characters` to the painted writers.
     pub fn visible_characters_at(&self, text: &str, seconds: f32) -> usize {
+        self.characters_shown_between(text, 0, usize::MAX, seconds)
+    }
+
+    /// Like [`visible_characters_at`](Self::visible_characters_at), but for the stretch of
+    /// characters from index `first` up to (not including) index `end`, counted from the text
+    /// start. The reveal starts at `first`: pauses placed before it are ignored. The result counts
+    /// characters from `first`, so it never exceeds `end - first`.
+    pub(super) fn characters_shown_between(
+        &self,
+        text: &str,
+        first: usize,
+        end: usize,
+        seconds: f32,
+    ) -> usize {
         if seconds.is_nan() || seconds <= 0.0 {
             return 0;
         }
@@ -711,13 +725,19 @@ impl TypewriterReveal {
         let speed = f64::from(self.characters_per_second);
         let mut pause_total = 0.0;
         let mut revealed = 0;
-        for (index, character) in text.chars().enumerate() {
+        let stretch = text
+            .chars()
+            .enumerate()
+            .skip(first)
+            .take(end.saturating_sub(first));
+        for (index, character) in stretch {
+            let position = index - first;
             pause_total += self.pause_placed_at(index);
-            let appears_at = (index + 1) as f64 / speed + pause_total;
+            let appears_at = (position + 1) as f64 / speed + pause_total;
             if appears_at > seconds {
                 break;
             }
-            revealed = index + 1;
+            revealed = position + 1;
             pause_total += self.pause_after(character);
         }
         revealed
@@ -1150,6 +1170,17 @@ mod tests {
         let doubled = reveal.with_pause_at(2, 1.0)?;
         assert_eq!(doubled.visible_characters_at("abcd", 3.0), 2);
         assert_eq!(doubled.visible_characters_at("abcd", 3.5), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stretch_reveals_from_its_first_character_and_ignores_earlier_pauses()
+    -> Result<(), TextPaintError> {
+        let reveal = TypewriterReveal::new(2.0)?.with_pause_at(1, 5.0)?;
+        // From index 2 the pause at index 1 no longer applies, and the stretch stops at index 4.
+        assert_eq!(reveal.characters_shown_between("abcdef", 2, 4, 0.5), 1);
+        assert_eq!(reveal.characters_shown_between("abcdef", 2, 4, 100.0), 2);
+        assert_eq!(reveal.characters_shown_between("abcdef", 9, 12, 100.0), 0);
         Ok(())
     }
 

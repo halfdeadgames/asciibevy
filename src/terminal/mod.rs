@@ -28,6 +28,7 @@ mod layer_placement;
 mod layers;
 mod line;
 mod map_view;
+mod paged_text;
 mod paint;
 mod picking;
 mod pixel_fit;
@@ -41,6 +42,7 @@ mod text_overlay;
 mod text_paint;
 mod true_type_font;
 mod tween;
+mod typewriter;
 mod wrapped_text;
 
 use bevy::{
@@ -81,6 +83,7 @@ pub use map_view::{
     CameraSplit, MapView, MapViewWriter, MapViewWriterItem, PendingFill, PendingFills,
     split_camera_position,
 };
+pub use paged_text::{PagedText, PagedTextSystems};
 pub use paint::CellPaint;
 pub use picking::{GridPointer, LayerHit, cell_at_layer_point, layer_point_from_world};
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
@@ -106,6 +109,7 @@ pub use tween::{
     SequenceBuilder, SoftLimit, SpringTrack, StaggeredTrack, Timeline, Tween, TweenClock,
     TweenError, TweenSequence,
 };
+pub use typewriter::{TypewriterFinished, TypewriterRun, TypewriterSystems};
 pub use wrapped_text::{WrappedText, WrappedTextSystems};
 
 /// Items that this repository's drive checks and its atlas stress demo read. The crate root
@@ -202,6 +206,8 @@ impl Plugin for TerminalPlugin {
         effects::add_effect_systems(app);
         cell_effects::add_cell_effect_systems(app);
         wrapped_text::add_wrapped_text_systems(app);
+        paged_text::add_paged_text_systems(app);
+        typewriter::add_typewriter_systems(app);
         map_view::add_map_view_support(app);
         shadow::add_shadow_systems(app);
         app

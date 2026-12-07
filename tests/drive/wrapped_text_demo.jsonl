@@ -1,4 +1,6 @@
 {"command":"wait_until_drawn"}
+{"command":"wait_until","check":"fonts_loaded","timeout_seconds":10}
+{"command":"time_fixed_step","milliseconds":20}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}
@@ -15,8 +17,16 @@
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":9,"column":1,"length":14},"equals":"> Wrapped text"}
 {"command":"key_tap","key":"Enter"}
-{"command":"wait_frames","frames":30}
+{"command":"wait_frames","frames":16}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":0,"column":0,"length":16},"equals":"Keeper's Journal"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":1,"column":0,"length":3},"equals":"Win"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":1,"column":20,"length":6},"equals":"      "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":14,"column":1,"length":32},"equals":"                                "}
+{"command":"screenshot","path":"screenshots/wrapped_text/00-typing.png"}
+{"command":"key_tap","key":"KeyS"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":1,"column":0,"length":26},"equals":"Winter came early. The sea"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":14,"column":1,"length":32},"equals":"Press PageDown for the next page"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":15,"column":1,"length":28},"equals":"Width 30 cells, first line 0"}
 {"command":"screenshot","path":"screenshots/wrapped_text/01-start.png"}
 {"command":"key_tap","key":"ArrowDown"}
@@ -28,13 +38,35 @@
 {"command":"wait_frames","frames":5}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":0,"column":0,"length":16},"equals":"Keeper's Journal"}
 {"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"KeyS"}
 {"command":"wait_frames","frames":5}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":0,"column":0,"length":12},"equals":"Second Entry"}
 {"command":"screenshot","path":"screenshots/wrapped_text/03-second-entry.png"}
 {"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"KeyS"}
 {"command":"wait_frames","frames":5}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":0,"column":0,"length":16},"equals":"Keeper's Journal"}
+{"command":"key_tap","key":"PageDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":15,"column":1,"length":29},"equals":"Width 30 cells, first line 10"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":0,"column":20,"length":8},"equals":"        "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":14,"column":1,"length":32},"equals":"                                "}
+{"command":"screenshot","path":"screenshots/wrapped_text/06-page-two-typing.png"}
+{"command":"key_tap","key":"KeyS"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":14,"column":1,"length":31},"equals":"Press Space for the other entry"}
+{"command":"screenshot","path":"screenshots/wrapped_text/07-page-two.png"}
+{"command":"key_tap","key":"PageUp"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"KeyS"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":15,"column":1,"length":28},"equals":"Width 30 cells, first line 0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":0,"column":0,"length":16},"equals":"Keeper's Journal"}
 {"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"KeyS"}
 {"command":"wait_frames","frames":5}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":15,"column":1,"length":28},"equals":"Width 32 cells, first line 0"}
 {"command":"screenshot","path":"screenshots/wrapped_text/04-wider.png"}
@@ -57,6 +89,8 @@
 {"command":"key_tap","key":"ArrowLeft"}
 {"command":"wait_frames","frames":2}
 {"command":"key_tap","key":"ArrowLeft"}
+{"command":"wait_frames","frames":2}
+{"command":"key_tap","key":"KeyS"}
 {"command":"wait_frames","frames":5}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text labels","row":15,"column":1,"length":28},"equals":"Width 12 cells, first line 0"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Wrapped text page","row":0,"column":0,"length":8},"equals":"Keeper's"}

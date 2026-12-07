@@ -1210,7 +1210,7 @@ fn write_laid_out_text<T: DrawTarget + ?Sized>(
     let left = i64::from(position.x);
     let mut placements = Vec::new();
     let mut blank_runs = Vec::new();
-    for (line_number, line) in layout.lines().iter().enumerate() {
+    for (line_number, line) in layout.lines().enumerate() {
         let offset = i64::try_from(line_number).unwrap_or(i64::MAX);
         let row = i64::from(position.y).saturating_add(offset);
         let first = layout.first_character_of_line(line_number).unwrap_or(0);

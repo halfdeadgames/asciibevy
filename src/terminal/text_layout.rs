@@ -505,6 +505,12 @@ impl WrapLayout {
         self.lines.get(line).copied()
     }
 
+    /// All laid-out lines in order, for code that needs each line's byte range, such as a drop
+    /// cap or the start of every page. Empty before the first `lay_out` and for empty text.
+    pub fn lines(&self) -> impl ExactSizeIterator<Item = WrappedLine> + '_ {
+        self.lines.iter().copied()
+    }
+
     /// Whether the line limit cut off text. If so, the last line ends with the ellipsis.
     pub fn is_truncated(&self) -> bool {
         self.truncated
@@ -626,10 +632,6 @@ impl WrapLayout {
                 Ok(index) | Err(index) => index,
             },
         )
-    }
-
-    pub(super) fn lines(&self) -> &[WrappedLine] {
-        &self.lines
     }
 
     /// The text given to the last `lay_out`.
