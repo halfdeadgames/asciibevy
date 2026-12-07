@@ -89,7 +89,10 @@ pub use map_view::{
 pub use paged_text::{PagedText, PagedTextSystems};
 pub use paint::CellPaint;
 pub use panel::Panel;
-pub use picking::{GridPointer, LayerHit, cell_at_layer_point, layer_point_from_world};
+pub use picking::{
+    GridPointer, LayerHit, OverlayLayer, PickEmptyCells, cell_at_layer_point,
+    layer_point_from_world,
+};
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
 pub use shadow::{
     CellSizeMismatch, DropShadowCorners, DropShadowLayer, DropShadowSides, DropShadowStyle,

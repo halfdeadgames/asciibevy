@@ -118,12 +118,13 @@ fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
                 MapView::new(IVec2::ZERO),
                 VIEW_BOUNDS,
             ),
-            // Not hoverable and not blocking, so `map_cell_at` and picking reach the map below.
+            // An overlay is not hoverable and not blocking, so `map_cell_at` and picking reach the
+            // map below.
             (
                 Name::new(format!("{NAME} frame")),
                 TerminalGrid::from(build_frame()),
                 DRAWING_FONT,
-                Pickable::IGNORE,
+                OverlayLayer,
             ),
             (
                 Name::new(format!("{NAME} text")),

@@ -213,14 +213,14 @@ fn spawn_layer_placement(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resu
                 LayerPlacement::new()
                     .with_offset_in_cells(SUBJECT_CELL)
                     .with_pixel_offset(start_pivot - cell_size / 2.0),
-                Pickable::IGNORE,
+                OverlayLayer,
             ),
             (
                 Name::new(TEXT_NAME),
                 text.into_layer(),
                 PlacementText,
                 LayerPlacement::new().with_parallax(Vec2::ZERO),
-                Pickable::IGNORE,
+                OverlayLayer,
             ),
         ],
     ));

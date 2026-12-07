@@ -11,21 +11,28 @@
 //! # Hit rule
 //!
 //! A layer is hit at a point only where its cell draws something: the glyph is not a space, or the
-//! background is not fully transparent. A wide character on a
-//! [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells) grid draws across two cells, so
-//! either half counts as drawn, and a click on either half reports the lead (left) cell. Visibility comes from `Visibility` on the layer and its
-//! ancestors (`Hidden` hides, `Visible` shows, `Inherited` asks the parent, no parent counts as
-//! visible, at most 64 levels), not from `InheritedVisibility`, which reads false until `PostUpdate`
-//! after a savestate load. A layer whose foreground alpha and background alpha are both exactly 0,
+//! background is not fully transparent. Two marker components change that. [`PickEmptyCells`] makes
+//! every cell inside the layer's grid and [`LayerBounds`] a hit, drawn or not, for a board whose
+//! empty squares are clickable. [`OverlayLayer`] always ignores the pointer, whatever its
+//! `Pickable` says, so a highlight, tint, or tooltip layer over a board never stops the pointer
+//! and the click reaches the board below.
+//!
+//! A wide character on a [`WideCharacters::TwoCells`](super::WideCharacters::TwoCells) grid draws
+//! across two cells, so either half counts as drawn, and a click on either half reports the lead
+//! (left) cell. Visibility comes from `Visibility` on the layer and its ancestors (`Hidden`
+//! hides, `Visible` shows, `Inherited` asks the parent, no parent counts as visible, at most 64
+//! levels), not from `InheritedVisibility`, which reads false until `PostUpdate` after a
+//! savestate load. A layer whose foreground alpha and background alpha are both exactly 0,
 //! counting its own `LayerEffect`, its stack's, and the `ScreenEffect`, is skipped like a hidden
-//! one; if either part keeps an alpha above 0 the layer stays pickable. A layer that
-//! is not visible, or whose [`Pickable`] has both
-//! `should_block_lower` and `is_hoverable` false (`Pickable::IGNORE`), is skipped as if it were not
-//! there. A visible layer that draws at the point and has `should_block_lower` true blocks the
-//! layers below it, even when `is_hoverable` is false. The backend still reports it in
-//! `PointerHits`, like Bevy's sprite backend, so it blocks other backends' sprites, UI, and meshes
-//! too; Bevy's hover map skips it as not hoverable but stops there. [`GridPointer`] never returns
-//! it, since it only returns hoverable layers. A layer without `Pickable` blocks and is hoverable. Render layers are not
+//! one; if either part keeps an alpha above 0 the layer stays pickable.
+//!
+//! A layer that is not visible, or whose [`Pickable`] has both `should_block_lower` and
+//! `is_hoverable` false (`Pickable::IGNORE`), is skipped as if it were not there. A visible layer
+//! that draws at the point and has `should_block_lower` true blocks the layers below it, even when
+//! `is_hoverable` is false. The backend still reports it in `PointerHits`, like Bevy's sprite
+//! backend, so it blocks other backends' sprites, UI, and meshes too; Bevy's hover map skips it
+//! as not hoverable but stops there. [`GridPointer`] never returns it, since it only returns
+//! hoverable layers. A layer without `Pickable` blocks and is hoverable. Render layers are not
 //! considered.
 //!
 //! # Picking backend
@@ -151,6 +158,71 @@ fn drawn_cell_at(
     draws.then_some(lead_cell)
 }
 
+/// The cell of `grid` under `layer_point`, drawn or not, as the lead cell of a wide character. It
+/// is the hit rule of a layer with [`PickEmptyCells`].
+fn any_cell_at(
+    grid: &TerminalGrid,
+    offset: Vec2,
+    cell_size: UVec2,
+    layer_point: Vec2,
+) -> Option<IVec2> {
+    let cell = cell_at_layer_point(
+        point_on_drawing(layer_point, offset),
+        cell_size,
+        grid.width(),
+        grid.height(),
+    )?;
+    Some(wide_lead_cell(grid, cell))
+}
+
+/// Marks a layer that every cell inside its bounds hits, even a space on a transparent
+/// background.
+///
+/// Without it, a layer is hit only where a cell draws something. Put it on a board whose empty
+/// squares should still be clickable. The hit still respects [`LayerBounds`], [`LayerOffset`],
+/// visibility, and [`Pickable`], and a point outside the grid never hits.
+///
+/// Take care: a layer with this marker blocks every layer below it inside its bounds, because
+/// every cell now counts as drawn. To let clicks pass through to the layers below as well, give
+/// it a `Pickable` that does not block. On an [`OverlayLayer`] this marker has no effect, because
+/// the layer is ignored anyway.
+///
+/// ```ignore
+/// // A board whose empty squares are clickable, under a highlight layer that never blocks.
+/// commands.spawn((board_grid, GridFont::SAIKSISTT_16X16, PickEmptyCells, ChildOf(stack)));
+/// commands.spawn((OverlayLayer, highlight_grid, GridFont::SAIKSISTT_16X16, ChildOf(stack)));
+///
+/// // The same board, but clicks also reach the layers below it.
+/// commands.spawn((
+///     board_grid,
+///     GridFont::SAIKSISTT_16X16,
+///     PickEmptyCells,
+///     Pickable { should_block_lower: false, is_hoverable: true },
+/// ));
+/// ```
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[reflect(Component, Default)]
+pub struct PickEmptyCells;
+
+/// Marks a layer drawn over a board for highlights, tints, or tooltips. It never receives pointer
+/// hits, so clicks and hovers go through to the layers below.
+///
+/// An explicit `Pickable` on the layer does not change that, and neither does [`PickEmptyCells`].
+/// The marker requires `Pickable::IGNORE`, so Bevy's other picking backends and hover skip the
+/// layer too. Removing the marker makes the layer pickable again by its `Pickable`, but the
+/// required `Pickable::IGNORE` stays on the entity, so set `Pickable` back yourself when you
+/// remove it.
+///
+/// ```ignore
+/// // A board with clickable empty squares, and a highlight layer over it that never blocks.
+/// commands.spawn((board_grid, GridFont::SAIKSISTT_16X16, PickEmptyCells, ChildOf(stack)));
+/// commands.spawn((OverlayLayer, highlight_grid, GridFont::SAIKSISTT_16X16, ChildOf(stack)));
+/// ```
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[reflect(Component, Default)]
+#[require(Pickable = Pickable::IGNORE)]
+pub struct OverlayLayer;
+
 /// `cell`, or the lead cell to its left when `cell` is the continuation of a wide character, so a
 /// click on either half of a wide glyph reports the same cell. A continuation with no lead on its
 /// left (at column 0, or a stale one) is its own cell.
@@ -191,6 +263,8 @@ struct HitLayer {
     offset: Option<&'static LayerOffset>,
     effect: Option<&'static LayerEffect>,
     bounds: Option<&'static LayerBounds>,
+    picks_empty_cells: Has<PickEmptyCells>,
+    is_overlay: Has<OverlayLayer>,
 }
 
 /// The deepest chain of ancestors [`LayerVisibility`] follows; deeper counts as visible, which
@@ -252,6 +326,9 @@ impl HitLayerItem<'_, '_> {
         if clip.is_some_and(|clip| !clip.contains(world_position)) {
             return None;
         }
+        if self.is_overlay {
+            return None;
+        }
         let pickable = self.pickable.copied().unwrap_or_default();
         if !pickable.is_hoverable && !pickable.should_block_lower {
             return None;
@@ -260,7 +337,11 @@ impl HitLayerItem<'_, '_> {
         let offset = self
             .offset
             .map_or(Vec2::ZERO, LayerOffset::effective_pixels);
-        let cell = drawn_cell_at(self.grid, offset, cell_size, layer_point)?;
+        let cell = if self.picks_empty_cells {
+            any_cell_at(self.grid, offset, cell_size, layer_point)?
+        } else {
+            drawn_cell_at(self.grid, offset, cell_size, layer_point)?
+        };
         Some(LayerContact {
             cell,
             is_hoverable: pickable.is_hoverable,
@@ -566,9 +647,10 @@ impl GridPointer<'_, '_> {
     }
 
     /// Whether `grid` itself is hit at `viewport_point`: the layer is visible, its `Pickable` is
-    /// hoverable, and the cell under the point draws something, found with the camera's ray like
-    /// the picking backend. Other layers above it are not considered; use
-    /// [`Self::topmost_layer_at`] for that.
+    /// hoverable, and the cell under the point draws something (any cell inside the bounds when
+    /// the layer has [`PickEmptyCells`]; never a layer with [`OverlayLayer`], which ignores the
+    /// pointer), found with the camera's ray like the picking backend. Other layers above it are
+    /// not considered; use [`Self::topmost_layer_at`] for that.
     pub fn is_pickable_at(&self, grid: Entity, viewport_point: Vec2) -> bool {
         self.first_on_rays(viewport_point, |ray| self.pickable_cell_on_ray(grid, ray))
             .is_some()
@@ -939,12 +1021,15 @@ fn pick_grid_layers(
 /// Adds the picking backend, and saves `Pickable` so an ignored layer stays ignored in a
 /// savestate. The backend only runs when the picking plugins are in the app.
 pub(super) fn add_picking_systems(app: &mut App) {
-    app.register_saved_component::<Pickable>().add_systems(
-        PreUpdate,
-        pick_grid_layers
-            .in_set(PickingSystems::Backend)
-            .run_if(resource_exists::<Messages<PointerHits>>),
-    );
+    app.register_saved_component::<Pickable>()
+        .register_saved_component::<OverlayLayer>()
+        .register_saved_component::<PickEmptyCells>()
+        .add_systems(
+            PreUpdate,
+            pick_grid_layers
+                .in_set(PickingSystems::Backend)
+                .run_if(resource_exists::<Messages<PointerHits>>),
+        );
 }
 
 #[cfg(test)]
@@ -1380,6 +1465,128 @@ mod tests {
         assert_eq!(ignored_cell, None);
         assert_eq!(bottom_cell, Some(IVec2::new(1, 1)));
         assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [bottom]);
+    }
+
+    #[test]
+    fn a_space_on_a_transparent_background_misses_without_pick_empty_cells_and_hits_with_it() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let plain = spawn_layer(
+            &mut world,
+            stack,
+            empty_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        assert!(picked_layers(&mut world, cell_center(1, 1)).is_empty());
+        world.entity_mut(plain).insert(PickEmptyCells);
+        assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [plain]);
+    }
+
+    #[test]
+    fn pick_empty_cells_never_hits_outside_the_grid_or_the_layer_bounds() {
+        let mut world = world_with_fonts();
+        let stack = world
+            .spawn((
+                GridStack,
+                StackCellFont::new(GridFont::SAIKSISTT_8X16),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let board = spawn_layer(
+            &mut world,
+            stack,
+            empty_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        world.entity_mut(board).insert(PickEmptyCells);
+        // The grid is 4 by 3 cells of 8 by 16 pixels.
+        assert!(picked_layers(&mut world, cell_center(4, 1)).is_empty());
+        assert!(picked_layers(&mut world, cell_center(1, 3)).is_empty());
+        world
+            .entity_mut(board)
+            .insert(LayerBounds::cells(0, 0, 2, 3));
+        assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [board]);
+        assert!(picked_layers(&mut world, cell_center(2, 1)).is_empty());
+    }
+
+    #[test]
+    fn an_overlay_layer_lets_the_pointer_reach_the_board_below() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let board = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let overlay = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        assert_eq!(picked_layers(&mut world, cell_center(1, 1))[0], overlay);
+        world.entity_mut(overlay).insert(OverlayLayer);
+        assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [board]);
+    }
+
+    #[test]
+    fn an_overlay_layer_with_an_explicit_pickable_still_ignores_the_pointer() {
+        let mut world = world_with_fonts();
+        let stack = world.spawn(GridStack).id();
+        let board = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        let overlay = spawn_layer(
+            &mut world,
+            stack,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        world
+            .entity_mut(overlay)
+            .insert((OverlayLayer, Pickable::default(), PickEmptyCells));
+        assert_eq!(picked_layers(&mut world, cell_center(1, 1)), [board]);
+    }
+
+    #[test]
+    fn pick_empty_cells_follows_the_layer_offset() {
+        let grid = TerminalGrid::from(empty_canvas());
+        let offset = Vec2::new(8.0, 0.0);
+        let at = |x, y| any_cell_at(&grid, offset, CELL_SIZE, cell_corner_point(x, y));
+        assert_eq!(at(0, 1), None);
+        assert_eq!(at(1, 1), Some(IVec2::new(0, 1)));
+        assert_eq!(at(4, 1), Some(IVec2::new(3, 1)));
+        assert_eq!(at(5, 1), None);
+    }
+
+    #[test]
+    fn pick_empty_cells_on_the_right_half_of_a_wide_character_gives_the_lead_cell() {
+        use crate::terminal::WideCharacters;
+
+        let mut canvas = GridCanvas::new(6, 2, plain_cell(' ', Color::NONE))
+            .with_wide_characters(WideCharacters::TwoCells);
+        canvas.set(IVec2::new(1, 0), plain_cell('中', Color::NONE));
+        let grid = TerminalGrid::from(canvas);
+        let at = |x, y| any_cell_at(&grid, Vec2::ZERO, CELL_SIZE, cell_corner_point(x, y));
+        assert_eq!(at(2, 0), Some(IVec2::new(1, 0)));
+        assert_eq!(at(4, 1), Some(IVec2::new(4, 1)));
+    }
+
+    #[test]
+    fn an_overlay_layer_requires_an_ignoring_pickable() {
+        let mut world = World::new();
+        let overlay = world.spawn(OverlayLayer).id();
+        assert_eq!(world.get::<Pickable>(overlay), Some(&Pickable::IGNORE));
     }
 
     #[test]

@@ -187,7 +187,7 @@ fn spawn_journal(mut commands: Commands, story: Res<StoryText>) {
         Panel::new(JOURNAL_RECTANGLE),
         WrappedText::new(story.markup.clone()).with_rules(WrapRules::hyphenated()),
         PagedText::new(),
-        Pickable::IGNORE,
+        OverlayLayer,
     ));
     screen.push_layer((
         Name::new(MAP_NAME),
@@ -196,13 +196,13 @@ fn spawn_journal(mut commands: Commands, story: Res<StoryText>) {
         GlyphArt::from_image(MAP_PATH)
             .with_fit(GlyphArtFit::Fit)
             .with_anchor(GlyphArtAnchor::Center),
-        Pickable::IGNORE,
+        OverlayLayer,
     ));
     screen.push_layer((
         Name::new(LABELS_NAME),
         JournalLabels,
         Panel::new(LABELS_RECTANGLE),
-        Pickable::IGNORE,
+        OverlayLayer,
     ));
 }
 
