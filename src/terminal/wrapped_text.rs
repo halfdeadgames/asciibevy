@@ -7,9 +7,50 @@
 use bevy::{ecs::entity::EntityHashSet, prelude::*};
 
 use super::{
-    CellPaint, CellRectangle, DrawTarget, GridWriter, StyledText, TerminalGrid, TextPaint,
-    WrapLayout, WrapRules,
+    CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, StyledText,
+    StyledTextParser, TerminalGrid, TextPaint, TextStyles, WrapLayout, WrapRules,
 };
+
+/// The text given to [`WrappedText::new`] and [`WrappedText::set_text`]: markup that the game's
+/// [`TextStyles`] parse, or a [`StyledText`] that is used exactly as given.
+///
+/// You rarely name this type: pass a `&str` or `String` of markup, or a [`StyledText`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSource(SourceKind);
+
+#[derive(Clone, Debug, PartialEq)]
+enum SourceKind {
+    Markup(String),
+    Styled(StyledText),
+}
+
+impl From<&str> for TextSource {
+    /// Markup that is parsed with the game's [`TextStyles`] and effect tags.
+    fn from(markup: &str) -> Self {
+        Self(SourceKind::Markup(markup.to_owned()))
+    }
+}
+
+impl From<&String> for TextSource {
+    /// Markup that is parsed with the game's [`TextStyles`] and effect tags.
+    fn from(markup: &String) -> Self {
+        Self(SourceKind::Markup(markup.clone()))
+    }
+}
+
+impl From<String> for TextSource {
+    /// Markup that is parsed with the game's [`TextStyles`] and effect tags.
+    fn from(markup: String) -> Self {
+        Self(SourceKind::Markup(markup))
+    }
+}
+
+impl From<StyledText> for TextSource {
+    /// Text that is already parsed (or made with [`StyledText::plain`]); it is used as given.
+    fn from(text: StyledText) -> Self {
+        Self(SourceKind::Styled(text))
+    }
+}
 
 impl From<&str> for StyledText {
     /// Parses `markup` exactly like [`StyledText::new`]. Use [`StyledText::plain`] to show text
@@ -46,6 +87,13 @@ pub enum WrappedTextSystems {
 /// [`WrapRules::fill`], which wrap at the layer's width and follow it when it resizes; pass
 /// [`WrapRules::width`] to [`with_rules`](Self::with_rules) for an exact width.
 ///
+/// A text given as a string is markup, parsed in the layout pass with the [`TextStyles`] resource,
+/// so the styles your game added (a `[heading]` tag, say) work, and so do `[effect=...]` tags. It is
+/// parsed again when [`TextStyles`] changes. A tag that is not understood stays in the text as
+/// written, as for [`TextStyles::parse`]. A [`StyledText`] you pass is used exactly as given and
+/// never parsed again. Until the first layout pass, [`text`](Self::text) of a markup string is
+/// empty.
+///
 /// The layout and the layer size are filled in by the layout pass of [`WrappedTextSystems::Layout`]:
 /// right after spawning, [`layout`](Self::layout) has no lines and
 /// [`visible_line_count`](Self::visible_line_count) is 0 until that system next runs, and an edit
@@ -79,6 +127,11 @@ pub enum WrappedTextSystems {
 #[derive(Component, Clone, Debug)]
 pub struct WrappedText {
     text: StyledText,
+    /// The markup `text` is parsed from, `None` when a `StyledText` was given.
+    markup: Option<String>,
+    needs_parse: bool,
+    /// Whether `text` holds a parse of `markup` (not the empty placeholder).
+    markup_parsed: bool,
     rules: WrapRules,
     paint: TextPaint,
     first_line: usize,
@@ -101,13 +154,24 @@ impl Default for WrappedText {
 }
 
 impl WrappedText {
-    /// Text to wrap: a [`StyledText`] (tags, highlights, and pauses stay), or a string that is
-    /// parsed as markup like [`StyledText::new`]. For text that shows brackets as written, pass
-    /// [`StyledText::plain`]. Starts with fill rules, white text that keeps the layer's
-    /// background, the first line at the top, and everything visible.
-    pub fn new(text: impl Into<StyledText>) -> Self {
+    /// Text to wrap: a [`StyledText`] (tags, highlights, and pauses stay, used as given), or a
+    /// string of markup that is parsed with the game's [`TextStyles`] and effect tags in the layout
+    /// pass. For text that shows brackets as written, pass [`StyledText::plain`]. Starts with fill
+    /// rules, white text that keeps the layer's background, the first line at the top, and
+    /// everything visible.
+    ///
+    /// A markup string is parsed in [`WrappedTextSystems::Layout`], so [`text`](Self::text) is empty
+    /// until that has run; [`is_parsed`](Self::is_parsed) tells when.
+    pub fn new(text: impl Into<TextSource>) -> Self {
+        let (text, markup) = match text.into().0 {
+            SourceKind::Markup(markup) => (StyledText::default(), Some(markup)),
+            SourceKind::Styled(text) => (text, None),
+        };
         Self {
-            text: text.into(),
+            needs_parse: markup.is_some(),
+            markup_parsed: false,
+            text,
+            markup,
             rules: WrapRules::fill(),
             paint: TextPaint::solid(Color::WHITE),
             first_line: 0,
@@ -151,13 +215,44 @@ impl WrappedText {
     }
 
     /// The text, with its highlights and pauses.
+    ///
+    /// For a markup string this is the previous text (empty for a new component) until
+    /// [`WrappedTextSystems::Layout`] has run and parsed the markup. Check
+    /// [`is_parsed`](Self::is_parsed) before relying on it; it is `true` once `text()` shows the
+    /// current text.
     pub const fn text(&self) -> &StyledText {
         &self.text
     }
 
+    /// The markup string that was given to [`new`](Self::new) or [`set_text`](Self::set_text), or
+    /// `None` when the text came from a [`StyledText`].
+    pub fn markup(&self) -> Option<&str> {
+        self.markup.as_deref()
+    }
+
+    /// Whether [`text`](Self::text) is the current text: always `true` for a [`StyledText`] source,
+    /// and for a markup string `false` from `new` or `set_text` until the next run of
+    /// [`WrappedTextSystems::Layout`] has parsed it.
+    pub const fn is_parsed(&self) -> bool {
+        self.markup.is_none() || (self.markup_parsed && !self.needs_parse)
+    }
+
     /// Replaces the text (see [`new`](Self::new) for what is accepted). It wraps and draws again.
-    pub fn set_text(&mut self, text: impl Into<StyledText>) {
-        self.text = text.into();
+    /// For a markup string, [`text`](Self::text) keeps showing the previous text until
+    /// [`WrappedTextSystems::Layout`] runs; [`is_parsed`](Self::is_parsed) is `false` until then.
+    pub fn set_text(&mut self, text: impl Into<TextSource>) {
+        match text.into().0 {
+            SourceKind::Markup(markup) => {
+                self.markup = Some(markup);
+                self.needs_parse = true;
+                self.markup_parsed = false;
+            }
+            SourceKind::Styled(text) => {
+                self.text = text;
+                self.markup = None;
+                self.needs_parse = false;
+            }
+        }
         self.text_revision = self.text_revision.wrapping_add(1);
         self.needs_layout = true;
         self.needs_draw = true;
@@ -264,12 +359,45 @@ impl WrappedText {
     }
 }
 
+/// Parses the markup of every text built from a string, with the game's styles and effect tags:
+/// new or replaced markup, and all markup again when [`TextStyles`] changed.
+fn parse_wrapped_text_markup(mut parser: StyledTextParser, mut texts: Query<&mut WrappedText>) {
+    let styles_changed = parser.styles_changed();
+    for mut wrapped in &mut texts {
+        // Parsing is internal bookkeeping, so it must not count as a change of the component.
+        let wrapped = wrapped.bypass_change_detection();
+        // A `StyledText` was given, which is used as it is.
+        let Some(markup) = wrapped.markup.as_deref() else {
+            continue;
+        };
+        if !(wrapped.needs_parse || styles_changed) {
+            continue;
+        }
+        let parsed = parser.parse(markup);
+        // A reparse that changes what shows (a tag that became understood) is a new text for a
+        // typewriter and for paging.
+        if wrapped.markup_parsed && parsed.plain_text() != wrapped.text.plain_text() {
+            wrapped.text_revision = wrapped.text_revision.wrapping_add(1);
+        }
+        wrapped.text = parsed;
+        wrapped.markup_parsed = true;
+        wrapped.needs_parse = false;
+        wrapped.needs_layout = true;
+        wrapped.needs_draw = true;
+    }
+}
+
 /// Wraps again when the text, the rules, or the layer width changed, and notes the layer size.
 fn lay_out_wrapped_text(mut texts: Query<(&mut WrappedText, &TerminalGrid)>) {
     for (mut wrapped, grid) in &mut texts {
         // The flags are internal bookkeeping, so they must not count as a change of the component.
         let wrapped = wrapped.bypass_change_detection();
         let size = UVec2::new(grid.width(), grid.height());
+        // A panel layer is 0 cells wide until its first sizing pass; laying out at the minimum
+        // width of 1 would run a pointless hyphenation pass. Wait, keeping the pending flags.
+        if size.x == 0 {
+            continue;
+        }
         if size == wrapped.layer_size && !wrapped.needs_layout {
             continue;
         }
@@ -327,18 +455,24 @@ fn warn_about_missing_grids(
 
 /// Registers the layout and draw systems of [`WrappedText`].
 pub(super) fn add_wrapped_text_systems(app: &mut App) {
-    app.configure_sets(
-        Update,
-        (WrappedTextSystems::Layout, WrappedTextSystems::Draw).chain(),
-    )
-    .add_systems(
-        Update,
-        (
-            lay_out_wrapped_text.in_set(WrappedTextSystems::Layout),
-            draw_wrapped_text.in_set(WrappedTextSystems::Draw),
-            warn_about_missing_grids,
-        ),
-    );
+    // The parse pass reads the same resources as `StyledTextParser`; the plugin adds them too.
+    app.init_resource::<TextStyles>()
+        .init_resource::<CellEffectRegistry>()
+        .init_resource::<CellEffects>()
+        .configure_sets(
+            Update,
+            (WrappedTextSystems::Layout, WrappedTextSystems::Draw).chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                (parse_wrapped_text_markup, lay_out_wrapped_text)
+                    .chain()
+                    .in_set(WrappedTextSystems::Layout),
+                draw_wrapped_text.in_set(WrappedTextSystems::Draw),
+                warn_about_missing_grids,
+            ),
+        );
 }
 
 #[cfg(test)]
@@ -471,6 +605,126 @@ mod tests {
             "x"
         );
         assert_eq!(StyledText::plain("[red]x").plain_text(), "[red]x");
+    }
+
+    fn add_heading_style(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<TextStyles>()
+            .add("heading", CellPaint::new(Color::BLACK, Color::WHITE));
+    }
+
+    #[test]
+    fn markup_strings_use_the_styles_the_game_added() {
+        let (mut app, layer) = app_with_layer(20, 2, WrappedText::new("[heading]Hi[/] there"));
+        add_heading_style(&mut app);
+        app.update();
+        let text = wrapped(&app, layer).text();
+        assert_eq!(text.plain_text(), "Hi there");
+        assert!(text.problems().is_empty());
+        assert_eq!(text.highlights().len(), 1);
+        assert_eq!(row_text(&app, layer, 0, 8), "Hi there");
+    }
+
+    #[test]
+    fn an_unknown_tag_stays_in_the_text_as_a_problem() {
+        let (mut app, layer) = app_with_layer(20, 2, WrappedText::new("[nope]Hi[/]"));
+        app.update();
+        let text = wrapped(&app, layer).text();
+        assert!(text.plain_text().starts_with("[nope]Hi"));
+        assert_eq!(text.problems().len(), 2);
+    }
+
+    #[test]
+    fn a_styled_text_is_used_exactly_as_given() {
+        let given = StyledText::new("[heading]Hi");
+        let (mut app, layer) = app_with_layer(20, 2, WrappedText::new(given.clone()));
+        add_heading_style(&mut app);
+        app.update();
+        app.world_mut()
+            .resource_mut::<TextStyles>()
+            .add("other", CellPaint::new(Color::BLACK, Color::WHITE));
+        app.update();
+        assert_eq!(wrapped(&app, layer).text(), &given);
+        assert_eq!(wrapped(&app, layer).text().plain_text(), "[heading]Hi");
+    }
+
+    #[test]
+    fn markup_is_parsed_again_when_the_styles_change() {
+        let (mut app, layer) = app_with_layer(20, 2, WrappedText::new("[heading]Hi"));
+        app.update();
+        assert_eq!(wrapped(&app, layer).text().plain_text(), "[heading]Hi");
+        let revision = wrapped(&app, layer).text_revision();
+        add_heading_style(&mut app);
+        app.update();
+        assert_eq!(wrapped(&app, layer).text().plain_text(), "Hi");
+        assert_eq!(row_text(&app, layer, 0, 2), "Hi");
+        assert_eq!(wrapped(&app, layer).text_revision(), revision + 1);
+        app.update();
+        assert_eq!(wrapped(&app, layer).text_revision(), revision + 1);
+    }
+
+    #[test]
+    fn markup_strings_understand_effect_tags() {
+        let markup = "[effect=rainbow length=8 target=background]Hi[/effect]";
+        let (mut app, layer) = app_with_layer(20, 2, WrappedText::new(markup));
+        app.update();
+        let text = wrapped(&app, layer).text();
+        assert_eq!(text.plain_text(), "Hi");
+        assert!(text.problems().is_empty());
+    }
+
+    #[test]
+    fn replacing_the_text_with_markup_parses_it_in_the_next_layout_pass() {
+        let (mut app, layer) = app_with_layer(20, 2, WrappedText::new("a"));
+        add_heading_style(&mut app);
+        app.update();
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.set_text("[heading]b[/]");
+        assert_eq!(text.text_revision(), 1);
+        app.update();
+        assert_eq!(wrapped(&app, layer).text().plain_text(), "b");
+        assert_eq!(row_text(&app, layer, 0, 1), "b");
+        assert_eq!(wrapped(&app, layer).text_revision(), 1);
+    }
+
+    #[test]
+    fn markup_and_is_parsed_follow_the_source_and_the_layout_pass() {
+        let (mut app, layer) = app_with_layer(20, 2, WrappedText::new("a [red]b[/]"));
+        assert_eq!(wrapped(&app, layer).markup(), Some("a [red]b[/]"));
+        assert!(!wrapped(&app, layer).is_parsed());
+        app.update();
+        assert!(wrapped(&app, layer).is_parsed());
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.set_text("c");
+        assert!(!text.is_parsed());
+        assert_eq!(text.markup(), Some("c"));
+        text.set_text(StyledText::plain("d"));
+        assert!(text.is_parsed());
+        assert_eq!(text.markup(), None);
+    }
+
+    #[test]
+    fn a_zero_width_layer_is_not_laid_out_until_it_has_width() {
+        let (mut app, layer) = app_with_layer(0, 3, WrappedText::new("aaa bbb"));
+        app.update();
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 0);
+        assert!(wrapped(&app, layer).needs_layout);
+        let resized = |mut writers: Query<GridWriter>| {
+            for mut writer in &mut writers {
+                writer.resize(3, 3, Cell::default());
+            }
+        };
+        app.world_mut()
+            .run_system_once(resized)
+            .expect("the resize system runs");
+        app.update();
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 2);
     }
 
     #[test]

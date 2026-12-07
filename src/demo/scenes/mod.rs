@@ -26,6 +26,7 @@ mod mixed_borders;
 mod off_edge_and_ovals;
 mod pointer_picking;
 mod resize_and_scroll;
+mod scrolling_journal;
 mod shapes;
 mod subcell_drawing;
 mod test_card;
@@ -105,5 +106,6 @@ impl Plugin for ScenesPlugin {
         wide_characters::register(app);
         wrapped_text_page::register(app);
         glyph_art::register(app);
+        scrolling_journal::register(app);
     }
 }

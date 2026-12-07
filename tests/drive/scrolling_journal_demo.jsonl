@@ -1,0 +1,32 @@
+{"command":"wait_until_drawn"}
+{"command":"wait_until","check":"fonts_loaded","timeout_seconds":10}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":10,"column":1,"length":19},"equals":"> Scrolling journal"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":40}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":32},"equals":"Demos > Text > Scrolling journal"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scrolling journal text","row":0,"column":0,"length":11},"equals":"Chapter one"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scrolling journal labels","row":2,"column":0,"length":9},"equals":"Page 1 of"}
+{"command":"screenshot","path":"screenshots/scrolling_journal_page1.png"}
+{"command":"key_tap","key":"PageDown"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scrolling journal text","row":0,"column":0,"length":44},"equals":"a sudden lurch, and by afternoon the sky had"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scrolling journal labels","row":2,"column":0,"length":9},"equals":"Page 2 of"}
+{"command":"screenshot","path":"screenshots/scrolling_journal.png"}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

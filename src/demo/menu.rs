@@ -161,10 +161,13 @@ pub enum DemoScene {
     WrappedTextPage,
     /// An image drawn in half-block glyphs, and a font registered while the scene runs.
     GlyphArt,
+    /// A story journal in one stack: a panel of hyphenated, paged text with a game style, and a
+    /// panel of glyph art.
+    ScrollingJournal,
 }
 
 impl DemoScene {
-    const ALL: [Self; 38] = [
+    const ALL: [Self; 39] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -203,6 +206,7 @@ impl DemoScene {
         Self::WideCharacters,
         Self::WrappedTextPage,
         Self::GlyphArt,
+        Self::ScrollingJournal,
     ];
 }
 
@@ -437,6 +441,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Text styles", DemoScene::TextStyles),
                 scene("Wide characters", DemoScene::WideCharacters),
                 scene("Wrapped text", DemoScene::WrappedTextPage),
+                scene("Scrolling journal", DemoScene::ScrollingJournal),
             ],
         },
         MenuNode {

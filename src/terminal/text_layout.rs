@@ -142,6 +142,22 @@ impl WrapRules {
         }
     }
 
+    /// Fill rules that hyphenate: [`BreakMode::Hyphenate`] with the English (US) patterns of
+    /// [`Hyphenator::english_us`]. Like [`fill`](Self::fill), the width comes from the container,
+    /// so this is the one-call rule for a [`WrappedText`](super::WrappedText) of prose:
+    ///
+    /// ```ignore
+    /// WrappedText::new(story).with_rules(WrapRules::hyphenated())
+    /// ```
+    ///
+    /// Use [`with_hyphenator`](Self::with_hyphenator) after it for another language.
+    #[must_use]
+    pub fn hyphenated() -> Self {
+        Self::fill()
+            .with_break_mode(BreakMode::Hyphenate)
+            .with_hyphenator(Hyphenator::english_us())
+    }
+
     /// Whether these rules take their width from the container (see [`fill`](Self::fill)).
     #[must_use]
     pub const fn is_fill(&self) -> bool {
@@ -1874,6 +1890,22 @@ mod tests {
     fn the_english_patterns_are_the_default_hyphenator() {
         let rules = WrapRules::width(8).with_break_mode(BreakMode::Hyphenate);
         assert_eq!(displayed("hyphenation", &rules), ["hyphen-", "ation"]);
+    }
+
+    #[test]
+    fn hyphenated_rules_fill_the_container_and_hyphenate_with_the_english_patterns() {
+        let rules = WrapRules::hyphenated();
+        assert!(rules.is_fill());
+        assert_eq!(rules.break_mode, BreakMode::Hyphenate);
+        assert!(
+            rules
+                .hyphenator
+                .is_some_and(|hyphenator| std::ptr::eq(hyphenator, Hyphenator::english_us()))
+        );
+        assert_eq!(
+            displayed("hyphenation", &rules.resolved_in(8)),
+            ["hyphen-", "ation"]
+        );
     }
 
     #[test]

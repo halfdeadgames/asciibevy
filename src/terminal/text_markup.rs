@@ -372,6 +372,9 @@ impl TextStyles {
 /// effect. Each effect tag registers its effect in the store (an equal effect is stored once) and
 /// puts the id on the tagged cells, through [`TextHighlight::with_effect`].
 ///
+/// A [`WrappedText`](super::WrappedText) built from a string parses it the same way, with your
+/// [`TextStyles`] and effect tags, so you only need this parameter for text that you draw yourself.
+///
 /// ```ignore
 /// fn show_loot(mut text: StyledTextParser, mut grids: Query<GridWriter, With<LogGrid>>) {
 ///     let line = text.parse("You found the [effect=rainbow target=background]Sunblade[/effect]!");
@@ -398,6 +401,12 @@ impl StyledTextParser<'_> {
             store: &mut self.effects,
         };
         self.styles.parse_with(markup, Some(tags))
+    }
+
+    /// Whether the [`TextStyles`] resource was added or changed since this system last ran, so
+    /// texts parsed from markup must be parsed again.
+    pub(super) fn styles_changed(&self) -> bool {
+        self.styles.is_changed()
     }
 }
 

@@ -157,7 +157,9 @@
 //! [`LayerOffset`], a zoom, or a map scroll moves the content inside it, and a grid larger than
 //! its bounds is never resized. A [`StackPanels`] on the stack names rectangles, and an
 //! [`InPanel`] on a layer keeps its bounds equal to one of them, so several layers share one
-//! window that `StackPanels::set` moves as one.
+//! window that `StackPanels::set` moves as one. A [`Panel`] does the same for one layer and also
+//! sizes the layer's grid to the rectangle, so `push_layer((Panel::new(rectangle), ..))` needs no
+//! hand-built grid.
 //!
 //! # Laying out in cells
 //!
@@ -284,7 +286,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 68 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 69 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -310,8 +312,8 @@ pub mod prelude {
     // Layout
     pub use crate::{
         GridCellSize, GridStack, GridStackCommands, InPanel, LayerBounds, LayerOffset,
-        LayerPlacement, LayerPosition, ParallaxCamera, PlacedAtCell, StackCellFont, StackLayers,
-        StackPanels,
+        LayerPlacement, LayerPosition, Panel, ParallaxCamera, PlacedAtCell, StackCellFont,
+        StackLayers, StackPanels,
     };
 
     // Text

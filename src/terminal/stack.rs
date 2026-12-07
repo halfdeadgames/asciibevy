@@ -12,7 +12,7 @@ use bevy::{
 use bevy_save_state::Saved;
 
 use super::{
-    Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, StackCellFont, TerminalGrid,
+    Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, Panel, StackCellFont, TerminalGrid,
     font::{FontStatus, LoadedFont},
 };
 
@@ -36,7 +36,9 @@ const HIGHEST_DEPTH_LAYER: usize = 1023;
 /// attaching it.
 ///
 /// Spawn a stack with Bevy's `children![]`; each layer needs a [`TerminalGrid`] and a
-/// [`GridFont`]. A layer without a font draws nothing and logs one warning.
+/// [`GridFont`]. A layer without a font draws nothing and logs one warning. A layer with a
+/// [`Panel`] needs neither: the panel brings an empty grid, sizes it to its rectangle, and takes
+/// the stack's [`StackCellFont`] font when the layer has none.
 ///
 /// ```ignore
 /// commands.spawn((
@@ -140,8 +142,10 @@ impl std::error::Error for StackError {}
 ///
 /// Layers are named by their entity, and [`LayerPosition`] says where one goes. The bundle of a
 /// new layer must contain a [`TerminalGrid`] and a [`GridFont`](super::GridFont); the grid brings
-/// its own `Transform` and `Visibility`. A layer of a stack that has the `Saved` marker gets
-/// `Saved` automatically.
+/// its own `Transform` and `Visibility`. A [`Panel`] in the bundle stands in for both: it requires
+/// an empty grid and fills in the stack's font, so
+/// `push_layer((Panel::new(rectangle), WrappedText::new(story)))` is a whole layer. A layer of a
+/// stack that has the `Saved` marker gets `Saved` automatically.
 ///
 /// A command that cannot do its work (for example a layer entity that is not a layer of this
 /// stack) changes nothing and reports a [`StackError`] through Bevy's default error handler at
@@ -706,8 +710,9 @@ type SavedStackToMarkFilter = (
     Or<(Changed<Children>, Added<Saved>)>,
 );
 
-/// A grid that has no font.
-type GridWithoutFontFilter = (With<TerminalGrid>, Without<GridFont>);
+/// A grid that has no font. A [`Panel`] layer is left to the panel system, which takes the stack's
+/// font and warns for itself when there is none.
+type GridWithoutFontFilter = (With<TerminalGrid>, Without<GridFont>, Without<Panel>);
 
 /// Gives every grid layer of a `Saved` stack whose children changed the `Saved` marker, so a
 /// savestate keeps the layers without the caller listing the marker on each one. Only the layer

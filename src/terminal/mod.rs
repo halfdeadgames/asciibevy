@@ -31,6 +31,7 @@ mod line;
 mod map_view;
 mod paged_text;
 mod paint;
+mod panel;
 mod picking;
 mod pixel_fit;
 mod shadow;
@@ -87,6 +88,7 @@ pub use map_view::{
 };
 pub use paged_text::{PagedText, PagedTextSystems};
 pub use paint::CellPaint;
+pub use panel::Panel;
 pub use picking::{GridPointer, LayerHit, cell_at_layer_point, layer_point_from_world};
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
 pub use shadow::{
@@ -114,7 +116,7 @@ pub use tween::{
     TweenError, TweenSequence,
 };
 pub use typewriter::{TypewriterFinished, TypewriterRun, TypewriterSystems};
-pub use wrapped_text::{WrappedText, WrappedTextSystems};
+pub use wrapped_text::{TextSource, WrappedText, WrappedTextSystems};
 
 /// Items that this repository's drive checks and its atlas stress demo read. The crate root
 /// re-exports them in the hidden `dev` module only.
@@ -212,6 +214,7 @@ impl Plugin for TerminalPlugin {
         stack::add_stack_systems(app);
         layer_placement::add_layer_placement_systems(app);
         layer_bounds::add_layer_bounds_systems(app);
+        panel::add_panel_systems(app);
         cell_layout::add_cell_layout_systems(app);
         picking::add_picking_systems(app);
         effects::add_effect_systems(app);
