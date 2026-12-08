@@ -23,6 +23,7 @@ mod glyph_generator;
 mod glyph_sheet;
 mod grid;
 mod grid_glyph;
+mod grid_glyph_effects;
 mod grid_material;
 mod growing_atlas;
 mod hyphenation;
@@ -86,6 +87,10 @@ pub use glyph_sheet::{
 pub(crate) use grid::DirtyCells;
 pub use grid::{Cell, GlyphTint, GridCanvas, GridError, GridWriter, GridWriterItem, TerminalGrid};
 pub use grid_glyph::{GridCell, GridGlyph, GridSlide, GridSlideFinished};
+pub use grid_glyph_effects::{
+    GridBounce, GridBump, GridEffectFinished, GridEffectKind, GridFade, GridFlash, GridPop,
+    GridShake, GridSpin,
+};
 pub use hyphenation::{HyphenationError, Hyphenator};
 pub use layer_bounds::{InPanel, LayerBounds, StackPanels};
 pub use layer_placement::{LayerPlacement, ParallaxCamera};

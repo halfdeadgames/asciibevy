@@ -171,10 +171,12 @@ pub enum DemoScene {
     /// Two titled lists in boxes that the keys and the wheel scroll, a blinking prompt, and a
     /// rename field with a caret.
     FileBrowser,
+    /// Pieces that pop, flash, fade, and vanish when picked.
+    PieceEffects,
 }
 
 impl DemoScene {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 43] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -217,6 +219,7 @@ impl DemoScene {
         Self::SlidingPieces,
         Self::FitToWindow,
         Self::FileBrowser,
+        Self::PieceEffects,
     ];
 }
 
@@ -473,6 +476,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Tweens and timelines", DemoScene::TweenTimeline),
                 scene("Cell effects", DemoScene::CellEffects),
                 scene("Sliding pieces", DemoScene::SlidingPieces),
+                scene("Piece effects", DemoScene::PieceEffects),
             ],
         },
     ],

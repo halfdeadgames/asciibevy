@@ -287,14 +287,25 @@
 //! a puzzle or board game move this way without rewriting cells. A glyph draws with its layer's
 //! font, above the layer's cells and below the next layer, and a layer clipped by
 //! [`LayerBounds`] or a [`Panel`] clips its glyphs. The library writes only the glyph's
-//! `Transform::translation`; rotation, scale, and mirroring are yours. Layer, stack, and screen
-//! effects do not apply to glyphs yet.
+//! `Transform::translation`; rotation, scale, and mirroring are yours. A glyph's color follows its
+//! layer's, its stack's, and the screen's color effects, like the foreground of a cell.
 //!
 //! ```ignore
 //! commands.spawn((GridGlyph::new('@', Color::WHITE), GridCell::at(IVec2::new(1, 2)), ChildOf(board)));
 //! commands
 //!     .entity(piece)
 //!     .insert(GridSlide::to(IVec2::new(4, 2), 0.2, EaseFunction::QuadraticOut));
+//! ```
+//!
+//! One insert on a glyph starts an effect: [`GridPop`] (grow and shrink), [`GridFlash`] (tint
+//! toward a color and back), [`GridFade`] (fade to an alpha, which then stays), [`GridShake`],
+//! [`GridBump`] (nudge toward a neighbor cell and back), [`GridBounce`], or [`GridSpin`]. A timed
+//! effect removes itself when done and triggers a [`GridEffectFinished`] naming its
+//! [`GridEffectKind`]; the `forever` ones run until you remove them. They draw on top of the
+//! glyph's own `Transform`, and they are for glyphs; plain grid cells use [`CellEffect`].
+//!
+//! ```ignore
+//! commands.entity(piece).insert(GridPop::new(0.15));
 //! ```
 //!
 //! # Pointers
@@ -314,7 +325,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 86 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 95 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// move glyphs between cells, pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -357,7 +368,10 @@ pub mod prelude {
     pub use crate::{GlyphArt, GlyphArtAnchor, GlyphArtFit};
 
     // Glyphs on cells
-    pub use crate::{GridCell, GridGlyph, GridSlide, GridSlideFinished};
+    pub use crate::{
+        GridBounce, GridBump, GridCell, GridEffectFinished, GridEffectKind, GridFade, GridFlash,
+        GridGlyph, GridPop, GridShake, GridSlide, GridSlideFinished, GridSpin,
+    };
 
     // Map view
     pub use crate::{MapFraming, MapView, MapViewWriter, MapViewWriterItem};

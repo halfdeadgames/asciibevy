@@ -22,12 +22,58 @@ struct GlyphClip {
     enabled: u32,
 }
 
+// Keep in sync with GridMaterialEffect in grid_material.rs, GridEffect in grid_material.wesl, and
+// the mirror in effects.rs.
+struct GlyphEffect {
+    tint_color: vec4<f32>,
+    mix_color: vec4<f32>,
+    saturation: f32,
+    tint_strength: f32,
+    mix_amount: f32,
+    invert_amount: f32,
+    alpha: f32,
+}
+
+// A glyph uses only the foreground part, but the uniform has the same layout as the grid's.
+struct GlyphLayerEffect {
+    foreground: GlyphEffect,
+    background: GlyphEffect,
+}
+
+struct GlyphEffects {
+    layer_effect: GlyphLayerEffect,
+    stack_effect: GlyphLayerEffect,
+    screen_effect: GlyphLayerEffect,
+}
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var atlas: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> settings: GlyphSettings;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> paint: GlyphPaint;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> clip: GlyphClip;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> effects: GlyphEffects;
 
 const MINIMUM_VISIBLE_ALPHA: f32 = 0.001;
+const LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// Copied from apply_effect in grid_material.wesl, with the effect struct renamed. Both shaders
+// change colors the same way, and effects.rs mirrors it in Rust, so change all three together.
+fn apply_glyph_effect(color: vec4<f32>, effect: GlyphEffect) -> vec4<f32> {
+    var rgb = color.rgb;
+    if (effect.saturation != 1.0) {
+        let luminance = vec3<f32>(dot(rgb, LUMINANCE_WEIGHTS));
+        rgb = max(mix(luminance, rgb, effect.saturation), vec3<f32>(0.0));
+    }
+    if (effect.tint_strength > 0.0) {
+        rgb = rgb * mix(vec3<f32>(1.0), effect.tint_color.rgb, effect.tint_strength);
+    }
+    if (effect.mix_amount > 0.0) {
+        rgb = mix(rgb, effect.mix_color.rgb, effect.mix_amount);
+    }
+    if (effect.invert_amount > 0.0) {
+        rgb = mix(rgb, vec3<f32>(1.0) - rgb, effect.invert_amount);
+    }
+    return vec4<f32>(rgb, color.a * effect.alpha);
+}
 
 // Copied from glyph_texel in grid_material.wesl, with the settings struct renamed. Both shaders
 // find a glyph spot in the same atlas layout, so change them together.
@@ -69,6 +115,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // The glyph pixel times the foreground color, like a cell of a grid.
     var foreground = glyph_texel(paint.spot, local_pixel) * paint.color;
+    if (foreground.a < MINIMUM_VISIBLE_ALPHA) {
+        discard;
+    }
+
+    // The layer's, the stack's, and the screen's effects, in that order, like a grid's glyphs.
+    foreground = apply_glyph_effect(foreground, effects.layer_effect.foreground);
+    foreground = apply_glyph_effect(foreground, effects.stack_effect.foreground);
+    foreground = apply_glyph_effect(foreground, effects.screen_effect.foreground);
     if (foreground.a < MINIMUM_VISIBLE_ALPHA) {
         discard;
     }

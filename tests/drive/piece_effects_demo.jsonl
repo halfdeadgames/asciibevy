@@ -1,0 +1,46 @@
+{"command":"wait_until_drawn"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":17},"equals":"Demos > Animation"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":6,"column":1,"length":15},"equals":"> Piece effects"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":33},"equals":"Demos > Animation > Piece effects"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Piece effects text","row":14,"column":4,"length":45},"equals":"Pieces left: 24  cursor: 0,0  effects done: 0"}
+{"command":"screenshot","path":"screenshots/piece-effects/01-start.png"}
+{"command":"wait_frames","frames":7}
+{"command":"screenshot","path":"screenshots/piece-effects/02-bounce-and-spin.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":4}
+{"command":"screenshot","path":"screenshots/piece-effects/03-mid-pop-and-bump.png"}
+{"command":"wait_frames","frames":40}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Piece effects text","row":14,"column":4,"length":45},"equals":"Pieces left: 23  cursor: 1,1  effects done: 6"}
+{"command":"screenshot","path":"screenshots/piece-effects/04-after-fade.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"KeyF"}
+{"command":"wait_frames","frames":5}
+{"command":"screenshot","path":"screenshots/piece-effects/05-mid-shake-and-flash.png"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Piece effects text","row":14,"column":4,"length":45},"equals":"Pieces left: 23  cursor: 2,1  effects done: 8"}
+{"command":"screenshot","path":"screenshots/piece-effects/06-after-shake-and-flash.png"}
+{"command":"key_tap","key":"KeyT"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/piece-effects/07-stack-effect-on.png"}
+{"command":"key_tap","key":"KeyT"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/piece-effects/08-stack-effect-off.png"}
+{"command":"time_real"}
+{"command":"quit"}

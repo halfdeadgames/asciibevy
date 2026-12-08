@@ -48,7 +48,8 @@ use super::{
     atlas::AtlasLayout,
     font::LoadedFont,
     font_atlas::{FontAtlas, FontAtlases, GlyphHalf},
-    grid_material::{GridMaterialClip, GridMaterialSettings},
+    grid_glyph_effects::GridGlyphEffectsPlugin,
+    grid_material::{GridMaterialClip, GridMaterialEffects, GridMaterialSettings},
     layer_bounds::{LayerClip, LayerClips},
     layers::{self, DrawnDepth},
 };
@@ -76,13 +77,18 @@ const GLYPH_DEPTH: f32 = LAYER_DEPTH_STEP / 2.0;
 ///
 /// The library writes only the glyph's `Transform::translation`, every frame. Rotation, scale,
 /// and mirroring (a negative scale) stay yours: put them on the glyph's own `Transform`. The glyph
-/// turns about the center of its cell.
+/// turns about the center of its cell. The effects ([`GridPop`](super::GridPop),
+/// [`GridFlash`](super::GridFlash), [`GridFade`](super::GridFade), and the others) change only the
+/// glyph's drawing quad, so they stack on top of your rotation and scale. They are for glyphs; for
+/// plain grid cells use [`CellEffect`](super::CellEffect).
+///
+/// The foreground color of a glyph follows the [`LayerEffect`](super::LayerEffect) of its layer
+/// and its stack and the [`ScreenEffect`](super::ScreenEffect), like the foreground of a cell.
 ///
 /// # Limits
 ///
 /// - A layer clipped by a [`LayerBounds`](super::LayerBounds), or a layer of a
 ///   [`Panel`](super::Panel) or [`InPanel`](super::InPanel), also clips its glyphs.
-/// - Layer, stack, and screen color effects do not apply to glyphs yet.
 /// - A glyph has no background color: only the foreground draws.
 /// - A glyph is one cell wide. A wide (two-cell) character draws its left half when its font has
 ///   one, else the whole glyph squeezed in one cell.
@@ -347,9 +353,22 @@ impl GlyphDrawnCell {
     }
 }
 
-/// Marks the quad child that draws its parent glyph.
+/// Marks the quad child that draws its parent glyph. It keeps the quad's size for the cell, so the
+/// timed effects can scale the quad on top of it.
 #[derive(Component, Debug)]
-struct GlyphDrawing;
+pub(super) struct GlyphDrawing {
+    /// The quad's scale that fits it to the cell, before any effect.
+    pub(super) base_scale: Vec3,
+}
+
+#[cfg(test)]
+impl Default for GlyphDrawing {
+    fn default() -> Self {
+        Self {
+            base_scale: Vec3::ONE,
+        }
+    }
+}
 
 /// The glyph's color and atlas spot as the shader reads them. Only a `vec4` and a `u32`, so the
 /// layout is the same under WebGL2's uniform rules.
@@ -363,11 +382,26 @@ pub(crate) struct GridGlyphPaint {
 
 impl GridGlyphPaint {
     fn new(spot: u32, foreground: Color) -> Self {
-        let linear = foreground.to_linear();
         Self {
-            color: Vec4::new(linear.red, linear.green, linear.blue, linear.alpha),
+            color: Self::vector_of(foreground),
             spot,
         }
+    }
+
+    /// The linear RGBA the shader reads for `color`.
+    pub(super) fn vector_of(color: Color) -> Vec4 {
+        let linear = color.to_linear();
+        Vec4::new(linear.red, linear.green, linear.blue, linear.alpha)
+    }
+
+    /// The linear RGBA that is drawn now.
+    pub(super) const fn color(&self) -> Vec4 {
+        self.color
+    }
+
+    /// Replaces the linear RGBA that is drawn.
+    pub(super) const fn set_color(&mut self, color: Vec4) {
+        self.color = color;
     }
 }
 
@@ -386,12 +420,17 @@ pub(crate) struct GridGlyphMaterial {
     /// The rectangle the glyph is clipped to, if its layer has bounds.
     #[uniform(3)]
     pub(crate) clip: GridMaterialClip,
+    /// The layer's, the stack's, and the screen's color effects. Only the foreground part is used.
+    /// A new material has none; the effects system writes the current ones in the same frame,
+    /// before the first draw.
+    #[uniform(4)]
+    pub(crate) effects: GridMaterialEffects,
 }
 
 impl GridGlyphMaterial {
     /// A material for the atlas laid out as `layout` with `glyph_count` spots that draws the spot
     /// `spot` in `foreground`, with no clip.
-    fn new(
+    pub(super) fn new(
         atlas: Handle<Image>,
         layout: &AtlasLayout,
         glyph_count: u32,
@@ -403,10 +442,11 @@ impl GridGlyphMaterial {
             settings: GridMaterialSettings::new(layout, glyph_count),
             glyph: GridGlyphPaint::new(spot, foreground),
             clip: GridMaterialClip::NONE,
+            effects: GridMaterialEffects::NEUTRAL,
         }
     }
 
-    /// Whether `other` draws the same pixels, ignoring the clip.
+    /// Whether `other` draws the same pixels, ignoring the clip and the color effects.
     fn paints_like(&self, other: &Self) -> bool {
         self.atlas == other.atlas && self.settings == other.settings && self.glyph == other.glyph
     }
@@ -426,7 +466,7 @@ impl Material2d for GridGlyphMaterial {
 
 /// A glyph's material is not in `Assets<GridGlyphMaterial>`.
 #[derive(Debug)]
-struct GlyphMaterialMissing;
+pub(super) struct GlyphMaterialMissing;
 
 impl fmt::Display for GlyphMaterialMissing {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -446,30 +486,33 @@ pub(crate) struct GridGlyphPlugin;
 impl Plugin for GridGlyphPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "grid_glyph.wesl");
-        app.add_plugins(Material2dPlugin::<GridGlyphMaterial>::default())
-            .register_saved_component::<GridGlyph>()
-            .register_saved_component::<GridCell>()
-            .register_saved_component::<GridSlide>()
-            .register_rebuilt_component::<GlyphDrawnCell>()
-            .register_rebuilt_component::<GlyphDrawing>()
-            .register_rebuilt_component::<MeshMaterial2d<GridGlyphMaterial>>()
-            .add_systems(
-                Update,
-                (
-                    advance_grid_slides,
-                    warn_orphan_glyphs,
-                    sync_glyph_drawings.after(layers::sync_changed_grids),
-                ),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    place_grid_glyphs.before(TransformSystems::Propagate),
-                    update_glyph_clips
-                        .after(TransformSystems::Propagate)
-                        .before(AssetEventSystems),
-                ),
-            );
+        app.add_plugins((
+            Material2dPlugin::<GridGlyphMaterial>::default(),
+            GridGlyphEffectsPlugin,
+        ))
+        .register_saved_component::<GridGlyph>()
+        .register_saved_component::<GridCell>()
+        .register_saved_component::<GridSlide>()
+        .register_rebuilt_component::<GlyphDrawnCell>()
+        .register_rebuilt_component::<GlyphDrawing>()
+        .register_rebuilt_component::<MeshMaterial2d<GridGlyphMaterial>>()
+        .add_systems(
+            Update,
+            (
+                advance_grid_slides,
+                warn_orphan_glyphs,
+                sync_glyph_drawings.after(layers::sync_changed_grids),
+            ),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                place_grid_glyphs.before(TransformSystems::Propagate),
+                update_glyph_clips
+                    .after(TransformSystems::Propagate)
+                    .before(AssetEventSystems),
+            ),
+        );
     }
 }
 
@@ -608,7 +651,7 @@ fn spot_for_glyph(atlas: &mut FontAtlas, font: &LoadedFont, character: char) -> 
 
 /// Finds the font, atlas, and cell size of a glyph's layer.
 #[derive(SystemParam)]
-struct GlyphAtlasAccess<'w, 's> {
+pub(super) struct GlyphAtlasAccess<'w, 's> {
     layers: Query<'w, 's, (), With<TerminalGrid>>,
     layer_fonts: Query<'w, 's, Ref<'static, GridFont>, With<TerminalGrid>>,
     glyph_fonts: Res<'w, GlyphFonts>,
@@ -671,7 +714,7 @@ impl GlyphAtlasAccess<'_, '_> {
 
 /// The one quad every glyph drawing shares: 1 by 1, scaled to the cell size by each drawing.
 #[derive(SystemParam)]
-struct GlyphQuad<'w, 's> {
+pub(super) struct GlyphQuad<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     cached: Local<'s, Option<Handle<Mesh>>>,
 }
@@ -691,7 +734,7 @@ type GlyphDrawingData = (
     Entity,
     &'static ChildOf,
     &'static MeshMaterial2d<GridGlyphMaterial>,
-    &'static mut Transform,
+    &'static mut GlyphDrawing,
 );
 
 /// Gives every glyph its quad child and keeps the quad's material and size current.
@@ -703,7 +746,7 @@ type GlyphDrawingData = (
 /// # Errors
 ///
 /// Returns an error when a glyph's material is gone from its asset collection.
-fn sync_glyph_drawings(
+pub(super) fn sync_glyph_drawings(
     glyphs: Query<GlyphData>,
     mut drawings: Query<GlyphDrawingData, With<GlyphDrawing>>,
     mut access: GlyphAtlasAccess,
@@ -749,9 +792,9 @@ fn sync_glyph_drawings(
         let scale = look.cell_size.as_vec2().extend(1.0);
         match drawing {
             Some(drawing_entity) => {
-                let (_, _, handle, mut transform) = drawings.get_mut(drawing_entity)?;
-                if transform.scale != scale {
-                    transform.scale = scale;
+                let (_, _, handle, mut drawing) = drawings.get_mut(drawing_entity)?;
+                if drawing.base_scale != scale {
+                    drawing.base_scale = scale;
                 }
                 let current = materials.get(&handle.0).ok_or(GlyphMaterialMissing)?;
                 if !current.paints_like(&look.material) {
@@ -765,7 +808,7 @@ fn sync_glyph_drawings(
                 commands.spawn((
                     ChildOf(glyph_entity),
                     RebuiltChild,
-                    GlyphDrawing,
+                    GlyphDrawing { base_scale: scale },
                     // The glyph entity is what a caller works with; the quad must not be hit by
                     // mesh picking.
                     Pickable::IGNORE,
@@ -1089,7 +1132,7 @@ mod tests {
                 ));
         world.spawn((
             ChildOf(glyph),
-            GlyphDrawing,
+            GlyphDrawing::default(),
             MeshMaterial2d(material.clone()),
         ));
         let applied: Result = world
@@ -1132,7 +1175,7 @@ mod tests {
             .add(unclipped);
         world.spawn((
             ChildOf(glyph),
-            GlyphDrawing,
+            GlyphDrawing::default(),
             MeshMaterial2d(material.clone()),
         ));
         let applied: Result = world

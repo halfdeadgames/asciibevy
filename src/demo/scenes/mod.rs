@@ -26,6 +26,7 @@ mod lines_and_distances;
 mod map_window;
 mod mixed_borders;
 mod off_edge_and_ovals;
+mod piece_effects;
 mod pointer_picking;
 mod resize_and_scroll;
 mod scrolling_journal;
@@ -113,5 +114,6 @@ impl Plugin for ScenesPlugin {
         sliding_pieces::register(app);
         fit_to_window::register(app);
         file_browser::register(app);
+        piece_effects::register(app);
     }
 }

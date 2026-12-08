@@ -269,8 +269,9 @@ fn uniform_or_neutral(effect: Option<&LayerEffect>) -> GridMaterialLayerEffect {
     })
 }
 
-/// The three effects a drawing shows, in the order the shader applies them.
-fn compose_effects(
+/// The three effects a drawing shows, in the order the shader applies them. Glyph drawings use it
+/// too (their shader applies the foreground part only).
+pub(super) fn compose_effects(
     layer_effect: Option<&LayerEffect>,
     stack_effect: Option<&LayerEffect>,
     screen_effect: &ScreenEffect,
@@ -409,7 +410,8 @@ mod tests {
 
     const LUMINANCE_WEIGHTS: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
-    /// The shader's `apply_effect`, written the same way; keep the two in sync.
+    /// The shader's `apply_effect`, written the same way; keep the two in sync. The glyph shader
+    /// (`apply_glyph_effect` in grid_glyph.wesl) is a copy of it, so change all three together.
     fn mirror_effect(color: Vec4, effect: &GridMaterialEffect) -> Vec4 {
         let mut rgb = color.truncate();
         if effect.saturation != 1.0 {
@@ -428,7 +430,8 @@ mod tests {
         rgb.extend(color.w * effect.alpha)
     }
 
-    /// The shader's foreground chain: layer, then stack, then screen.
+    /// The shader's foreground chain: layer, then stack, then screen. The glyph shader runs the
+    /// same chain on a glyph's color, so keep grid_glyph.wesl in sync too.
     fn mirror_foreground(color: Vec4, effects: &GridMaterialEffects) -> Vec4 {
         let color = mirror_effect(color, &effects.layer_effect.foreground);
         let color = mirror_effect(color, &effects.stack_effect.foreground);
