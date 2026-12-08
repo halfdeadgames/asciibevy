@@ -28,6 +28,7 @@ mod pointer_picking;
 mod resize_and_scroll;
 mod scrolling_journal;
 mod shapes;
+mod sliding_pieces;
 mod subcell_drawing;
 mod test_card;
 mod text_paint;
@@ -107,5 +108,6 @@ impl Plugin for ScenesPlugin {
         wrapped_text_page::register(app);
         glyph_art::register(app);
         scrolling_journal::register(app);
+        sliding_pieces::register(app);
     }
 }

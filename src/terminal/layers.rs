@@ -7,6 +7,7 @@ use bevy::{
     asset::AssetMut,
     ecs::{lifecycle::Insert, reflect::ReflectComponent, system::SystemParam},
     prelude::*,
+    sprite_render::Material2d,
 };
 use bevy_save_state::{RebuiltChild, SaveStateAppExt};
 
@@ -78,7 +79,7 @@ impl LayerOffset {
 /// Bevy 0.20.1 records a see-through mesh's sort depth only when the mesh first shows or its
 /// material or mesh changes, so a drawing whose z later changes keeps drawing at its old depth.
 /// Remembering the recorded z lets [`refresh_moved_drawing_depths`] touch the material only when
-/// the depth really changed.
+/// the depth really changed. Glyph drawings carry it too.
 #[derive(Component, Debug)]
 pub(super) struct DrawnDepth(f32);
 
@@ -758,17 +759,18 @@ fn grid_pixel_size(grid: &TerminalGrid, cell_size: UVec2) -> Option<UVec2> {
 }
 
 /// Marks the material of every drawing whose world z changed, so the renderer sorts it again at
-/// its new depth (see [`DrawnDepth`]).
-pub(super) fn refresh_moved_drawing_depths(
+/// its new depth (see [`DrawnDepth`]). One instance runs for each material that has drawings:
+/// the grid material and the glyph material.
+pub(super) fn refresh_moved_drawing_depths<MaterialType: Material2d>(
     mut drawings: Query<
         (
             &GlobalTransform,
             &mut DrawnDepth,
-            &MeshMaterial2d<GridMaterial>,
+            &MeshMaterial2d<MaterialType>,
         ),
         Changed<GlobalTransform>,
     >,
-    mut materials: ResMut<Assets<GridMaterial>>,
+    mut materials: ResMut<Assets<MaterialType>>,
 ) {
     for (global_transform, mut drawn_depth, material) in &mut drawings {
         let depth = global_transform.translation().z;

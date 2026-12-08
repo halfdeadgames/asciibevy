@@ -198,7 +198,7 @@ impl LayerClip {
         stack_pixel.cmpge(self.rectangle.min).all() && stack_pixel.cmplt(self.rectangle.max).all()
     }
 
-    fn to_uniform(self) -> GridMaterialClip {
+    pub(super) fn to_uniform(self) -> GridMaterialClip {
         GridMaterialClip {
             world_to_stack: Mat4::from(self.world_to_stack),
             rectangle: Vec4::new(

@@ -1,0 +1,49 @@
+{"command":"wait_until_drawn"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":17},"equals":"Demos > Animation"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":5,"column":1,"length":16},"equals":"> Sliding pieces"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":34},"equals":"Demos > Animation > Sliding pieces"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Sliding pieces text","row":13,"column":4,"length":30},"equals":"Slides finished: 0  last: none"}
+{"command":"screenshot","path":"screenshots/sliding-pieces/01-start.png"}
+{"command":"key_tap","key":"KeyD"}
+{"command":"wait_frames","frames":1}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Sliding pieces text","row":13,"column":4,"length":18},"equals":"Slides finished: 0"}
+{"command":"screenshot","path":"screenshots/sliding-pieces/02-mid-slide.png"}
+{"command":"save_state","path":"savestates/sliding-pieces-a.ron"}
+{"command":"wait_frames","frames":14}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Sliding pieces text","row":13,"column":4,"length":18},"equals":"Slides finished: 2"}
+{"command":"screenshot","path":"screenshots/sliding-pieces/03-after-slide.png"}
+{"command":"load_state","path":"savestates/sliding-pieces-a.ron"}
+{"command":"wait_frames","frames":1}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Sliding pieces text","row":13,"column":4,"length":18},"equals":"Slides finished: 0"}
+{"command":"screenshot","path":"screenshots/sliding-pieces/04-loaded-mid-slide.png"}
+{"command":"wait_frames","frames":14}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Sliding pieces text","row":13,"column":4,"length":18},"equals":"Slides finished: 2"}
+{"command":"screenshot","path":"screenshots/sliding-pieces/05-resumed-and-finished.png"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":15}
+{"command":"screenshot","path":"screenshots/sliding-pieces/06-swap-across-mid.png"}
+{"command":"wait_frames","frames":25}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Sliding pieces text","row":13,"column":4,"length":18},"equals":"Slides finished: 4"}
+{"command":"screenshot","path":"screenshots/sliding-pieces/07-swap-across-done.png"}
+{"command":"key_tap","key":"KeyC"}
+{"command":"wait_frames","frames":20}
+{"command":"screenshot","path":"screenshots/sliding-pieces/08-clip-mid.png"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Sliding pieces text","row":13,"column":4,"length":34},"equals":"Slides finished: 5  last: # at 6,1"}
+{"command":"screenshot","path":"screenshots/sliding-pieces/09-clip-out.png"}
+{"command":"time_real"}
+{"command":"quit"}

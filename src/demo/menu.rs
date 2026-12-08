@@ -164,10 +164,12 @@ pub enum DemoScene {
     /// A story journal in one stack: a panel of hyphenated, paged text with a game style, and a
     /// panel of glyph art.
     ScrollingJournal,
+    /// Pieces on an 8 by 8 board that the keys slide and swap, and a glyph that a panel clips.
+    SlidingPieces,
 }
 
 impl DemoScene {
-    const ALL: [Self; 39] = [
+    const ALL: [Self; 40] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -207,6 +209,7 @@ impl DemoScene {
         Self::WrappedTextPage,
         Self::GlyphArt,
         Self::ScrollingJournal,
+        Self::SlidingPieces,
     ];
 }
 
@@ -460,6 +463,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
             entries: &[
                 scene("Tweens and timelines", DemoScene::TweenTimeline),
                 scene("Cell effects", DemoScene::CellEffects),
+                scene("Sliding pieces", DemoScene::SlidingPieces),
             ],
         },
     ],

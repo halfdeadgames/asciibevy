@@ -26,7 +26,10 @@ use bevy::{
     sprite_render::MeshMaterial2d,
 };
 
-use super::{atlas::AtlasLayout, font_atlas::FontAtlases, grid_material::GridMaterial};
+use super::{
+    atlas::AtlasLayout, font_atlas::FontAtlases, grid_glyph::GridGlyphMaterial,
+    grid_material::GridMaterial,
+};
 
 const BYTES_PER_PIXEL: u32 = 4;
 
@@ -250,7 +253,8 @@ impl Plugin for GlyphUploadPlugin {
                     order_grid_materials_after_images
                         .in_set(RenderSystems::PrepareAssets)
                         .after(prepare_assets::<GpuImage>)
-                        .before(prepare_erased_assets::<MeshMaterial2d<GridMaterial>>),
+                        .before(prepare_erased_assets::<MeshMaterial2d<GridMaterial>>)
+                        .before(prepare_erased_assets::<MeshMaterial2d<GridGlyphMaterial>>),
                 ),
             );
         #[cfg(feature = "input_driver")]
@@ -290,7 +294,7 @@ fn extract_glyph_uploads(
     Ok(())
 }
 
-/// Does nothing; its ordering makes Bevy prepare grid materials after images.
+/// Does nothing; its ordering makes Bevy prepare grid materials and glyph materials after images.
 ///
 /// Bevy 0.20.1 leaves the two unordered. A material prepared first in the frame an atlas grows
 /// binds the old, smaller texture and keeps it, so glyphs written into the new texture never show.

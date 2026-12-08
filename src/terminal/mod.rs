@@ -22,6 +22,7 @@ mod glyph_art;
 mod glyph_generator;
 mod glyph_sheet;
 mod grid;
+mod grid_glyph;
 mod grid_material;
 mod growing_atlas;
 mod hyphenation;
@@ -81,6 +82,7 @@ pub use glyph_sheet::{
 };
 pub(crate) use grid::DirtyCells;
 pub use grid::{Cell, GlyphTint, GridCanvas, GridError, GridWriter, GridWriterItem, TerminalGrid};
+pub use grid_glyph::{GridCell, GridGlyph, GridSlide, GridSlideFinished};
 pub use hyphenation::{HyphenationError, Hyphenator};
 pub use layer_bounds::{InPanel, LayerBounds, StackPanels};
 pub use layer_placement::{LayerPlacement, ParallaxCamera};
@@ -190,6 +192,7 @@ impl Plugin for TerminalPlugin {
             .add_plugins((
                 grid_material::GridMaterialPlugin,
                 atlas_upload::GlyphUploadPlugin,
+                grid_glyph::GridGlyphPlugin,
             ))
             .add_observer(layers::queue_drawing_rebuild)
             .add_systems(
@@ -214,7 +217,10 @@ impl Plugin for TerminalPlugin {
             .add_systems(Update, layers::sync_changed_grids)
             .add_systems(
                 PostUpdate,
-                layers::refresh_moved_drawing_depths
+                (
+                    layers::refresh_moved_drawing_depths::<grid_material::GridMaterial>,
+                    layers::refresh_moved_drawing_depths::<grid_glyph::GridGlyphMaterial>,
+                )
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(AssetEventSystems),
             );

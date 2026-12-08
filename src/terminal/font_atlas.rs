@@ -25,6 +25,7 @@ use super::{
     atlas_upload::{GlyphUpload, TextureSize},
     font::{GridFont, LoadedFont},
     glyph_generator::SharedGenerator,
+    grid_glyph::GridGlyphMaterial,
     grid_material::{GridMaterial, GridMaterialSettings},
     growing_atlas::{AddGlyphError, AddedGlyph, GrowingAtlas},
 };
@@ -103,6 +104,8 @@ pub struct FontAtlas {
     full_warning_logged: bool,
     broken_glyph_warning_logged: bool,
     resize_count: u32,
+    /// Counts changes of the sent layout and glyph capacity, wrapping around.
+    generation: u32,
 }
 
 fn capacity_of(layout: &AtlasLayout) -> u32 {
@@ -229,6 +232,7 @@ impl FontAtlas {
             full_warning_logged: false,
             broken_glyph_warning_logged: false,
             resize_count: 0,
+            generation: 0,
         };
         font_atlas.queue_upload(&added, fallback_pixels);
         Ok(font_atlas)
@@ -244,6 +248,12 @@ impl FontAtlas {
     /// texture the GPU really has.
     pub fn layout(&self) -> &AtlasLayout {
         &self.sent_layout
+    }
+
+    /// A number that changes whenever the sent layout and glyph capacity change, so a material
+    /// built earlier can tell it is out of date. It wraps around.
+    pub(crate) fn generation(&self) -> u32 {
+        self.generation
     }
 
     /// The glyphs the last sent texture has room for. Spots past the glyphs added so far are
@@ -488,7 +498,7 @@ impl FontAtlas {
 
     /// The bigger image that replaces the old texture, if the atlas grew since the last call.
     /// Pending writes stay queued: they wait for a texture at least as large as their target.
-    fn take_resize(&mut self) -> Option<AtlasResize> {
+    pub(super) fn take_resize(&mut self) -> Option<AtlasResize> {
         if !self.grew {
             return None;
         }
@@ -496,6 +506,7 @@ impl FontAtlas {
         self.grew = false;
         self.resize_count += 1;
         self.sent_layout = layout;
+        self.generation = self.generation.wrapping_add(1);
         let mut image = atlas_image(&layout);
         image.copy_on_resize = true;
         Some(AtlasResize {
@@ -612,7 +623,8 @@ impl std::fmt::Display for AtlasResizeError {
 impl std::error::Error for AtlasResizeError {}
 
 /// Replaces the image of every atlas that grew this frame, once, with a bigger one the GPU fills
-/// from the old texture, and tells the materials that use it the new size.
+/// from the old texture, and tells the grid materials and the glyph materials that use it the new
+/// size.
 ///
 /// Runs before the asset events are sent so the renderer sees the new image and the new material
 /// settings in the same frame. The image keeps its handle, so grids keep their material.
@@ -624,6 +636,7 @@ pub(super) fn resize_grown_atlases(
     mut font_atlases: ResMut<FontAtlases>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<GridMaterial>>,
+    mut glyph_materials: ResMut<Assets<GridGlyphMaterial>>,
 ) -> Result {
     for (font, font_atlas) in &mut font_atlases.atlases {
         let Some(resize) = font_atlas.take_resize() else {
@@ -647,6 +660,27 @@ pub(super) fn resize_grown_atlases(
             })?;
         let settings = GridMaterialSettings::new(&resize.layout, resize.glyph_capacity);
         update_material_settings(&mut materials, &font_atlas.image, settings)?;
+        update_glyph_material_settings(&mut glyph_materials, &font_atlas.image, settings)?;
+    }
+    Ok(())
+}
+
+/// [`update_material_settings`] for the materials of glyphs that sit on cells.
+fn update_glyph_material_settings(
+    materials: &mut Assets<GridGlyphMaterial>,
+    atlas: &Handle<Image>,
+    settings: GridMaterialSettings,
+) -> Result<(), AtlasResizeError> {
+    let affected: Vec<AssetId<GridGlyphMaterial>> = materials
+        .iter()
+        .filter(|(_, material)| material.atlas == *atlas)
+        .map(|(id, _)| id)
+        .collect();
+    for id in affected {
+        let mut material = materials
+            .get_mut(id)
+            .ok_or(AtlasResizeError::MaterialMissing)?;
+        material.settings = settings;
     }
     Ok(())
 }

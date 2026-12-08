@@ -269,6 +269,24 @@
 //! characters. Every font gets those glyphs drawn at load for the characters it lacks, in the
 //! shape set by the layout's `dot_shape` (`Round` or `Square`).
 //!
+//! # Glyphs that slide between cells
+//!
+//! A [`GridGlyph`] is a character with a color that is an entity of its own, a child of a layer.
+//! Its [`GridCell`] says which cell of the layer it sits on, and a [`GridSlide`] eases it to
+//! another cell in some seconds, then removes itself and triggers [`GridSlideFinished`]. Pieces of
+//! a puzzle or board game move this way without rewriting cells. A glyph draws with its layer's
+//! font, above the layer's cells and below the next layer, and a layer clipped by
+//! [`LayerBounds`] or a [`Panel`] clips its glyphs. The library writes only the glyph's
+//! `Transform::translation`; rotation, scale, and mirroring are yours. Layer, stack, and screen
+//! effects do not apply to glyphs yet.
+//!
+//! ```ignore
+//! commands.spawn((GridGlyph::new('@', Color::WHITE), GridCell::at(IVec2::new(1, 2)), ChildOf(board)));
+//! commands
+//!     .entity(piece)
+//!     .insert(GridSlide::to(IVec2::new(4, 2), 0.2, EaseFunction::QuadraticOut));
+//! ```
+//!
 //! # Pointers
 //!
 //! [`GridPointer`] turns a point in logical window pixels, such as the cursor or a touch, into the
@@ -286,10 +304,10 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 77 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 81 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
-/// pick cells, and run effects. Rarer items live at the crate root, flat, with
+/// move glyphs between cells, pick cells, and run effects. Rarer items live at the crate root, flat, with
 /// no submodule path: tweens, font and glyph sheet details, shapes, colors, hyphenation, true type
 /// fonts, and the pixel fit and camera helpers. Write `use asciibevy::WholeScaleFit;` for those.
 ///
@@ -325,6 +343,9 @@ pub mod prelude {
 
     // Art
     pub use crate::{GlyphArt, GlyphArtAnchor, GlyphArtFit};
+
+    // Glyphs on cells
+    pub use crate::{GridCell, GridGlyph, GridSlide, GridSlideFinished};
 
     // Map view
     pub use crate::{MapFraming, MapView, MapViewWriter, MapViewWriterItem};
