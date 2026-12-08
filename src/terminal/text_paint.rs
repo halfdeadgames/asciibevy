@@ -148,6 +148,16 @@ impl TextHighlight {
         }
     }
 
+    /// This highlight with its characters moved `offset` characters later and every other part
+    /// the same. Crate-private: only the joining of texts needs it, and a clone with one field
+    /// replaced cannot drop a field that is added later.
+    pub(super) fn shifted(&self, offset: usize) -> Self {
+        Self {
+            characters: self.characters.start + offset..self.characters.end + offset,
+            ..self.clone()
+        }
+    }
+
     /// The highlighted character indices.
     pub fn characters(&self) -> &Range<usize> {
         &self.characters

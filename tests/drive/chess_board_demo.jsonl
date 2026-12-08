@@ -1,0 +1,50 @@
+{"command":"wait_until_drawn"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":17},"equals":"Demos > Animation"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":7,"column":1,"length":13},"equals":"> Chess board"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":31},"equals":"Demos > Animation > Chess board"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Chess board captured","row":0,"column":0,"length":8},"equals":"Captured"}
+{"command":"screenshot","path":"screenshots/chess-board/01-start.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Chess board board","row":6,"column":4}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Chess board highlights","row":6,"column":4,"length":1,"part":"background"},"equals":["#ffcc3366"]}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Chess board highlights","row":5,"column":4,"length":1,"part":"background"},"equals":["#33cc3366"]}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Chess board highlights","row":4,"column":4,"length":1,"part":"background"},"equals":["#33cc3366"]}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Chess board highlights","row":3,"column":4,"length":1,"part":"background"},"equals":["#00000000"]}
+{"command":"screenshot","path":"screenshots/chess-board/02-pawn-selected.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Chess board board","row":4,"column":4}}
+{"command":"wait_frames","frames":5}
+{"command":"screenshot","path":"screenshots/chess-board/03-mid-slide.png"}
+{"command":"wait_frames","frames":15}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Chess board highlights","row":5,"column":4,"length":1,"part":"background"},"equals":["#00000000"]}
+{"command":"screenshot","path":"screenshots/chess-board/04-white-moved.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Chess board board","row":1,"column":3}}
+{"command":"wait_frames","frames":3}
+{"command":"click","at":{"target":"grid_cell","grid":"Chess board board","row":3,"column":3}}
+{"command":"wait_frames","frames":20}
+{"command":"screenshot","path":"screenshots/chess-board/05-black-moved.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Chess board board","row":4,"column":4}}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Chess board highlights","row":3,"column":3,"length":1,"part":"background"},"equals":["#33cc3366"]}
+{"command":"screenshot","path":"screenshots/chess-board/06-capture-tinted.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Chess board board","row":3,"column":3}}
+{"command":"wait_frames","frames":20}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Chess board captured","row":1,"column":0,"length":3},"equals":"x P"}
+{"command":"screenshot","path":"screenshots/chess-board/07-captured.png"}
+{"command":"time_real"}
+{"command":"quit"}

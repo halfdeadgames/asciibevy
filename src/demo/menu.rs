@@ -173,10 +173,12 @@ pub enum DemoScene {
     FileBrowser,
     /// Pieces that pop, flash, fade, and vanish when picked.
     PieceEffects,
+    /// An 8 by 8 chess board whose pieces slide, capture, and fill a captured list.
+    ChessBoard,
 }
 
 impl DemoScene {
-    const ALL: [Self; 43] = [
+    const ALL: [Self; 44] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -220,6 +222,7 @@ impl DemoScene {
         Self::FitToWindow,
         Self::FileBrowser,
         Self::PieceEffects,
+        Self::ChessBoard,
     ];
 }
 
@@ -477,6 +480,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Cell effects", DemoScene::CellEffects),
                 scene("Sliding pieces", DemoScene::SlidingPieces),
                 scene("Piece effects", DemoScene::PieceEffects),
+                scene("Chess board", DemoScene::ChessBoard),
             ],
         },
     ],

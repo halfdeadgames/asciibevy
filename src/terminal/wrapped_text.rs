@@ -132,6 +132,9 @@ pub struct WrappedText {
     needs_parse: bool,
     /// Whether `text` holds a parse of `markup` (not the empty placeholder).
     markup_parsed: bool,
+    /// Lines from `push_line` that wait to be joined with `text` in the parse pass, because one
+    /// side is a `StyledText`.
+    pending_lines: Vec<TextSource>,
     rules: WrapRules,
     paint: TextPaint,
     first_line: usize,
@@ -170,6 +173,7 @@ impl WrappedText {
         Self {
             needs_parse: markup.is_some(),
             markup_parsed: false,
+            pending_lines: Vec::new(),
             text,
             markup,
             rules: WrapRules::fill(),
@@ -234,13 +238,15 @@ impl WrappedText {
     /// and for a markup string `false` from `new` or `set_text` until the next run of
     /// [`WrappedTextSystems::Layout`] has parsed it.
     pub const fn is_parsed(&self) -> bool {
-        self.markup.is_none() || (self.markup_parsed && !self.needs_parse)
+        self.pending_lines.is_empty()
+            && (self.markup.is_none() || (self.markup_parsed && !self.needs_parse))
     }
 
     /// Replaces the text (see [`new`](Self::new) for what is accepted). It wraps and draws again.
     /// For a markup string, [`text`](Self::text) keeps showing the previous text until
     /// [`WrappedTextSystems::Layout`] runs; [`is_parsed`](Self::is_parsed) is `false` until then.
     pub fn set_text(&mut self, text: impl Into<TextSource>) {
+        self.pending_lines.clear();
         match text.into().0 {
             SourceKind::Markup(markup) => {
                 self.markup = Some(markup);
@@ -256,6 +262,59 @@ impl WrappedText {
         self.text_revision = self.text_revision.wrapping_add(1);
         self.needs_layout = true;
         self.needs_draw = true;
+    }
+
+    /// Adds `line` (markup or a [`StyledText`], see [`new`](Self::new)) as a new line at the end of
+    /// the text, with no blank line first when the text is empty. It wraps and draws again, like
+    /// [`set_text`](Self::set_text), and keeps the styling of the old text and of the line.
+    ///
+    /// Markup pushed onto markup is joined as markup, so it is parsed with the game's
+    /// [`TextStyles`] and keeps following them. When either side is a [`StyledText`], both are
+    /// parsed in the next [`WrappedTextSystems::Layout`] pass and joined (see
+    /// [`StyledText::push_line`]); the text is then a `StyledText` and no longer has markup.
+    ///
+    /// A string is markup, so a `[` in it starts a tag. Text you did not write (a player's name,
+    /// a file name) goes through [`push_plain_line`](Self::push_plain_line) or
+    /// [`StyledText::escape`] first. Pushing an empty line onto text that is not empty adds a blank
+    /// line.
+    ///
+    /// The change shows at the next [`WrappedTextSystems::Layout`] pass, not at once. Until then
+    /// [`text`](Self::text) is the old text and [`is_parsed`](Self::is_parsed) is `false`. After a
+    /// push that involves a [`StyledText`], [`markup`](Self::markup) is `None` once that pass has
+    /// run, and the pushed markup is parsed with the styles of that moment.
+    ///
+    /// ```ignore
+    /// panel.push_line(format!("x {}", capture.glyph));
+    /// ```
+    pub fn push_line(&mut self, line: impl Into<TextSource>) {
+        let line = line.into();
+        if self.pending_lines.is_empty()
+            && let (Some(existing), SourceKind::Markup(added)) = (&self.markup, &line.0)
+        {
+            let combined = if existing.is_empty() {
+                added.clone()
+            } else {
+                format!("{existing}\n{added}")
+            };
+            self.set_text(combined);
+            return;
+        }
+        self.pending_lines.push(line);
+        self.text_revision = self.text_revision.wrapping_add(1);
+        self.needs_parse = true;
+        self.needs_layout = true;
+        self.needs_draw = true;
+    }
+
+    /// Adds `line` as a new line exactly as typed: its brackets show as they are, not as tags. It
+    /// joins like [`push_line`](Self::push_line) (same timing, blank-line rule, and markup
+    /// behavior), because it pushes [`StyledText::escape`] of the line.
+    ///
+    /// ```ignore
+    /// log.push_plain_line(&player_name); // "[Bob]" shows as "[Bob]"
+    /// ```
+    pub fn push_plain_line(&mut self, line: &str) {
+        self.push_line(StyledText::escape(line));
     }
 
     /// How many times the text was replaced. A [`TypewriterRun`](super::TypewriterRun) restarts
@@ -359,6 +418,26 @@ impl WrappedText {
     }
 }
 
+/// Parses the text and the pushed lines that wait for it, and joins them into one `StyledText`
+/// that keeps the styling of every part. The text has no markup afterwards.
+fn join_pending_lines(wrapped: &mut WrappedText, parser: &mut StyledTextParser) {
+    let mut joined = match wrapped.markup.take() {
+        Some(markup) => parser.parse(&markup),
+        None => std::mem::take(&mut wrapped.text),
+    };
+    for line in std::mem::take(&mut wrapped.pending_lines) {
+        match line.0 {
+            SourceKind::Markup(markup) => joined.push_line(&parser.parse(&markup)),
+            SourceKind::Styled(styled) => joined.push_line(&styled),
+        }
+    }
+    wrapped.text = joined;
+    wrapped.markup_parsed = false;
+    wrapped.needs_parse = false;
+    wrapped.needs_layout = true;
+    wrapped.needs_draw = true;
+}
+
 /// Parses the markup of every text built from a string, with the game's styles and effect tags:
 /// new or replaced markup, and all markup again when [`TextStyles`] changed.
 fn parse_wrapped_text_markup(mut parser: StyledTextParser, mut texts: Query<&mut WrappedText>) {
@@ -366,6 +445,10 @@ fn parse_wrapped_text_markup(mut parser: StyledTextParser, mut texts: Query<&mut
     for mut wrapped in &mut texts {
         // Parsing is internal bookkeeping, so it must not count as a change of the component.
         let wrapped = wrapped.bypass_change_detection();
+        if !wrapped.pending_lines.is_empty() {
+            join_pending_lines(wrapped, &mut parser);
+            continue;
+        }
         // A `StyledText` was given, which is used as it is.
         let Some(markup) = wrapped.markup.as_deref() else {
             continue;
@@ -513,6 +596,100 @@ mod tests {
         app.world()
             .get::<WrappedText>(layer)
             .expect("the layer has wrapped text")
+    }
+
+    #[test]
+    fn pushed_lines_are_appended_without_a_leading_blank_line() {
+        let (mut app, layer) = app_with_layer(8, 4, WrappedText::default());
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.push_line("x P");
+        text.push_line(String::from("x N"));
+        assert_eq!(text.markup(), Some("x P\nx N"));
+        app.update();
+        assert_eq!(row_text(&app, layer, 0, 3), "x P");
+        assert_eq!(row_text(&app, layer, 1, 3), "x N");
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 2);
+    }
+
+    #[test]
+    fn a_pushed_markup_line_is_styled_and_a_styled_source_keeps_its_highlights() {
+        let source = StyledText::new("[red]ab[/red]");
+        let (mut app, layer) = app_with_layer(8, 4, WrappedText::new(source));
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.push_line("[blue]cd[/blue]");
+        assert!(!text.is_parsed());
+        app.update();
+        let text = wrapped(&app, layer);
+        assert!(text.is_parsed());
+        assert_eq!(text.markup(), None);
+        assert_eq!(text.text().plain_text(), "ab\ncd");
+        let highlights = text.text().highlights();
+        assert_eq!(highlights.len(), 2);
+        assert_eq!(highlights[0].characters(), &(0..2));
+        assert_eq!(highlights[1].characters(), &(3..5));
+        assert!(highlights[0].foreground().is_some());
+        assert!(highlights[1].foreground().is_some());
+        assert_ne!(highlights[0].foreground(), highlights[1].foreground());
+        assert_eq!(row_text(&app, layer, 1, 2), "cd");
+    }
+
+    #[test]
+    fn a_plain_line_shows_its_brackets_as_typed() {
+        let (mut app, layer) = app_with_layer(12, 4, WrappedText::new("[red]hp[/red]"));
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.push_plain_line("[Bob] hits");
+        app.update();
+        let text = wrapped(&app, layer).text();
+        assert_eq!(text.plain_text(), "hp\n[Bob] hits");
+        assert_eq!(text.highlights().len(), 1);
+        assert_eq!(row_text(&app, layer, 1, 10), "[Bob] hits");
+    }
+
+    #[test]
+    fn a_plain_line_joins_a_styled_source_and_keeps_its_highlight() {
+        let (mut app, layer) =
+            app_with_layer(12, 4, WrappedText::new(StyledText::new("[red]hp[/red]")));
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.push_plain_line("[a]");
+        app.update();
+        let text = wrapped(&app, layer).text();
+        assert_eq!(text.plain_text(), "hp\n[a]");
+        assert_eq!(text.highlights().len(), 1);
+    }
+
+    #[test]
+    fn an_empty_pushed_line_adds_a_blank_line() {
+        let mut text = WrappedText::new("a");
+        text.push_line("");
+        assert_eq!(text.markup(), Some("a\n"));
+    }
+
+    #[test]
+    fn pushing_a_styled_line_onto_markup_keeps_both_highlights_and_pauses() {
+        let (mut app, layer) = app_with_layer(8, 4, WrappedText::new("[red]ab[/red]x[wait=0.5]y"));
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.push_line(StyledText::new("[wait=1]z[blue]w[/blue]"));
+        app.update();
+        let text = wrapped(&app, layer).text();
+        assert_eq!(text.plain_text(), "abxy\nzw");
+        assert_eq!(text.highlights().len(), 2);
+        assert_eq!(text.highlights()[1].characters(), &(6..7));
+        assert_eq!(text.pauses(), [(3, 0.5), (5, 1.0)]);
     }
 
     #[test]

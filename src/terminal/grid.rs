@@ -68,6 +68,15 @@ pub enum GlyphTint {
 }
 
 impl Cell {
+    /// A space with no background, so the layers below show through. Use it to clear or fill a
+    /// layer drawn over another one, such as a highlight layer. Its foreground is white, so a
+    /// glyph that is written into the cell later shows white unless that write sets a color.
+    ///
+    /// ```ignore
+    /// highlights.clear(Cell::TRANSPARENT);
+    /// ```
+    pub const TRANSPARENT: Self = Self::new(' ', Color::WHITE, Color::NONE);
+
     /// Creates a cell from its three parts, tinted by its foreground color, with no style and no
     /// effect.
     pub const fn new(glyph: char, foreground: Color, background: Color) -> Self {
@@ -1362,6 +1371,13 @@ mod tests {
 
     use super::*;
     use crate::terminal::draw::DrawTarget;
+
+    #[test]
+    fn the_transparent_cell_is_a_space_with_no_background() {
+        assert_eq!(Cell::TRANSPARENT.glyph(), ' ');
+        assert_eq!(Cell::TRANSPARENT.background(), Color::NONE);
+        assert_eq!(Cell::TRANSPARENT, Cell::new(' ', Color::WHITE, Color::NONE));
+    }
 
     fn marked_cell(glyph: char) -> Cell {
         Cell::new(glyph, Color::WHITE, Color::BLACK)

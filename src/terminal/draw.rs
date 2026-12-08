@@ -1157,6 +1157,19 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
             paint,
         );
     }
+
+    /// Sets the background color of the cell at `position`, keeping its glyph, foreground, style,
+    /// and effect. The color replaces the old background: it is never blended with it, so a
+    /// translucent color shows the layers below, not the old background. Returns `false` and
+    /// changes nothing outside the grid, like [`update`](Self::update); you can ignore the
+    /// result when an off-grid position does not matter.
+    ///
+    /// ```ignore
+    /// highlights.set_background(target, Color::srgba(0.2, 0.8, 0.2, 0.5));
+    /// ```
+    fn set_background(&mut self, position: IVec2, color: Color) -> bool {
+        self.update(position, |cell| cell.with_background(color))
+    }
 }
 
 /// A run of cells on one row, from `first_column` to `last_column` (both included), that a writer
@@ -2189,6 +2202,23 @@ mod tests {
     use crate::terminal::grid::{DirtyCells, GlyphTint, GridWriter, PendingCells, TerminalGrid};
 
     const STYLES: [LineStyle; 3] = [LineStyle::Single, LineStyle::Double, LineStyle::Heavy];
+
+    #[test]
+    fn set_background_changes_only_the_background_and_reports_the_grid_edge() {
+        let mut canvas = GridCanvas::new(2, 1, Cell::new('K', Color::WHITE, Color::BLACK));
+        let tint = Color::srgba(0.2, 0.8, 0.2, 0.5);
+        assert!(canvas.set_background(IVec2::new(1, 0), tint));
+        assert_eq!(
+            canvas.get(IVec2::new(1, 0)),
+            Some(&Cell::new('K', Color::WHITE, tint))
+        );
+        assert_eq!(
+            canvas.get(IVec2::ZERO),
+            Some(&Cell::new('K', Color::WHITE, Color::BLACK))
+        );
+        assert!(!canvas.set_background(IVec2::new(2, 0), tint));
+        assert!(!canvas.set_background(IVec2::new(-1, 0), tint));
+    }
 
     #[test]
     fn a_rectangle_converts_to_and_from_a_position_and_a_size() {

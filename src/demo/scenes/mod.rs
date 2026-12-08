@@ -4,6 +4,7 @@
 mod atlas_stress;
 mod camera_framing;
 mod cell_effects;
+mod chess_board;
 mod color_gradients;
 mod color_keyed_sheets;
 mod crossings;
@@ -115,5 +116,6 @@ impl Plugin for ScenesPlugin {
         fit_to_window::register(app);
         file_browser::register(app);
         piece_effects::register(app);
+        chess_board::register(app);
     }
 }

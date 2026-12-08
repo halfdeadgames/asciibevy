@@ -197,6 +197,36 @@ impl StyledText {
         text.replace('[', "[[")
     }
 
+    /// Adds `line` after this text on a new line, keeping the highlights and pauses of both: the
+    /// line's are moved to where its characters now are. No line break is added when this text is
+    /// empty. An empty `line` pushed onto a text that is not empty adds a blank line. A problem of
+    /// `line` keeps the position it had in its own markup.
+    ///
+    /// ```ignore
+    /// let mut log = StyledText::new("[red]Goblin[/red] attacks");
+    /// log.push_line(&StyledText::new("[yellow]12[/yellow] damage"));
+    /// ```
+    pub fn push_line(&mut self, line: &Self) {
+        let offset = if self.plain_text.is_empty() {
+            0
+        } else {
+            self.plain_text.push('\n');
+            self.plain_text.chars().count()
+        };
+        self.plain_text.push_str(&line.plain_text);
+        self.highlights.extend(
+            line.highlights
+                .iter()
+                .map(|highlight| highlight.shifted(offset)),
+        );
+        self.pauses.extend(
+            line.pauses
+                .iter()
+                .map(|(index, seconds)| (index + offset, *seconds)),
+        );
+        self.problems.extend(line.problems.iter().cloned());
+    }
+
     /// The text without its tags. Tags that were not understood are still in it.
     pub fn plain_text(&self) -> &str {
         &self.plain_text
