@@ -85,7 +85,7 @@ impl CellPaint {
     }
 
     /// A paint that names nothing. `Default` is the same, but this one works in const code.
-    const fn unset() -> Self {
+    pub(super) const fn unset() -> Self {
         Self {
             foreground: None,
             background: None,

@@ -175,10 +175,12 @@ pub enum DemoScene {
     PieceEffects,
     /// An 8 by 8 chess board whose pieces slide, capture, and fill a captured list.
     ChessBoard,
+    /// A dialogue box whose framed text types itself out, then a blinking prompt and two choices.
+    DialogueBox,
 }
 
 impl DemoScene {
-    const ALL: [Self; 44] = [
+    const ALL: [Self; 45] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -223,6 +225,7 @@ impl DemoScene {
         Self::FileBrowser,
         Self::PieceEffects,
         Self::ChessBoard,
+        Self::DialogueBox,
     ];
 }
 
@@ -459,6 +462,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Wrapped text", DemoScene::WrappedTextPage),
                 scene("Scrolling journal", DemoScene::ScrollingJournal),
                 scene("File browser", DemoScene::FileBrowser),
+                scene("Dialogue box", DemoScene::DialogueBox),
             ],
         },
         MenuNode {

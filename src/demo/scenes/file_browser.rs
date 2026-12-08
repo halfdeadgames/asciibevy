@@ -38,7 +38,7 @@
 //! - The old scene's health bar is gone: with one font and no art layer it had nothing to do in a
 //!   file browser.
 
-use asciibevy::{TweenClock, ZoneShape, prelude::*, save_state::SaveStateAppExt};
+use asciibevy::{TweenClock, prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     input::{
         ButtonState,
@@ -518,11 +518,6 @@ fn scroll_pane(on: On<CellScrolled>, mut panes: Query<&mut ListView, With<Pane>>
     list.scroll_by(wheel_rows(on.unit, on.y));
 }
 
-/// The list row under `cell` of a pane whose own grid is `area`, inside its frame.
-fn clicked_index(area: CellRectangle, list: &ListView, cell: IVec2) -> Option<usize> {
-    area.inset(1).row_of(cell).and_then(|row| list.row_at(row))
-}
-
 /// Selects the clicked row and gives its pane the keys.
 fn select_clicked_row(
     on: On<CellClicked>,
@@ -534,7 +529,7 @@ fn select_clicked_row(
     let Ok((grid, mut list)) = panes.get_mut(on.layer) else {
         return;
     };
-    let Some(index) = clicked_index(grid.area(), &list, on.cell) else {
+    let Some(index) = list.row_at_cell(grid.area().inset(1), on.cell) else {
         return;
     };
     list.select(index);
@@ -594,9 +589,8 @@ fn layout_panels(
     }
     status_bar.set_if_neq(Panel::new(layout.status_bar));
     caret_layer.set_if_neq(Panel::new(layout.rename_field));
-    let shape = ZoneShape::Rectangle(layout.prompt);
-    if prompt_zone.shape() != shape {
-        prompt_zone.set_shape(shape);
+    if prompt_zone.shape() != layout.prompt.into() {
+        prompt_zone.set_shape(layout.prompt);
     }
 }
 
@@ -720,9 +714,8 @@ fn place_caret_zone(
     } else {
         CellRectangle::new(0, 0, 0, 0)
     };
-    let shape = ZoneShape::Rectangle(rectangle);
-    if zone.shape() != shape {
-        zone.set_shape(shape);
+    if zone.shape() != rectangle.into() {
+        zone.set_shape(rectangle);
     }
     if keys.get_just_pressed().next().is_some() {
         zone.set_start_seconds(clock.elapsed_seconds());
@@ -842,15 +835,15 @@ mod tests {
     fn a_click_picks_the_row_inside_the_frame() {
         let mut list = list_of(30, 4);
         list.scroll_by(5);
-        let area = CellRectangle::new(0, 0, 20, 6);
-        assert_eq!(clicked_index(area, &list, IVec2::new(3, 1)), Some(5));
-        assert_eq!(clicked_index(area, &list, IVec2::new(3, 4)), Some(8));
+        let area = CellRectangle::new(0, 0, 20, 6).inset(1);
+        assert_eq!(list.row_at_cell(area, IVec2::new(3, 1)), Some(5));
+        assert_eq!(list.row_at_cell(area, IVec2::new(3, 4)), Some(8));
         // The frame, the cell under the last row, and cells outside the pane pick nothing.
-        assert_eq!(clicked_index(area, &list, IVec2::new(3, 0)), None);
-        assert_eq!(clicked_index(area, &list, IVec2::new(0, 2)), None);
-        assert_eq!(clicked_index(area, &list, IVec2::new(19, 2)), None);
-        assert_eq!(clicked_index(area, &list, IVec2::new(3, 5)), None);
-        assert_eq!(clicked_index(area, &list, IVec2::new(25, 2)), None);
+        assert_eq!(list.row_at_cell(area, IVec2::new(3, 0)), None);
+        assert_eq!(list.row_at_cell(area, IVec2::new(0, 2)), None);
+        assert_eq!(list.row_at_cell(area, IVec2::new(19, 2)), None);
+        assert_eq!(list.row_at_cell(area, IVec2::new(3, 5)), None);
+        assert_eq!(list.row_at_cell(area, IVec2::new(25, 2)), None);
     }
 
     #[test]

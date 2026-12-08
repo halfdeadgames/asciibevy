@@ -903,9 +903,10 @@ impl CellEffectZone {
         self.order = order;
     }
 
-    /// Replaces the covered cells.
-    pub const fn set_shape(&mut self, shape: ZoneShape) {
-        self.shape = shape;
+    /// Replaces the covered cells. `shape` is a [`ZoneShape`] or a [`CellRectangle`], as for
+    /// [`new`](Self::new).
+    pub fn set_shape(&mut self, shape: impl Into<ZoneShape>) {
+        self.shape = shape.into();
     }
 
     /// Replaces the effects.

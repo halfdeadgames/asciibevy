@@ -8,6 +8,7 @@ mod chess_board;
 mod color_gradients;
 mod color_keyed_sheets;
 mod crossings;
+mod dialogue_box;
 mod drop_shadows;
 mod eighth_block_bars;
 mod fallback_sheet;
@@ -117,5 +118,6 @@ impl Plugin for ScenesPlugin {
         file_browser::register(app);
         piece_effects::register(app);
         chess_board::register(app);
+        dialogue_box::register(app);
     }
 }

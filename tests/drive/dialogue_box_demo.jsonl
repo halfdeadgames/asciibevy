@@ -1,0 +1,50 @@
+{"command":"wait_until_drawn"}
+{"command":"wait_until","check":"fonts_loaded","timeout_seconds":10}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"resize","width":1280,"height":720}
+{"command":"wait_frames","frames":10}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":12,"column":1,"length":14},"equals":"> Dialogue box"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":20}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":27},"equals":"Demos > Text > Dialogue box"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box text","row":1,"column":1,"length":4},"equals":"Mira"}
+{"command":"screenshot","path":"screenshots/dialogue-box/01-mid-reveal.png"}
+{"command":"wait_frames","frames":100}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box text","row":1,"column":1,"length":4},"equals":"Mira"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box text","row":2,"column":1,"length":20},"equals":"The lantern is gone."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box choices","row":0,"column":0,"length":11},"equals":"press a key"}
+{"command":"screenshot","path":"screenshots/dialogue-box/02-prompt.png"}
+{"command":"key_tap","key":"KeyA"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box choices","row":0,"column":0,"length":23},"equals":"> Ask about the lantern"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box choices","row":1,"column":0,"length":7},"equals":"  Leave"}
+{"command":"screenshot","path":"screenshots/dialogue-box/03-choices.png"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/dialogue-box/04-second-choice.png"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box choices","row":0,"column":0,"length":16},"equals":"You chose: Leave"}
+{"command":"screenshot","path":"screenshots/dialogue-box/05-chosen.png"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":20}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box choices","row":0,"column":0,"length":16},"equals":"                "}
+{"command":"screenshot","path":"screenshots/dialogue-box/06-replay.png"}
+{"command":"quit"}

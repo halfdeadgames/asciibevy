@@ -7,8 +7,9 @@
 use bevy::{ecs::entity::EntityHashSet, prelude::*};
 
 use super::{
-    CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, StyledText,
-    StyledTextParser, TerminalGrid, TextPaint, TextStyles, WrapLayout, WrapRules,
+    CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, Panel,
+    StyledText, StyledTextParser, TerminalGrid, TextPaint, TextStyles, WrapLayout, WrapRules,
+    panel::{content_area, draw_panel_frame},
 };
 
 /// The text given to [`WrappedText::new`] and [`WrappedText::set_text`]: markup that the game's
@@ -81,6 +82,10 @@ pub enum WrappedTextSystems {
 /// Text that wraps to its grid layer and draws itself. It owns the whole layer: every redraw
 /// clears the layer first, so drawing that other code does on the same layer is wiped. Put other
 /// drawing on other layers of the stack.
+///
+/// On a layer whose [`Panel`] has a frame (see [`Panel::with_frame`]), the text wraps and pages in
+/// the cells inside the frame, and the frame is drawn on the edge cells after each redraw.
+/// [`visible_line_count`](Self::visible_line_count) then counts the rows inside the frame.
 ///
 /// It redraws when its text, rules, paint, first line, or visible-character count changes, or
 /// when the layer changes size, and not every frame. By default the rules are
@@ -402,8 +407,9 @@ impl WrappedText {
         }
     }
 
-    /// How many wrapped lines fit in the layer: its height in rows. It is 0 until the first layout
-    /// pass (after spawning, the next run of [`WrappedTextSystems::Layout`]).
+    /// How many wrapped lines fit in the layer: its height in rows, or two fewer inside the frame
+    /// of a framed [`Panel`]. It is 0 until the first layout pass (after spawning, the next run of
+    /// [`WrappedTextSystems::Layout`]).
     pub const fn visible_line_count(&self) -> usize {
         self.layer_size.y as usize
     }
@@ -470,15 +476,35 @@ fn parse_wrapped_text_markup(mut parser: StyledTextParser, mut texts: Query<&mut
     }
 }
 
-/// Wraps again when the text, the rules, or the layer width changed, and notes the layer size.
-fn lay_out_wrapped_text(mut texts: Query<(&mut WrappedText, &TerminalGrid)>) {
-    for (mut wrapped, grid) in &mut texts {
+/// What the layout pass reads and writes on a text layer: the text, its grid, and the panel whose
+/// frame the text fits inside.
+type WrappedTextLayoutData = (
+    &'static mut WrappedText,
+    &'static TerminalGrid,
+    Option<Ref<'static, Panel>>,
+);
+
+/// Wraps again when the text, the rules, or the content width changed, and notes the content size:
+/// the layer's size, or the size inside the frame of its [`Panel`].
+fn lay_out_wrapped_text(mut texts: Query<WrappedTextLayoutData>) {
+    for (mut wrapped, grid, panel) in &mut texts {
         // The flags are internal bookkeeping, so they must not count as a change of the component.
         let wrapped = wrapped.bypass_change_detection();
-        let size = UVec2::new(grid.width(), grid.height());
-        // A panel layer is 0 cells wide until its first sizing pass; laying out at the minimum
-        // width of 1 would run a pointless hyphenation pass. Wait, keeping the pending flags.
+        // A restyled or removed frame moves no cell of the content, but the frame must be redrawn.
+        if panel.as_ref().is_some_and(DetectChanges::is_changed) {
+            wrapped.needs_draw = true;
+        }
+        let area = CellRectangle::new(0, 0, grid.width(), grid.height());
+        let size = content_area(panel.as_deref(), area).size();
         if size.x == 0 {
+            // A framed layer so narrow that nothing is left inside still draws its frame: note the
+            // empty content size and skip only the wrap, which runs when the width returns.
+            if grid.width() > 0 && size != wrapped.layer_size {
+                wrapped.layer_size = size;
+                wrapped.needs_draw = true;
+            }
+            // A panel layer is 0 cells wide until its first sizing pass; laying out at the minimum
+            // width of 1 would run a pointless hyphenation pass. Wait, keeping the pending flags.
             continue;
         }
         if size == wrapped.layer_size && !wrapped.needs_layout {
@@ -491,7 +517,12 @@ fn lay_out_wrapped_text(mut texts: Query<(&mut WrappedText, &TerminalGrid)>) {
                 rules,
                 ..
             } = &mut *wrapped;
-            layout.lay_out_for(grid, text.plain_text(), rules);
+            // Fill rules wrap at the content width; the grid still decides how wide characters count.
+            let rules = rules.clone().resolved_in(size.x);
+            layout.lay_out(
+                text.plain_text(),
+                &rules.with_wide_characters(grid.wide_characters()),
+            );
             wrapped.needs_layout = false;
         }
         wrapped.layer_size = size;
@@ -499,20 +530,26 @@ fn lay_out_wrapped_text(mut texts: Query<(&mut WrappedText, &TerminalGrid)>) {
     }
 }
 
-/// Clears the layer and draws the visible lines when anything that shows changed.
-fn draw_wrapped_text(mut texts: Query<(&mut WrappedText, GridWriter)>) {
-    for (mut wrapped, mut writer) in &mut texts {
+/// What the draw system reads and writes on a text layer: the text, its grid writer, and its panel.
+type WrappedTextDrawData = (&'static mut WrappedText, GridWriter, Option<&'static Panel>);
+
+/// Clears the layer, draws the visible lines, and draws the panel's frame over them, when anything
+/// that shows changed.
+fn draw_wrapped_text(mut texts: Query<WrappedTextDrawData>) {
+    for (mut wrapped, mut writer, panel) in &mut texts {
         let wrapped = wrapped.bypass_change_detection();
         if !wrapped.needs_draw {
             continue;
         }
         wrapped.needs_draw = false;
         let clear = CellPaint::new(Color::WHITE, Color::NONE);
-        let area = CellRectangle::new(0, 0, writer.width(), writer.height());
+        let area = writer.area();
         writer.fill_rectangle(area, ' ', clear);
-        // Lines above the layer's top row fall off the grid, which the writers skip.
-        let top = -i32::try_from(wrapped.first_line).unwrap_or(i32::MAX);
-        let position = IVec2::new(0, top);
+        let content = content_area(panel, area);
+        // Lines above the content's top row fall off the grid or onto the frame's cells, which
+        // the frame drawing blanks again.
+        let top = content.top() - i32::try_from(wrapped.first_line).unwrap_or(i32::MAX);
+        let position = IVec2::new(content.left(), top);
         let paint = wrapped.text.paint(wrapped.paint.clone());
         match wrapped.visible_characters {
             None => writer.write_wrapped_text(position, &wrapped.layout, paint),
@@ -520,6 +557,7 @@ fn draw_wrapped_text(mut texts: Query<(&mut WrappedText, GridWriter)>) {
                 writer.write_revealed_wrapped_text(position, &wrapped.layout, paint, count);
             }
         }
+        draw_panel_frame(panel, &mut writer);
     }
 }
 
@@ -563,8 +601,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::terminal::{Cell, GridCanvas};
-
+    use crate::terminal::{Cell, GridCanvas, LineStyle};
     #[derive(Component)]
     struct Journal;
 
@@ -971,6 +1008,166 @@ mod tests {
         assert_eq!(text.text_revision(), 1);
         text.set_first_line(1);
         assert_eq!(text.text_revision(), 1);
+    }
+
+    fn app_with_panel_layer(
+        columns: u32,
+        rows: u32,
+        panel: Panel,
+        text: WrappedText,
+    ) -> (App, Entity) {
+        let mut app = App::new();
+        add_wrapped_text_systems(&mut app);
+        let canvas = GridCanvas::new(columns, rows, Cell::default());
+        let layer = app
+            .world_mut()
+            .spawn((Journal, TerminalGrid::from(canvas), panel, text))
+            .id();
+        (app, layer)
+    }
+
+    fn glyph_at(app: &App, layer: Entity, x: i32, y: i32) -> Option<char> {
+        app.world()
+            .get::<TerminalGrid>(layer)
+            .and_then(|grid| grid.get(IVec2::new(x, y)))
+            .map(|cell| cell.glyph())
+    }
+
+    fn resize_layer(app: &mut App, columns: u32, rows: u32) {
+        let resized = move |mut writers: Query<GridWriter>| {
+            for mut writer in &mut writers {
+                writer.resize(columns, rows, Cell::default());
+            }
+        };
+        app.world_mut()
+            .run_system_once(resized)
+            .expect("the resize system runs");
+    }
+
+    fn framed(columns: u32, rows: u32) -> Panel {
+        let area = CellRectangle::new(0, 0, columns, rows);
+        Panel::new(area).with_frame(LineStyle::Double)
+    }
+
+    #[test]
+    fn a_framed_panel_draws_its_frame_and_starts_the_text_inside_it() {
+        let text = WrappedText::new("aaa bbb ccc ddd");
+        let (mut app, layer) = app_with_panel_layer(10, 5, framed(10, 5), text);
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some('╔'));
+        assert_eq!(glyph_at(&app, layer, 9, 0), Some('╗'));
+        assert_eq!(glyph_at(&app, layer, 0, 4), Some('╚'));
+        assert_eq!(glyph_at(&app, layer, 9, 4), Some('╝'));
+        assert_eq!(glyph_at(&app, layer, 5, 0), Some('═'));
+        assert_eq!(glyph_at(&app, layer, 0, 2), Some('║'));
+        // The text wraps at the inner width of 8 and starts at cell 1, 1.
+        assert_eq!(row_text(&app, layer, 1, 10), "║aaa bbb ║");
+        assert_eq!(row_text(&app, layer, 2, 10), "║ccc ddd ║");
+        assert_eq!(wrapped(&app, layer).visible_line_count(), 3);
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 2);
+    }
+
+    #[test]
+    fn resizing_a_framed_panel_draws_the_frame_again_at_the_new_edge() {
+        let text = WrappedText::new("aaa bbb ccc ddd");
+        let (mut app, layer) = app_with_panel_layer(10, 5, framed(10, 5), text);
+        app.update();
+        resize_layer(&mut app, 6, 4);
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 5, 3), Some('╝'));
+        assert_eq!(glyph_at(&app, layer, 5, 0), Some('╗'));
+        // Inner width 4 now: "aaa", "bbb", and a page of 2 rows.
+        assert_eq!(row_text(&app, layer, 1, 6), "║aaa ║");
+        assert_eq!(wrapped(&app, layer).visible_line_count(), 2);
+    }
+
+    #[test]
+    fn a_frame_paint_colors_the_frame_cells() {
+        let gold = Color::from(bevy::color::palettes::css::GOLD);
+        let panel = framed(6, 4).with_frame_paint(CellPaint::foreground(gold));
+        let (mut app, layer) = app_with_panel_layer(6, 4, panel, WrappedText::new("ab"));
+        app.update();
+        let grid = app
+            .world()
+            .get::<TerminalGrid>(layer)
+            .expect("the layer has a grid");
+        for position in [IVec2::new(0, 0), IVec2::new(3, 0), IVec2::new(5, 2)] {
+            let cell = grid.get(position).expect("the cell exists");
+            assert_eq!(cell.foreground(), gold, "{position}");
+        }
+        // The text inside keeps its own color.
+        let text_cell = grid.get(IVec2::new(1, 1)).expect("the cell exists");
+        assert_eq!(text_cell.foreground(), Color::WHITE);
+    }
+
+    #[test]
+    fn a_framed_layer_with_no_room_inside_still_draws_its_frame() {
+        let (mut app, layer) = app_with_panel_layer(2, 3, framed(2, 3), WrappedText::new("ab"));
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some('╔'));
+        assert_eq!(glyph_at(&app, layer, 1, 2), Some('╝'));
+        // Shrinking a roomy layer to two columns draws the frame at the new edge too.
+        let (mut app, layer) = app_with_panel_layer(6, 3, framed(6, 3), WrappedText::new("ab"));
+        app.update();
+        resize_layer(&mut app, 2, 3);
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 1, 0), Some('╗'));
+        assert_eq!(glyph_at(&app, layer, 1, 2), Some('╝'));
+    }
+
+    #[test]
+    fn a_framed_two_by_two_layer_draws_its_four_corners() {
+        // New text starts with `needs_draw` set, so the first pass draws even though the content
+        // size equals the stored zero size.
+        let (mut app, layer) = app_with_panel_layer(2, 2, framed(2, 2), WrappedText::new("ab"));
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some('╔'));
+        assert_eq!(glyph_at(&app, layer, 1, 0), Some('╗'));
+        assert_eq!(glyph_at(&app, layer, 0, 1), Some('╚'));
+        assert_eq!(glyph_at(&app, layer, 1, 1), Some('╝'));
+    }
+
+    #[test]
+    fn a_panel_without_a_frame_draws_text_from_the_corner_as_before() {
+        let panel = Panel::new(CellRectangle::new(0, 0, 7, 4));
+        let (mut app, layer) = app_with_panel_layer(7, 4, panel, WrappedText::new("aaa bbb ccc"));
+        app.update();
+        assert_eq!(row_text(&app, layer, 0, 7), "aaa bbb");
+        assert_eq!(row_text(&app, layer, 1, 3), "ccc");
+        assert_eq!(wrapped(&app, layer).visible_line_count(), 4);
+    }
+
+    #[test]
+    fn changing_the_frame_style_redraws_the_frame() {
+        let text = WrappedText::new("ab");
+        let (mut app, layer) = app_with_panel_layer(6, 4, framed(6, 4), text);
+        app.update();
+        let mut panel = app
+            .world_mut()
+            .get_mut::<Panel>(layer)
+            .expect("the layer has a panel");
+        panel.set_frame(Some(LineStyle::Single));
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some('┌'));
+        let mut panel = app
+            .world_mut()
+            .get_mut::<Panel>(layer)
+            .expect("the layer has a panel");
+        panel.set_frame(None);
+        app.update();
+        assert_eq!(row_text(&app, layer, 0, 2), "ab");
+    }
+
+    #[test]
+    fn text_scrolled_past_the_frame_never_leaves_glyphs_on_it() {
+        let text = WrappedText::new("aaa bbb ccc ddd").with_first_line(1);
+        let (mut app, layer) = app_with_panel_layer(5, 4, framed(5, 4), text);
+        app.update();
+        // Inner width 3, so four lines; the first drawn line is "bbb" on row 1.
+        assert_eq!(row_text(&app, layer, 0, 5), "╔═══╗");
+        assert_eq!(row_text(&app, layer, 1, 5), "║bbb║");
+        assert_eq!(row_text(&app, layer, 2, 5), "║ccc║");
+        assert_eq!(row_text(&app, layer, 3, 5), "╚═══╝");
     }
 
     #[test]

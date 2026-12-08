@@ -18,7 +18,7 @@
 
 use std::{collections::HashMap, ops::Range, sync::Once};
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{color::palettes::css::GOLD, ecs::system::SystemParam, prelude::*};
 
 use super::{
     cell_effects::{CellEffectRegistry, CellEffects},
@@ -36,6 +36,7 @@ const EFFECT_TAG: &str = "effect";
 const GRADIENT_TAG: &str = "gradient";
 const UNDERLINE_TAG: &str = "underline";
 const STRIKETHROUGH_TAG: &str = "strikethrough";
+const HIGHLIGHT_TAG: &str = "highlight";
 
 /// What was wrong with a tag that stayed in the text as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +117,7 @@ impl MarkupProblem {
 /// | `[gradient=VALUE VALUE ... target=PART]...[/gradient]` | colors fading over the span |
 /// | `[underline]...[/underline]` | an underline under the glyphs |
 /// | `[strikethrough]...[/strikethrough]` | a line through the glyphs |
+/// | `[highlight]...[/highlight]` | black glyphs on a gold background |
 /// | `[NAME]...[/NAME]` | a named style (its colors and decorations), else a color name |
 /// | `[wait=SECONDS]` | a typewriter pause at that spot; no closing tag |
 /// | `[effect=NAME P=V ...]...[/effect]` | a per-cell effect; only with a [`StyledTextParser`] |
@@ -145,7 +147,8 @@ impl MarkupProblem {
 /// paint's, so `[underline]` inside `[strikethrough]` gives both. A style with such a name that a
 /// [`TextStyles`] holds wins over the built-in tag, like a style beats a color name. Where tags
 /// overlap, the inner one applies last: each removes its decorations, then adds its own. A named
-/// style whose paint removes a decoration cancels it from the tags around it.
+/// style whose paint removes a decoration cancels it from the tags around it. A style named
+/// `highlight` that a [`TextStyles`] holds also wins over the built-in `[highlight]` tag.
 ///
 /// A `VALUE` is a color name or hex `#rgb`, `#rrggbb`, or `#rrggbbaa`. Names ignore case, spaces,
 /// underscores, and hyphens, so `Alice Blue`, `alice_blue`, and `ALICEBLUE` are the same. A lone
@@ -712,6 +715,13 @@ impl Parser<'_> {
             self.open_tag(key, HighlightChange::style(CellStyle::UNDERLINE));
         } else if key == STRIKETHROUGH_TAG {
             self.open_tag(key, HighlightChange::style(CellStyle::STRIKETHROUGH));
+        } else if key == HIGHLIGHT_TAG {
+            let change = HighlightChange {
+                foreground: Some(Color::BLACK),
+                background: Some(Color::from(GOLD)),
+                ..HighlightChange::default()
+            };
+            self.open_tag(key, change);
         } else if let Some(color) = self.styles.color_for_key(key) {
             self.open_tag(key, HighlightChange::foreground(color));
         } else {
@@ -1248,6 +1258,28 @@ mod tests {
                 .and_then(TextHighlight::foreground),
             Some(Color::BLACK)
         );
+    }
+
+    #[test]
+    fn the_built_in_highlight_tag_is_black_on_gold() {
+        let text = StyledText::new("The [highlight]lantern[/highlight] is");
+        assert!(text.problems().is_empty());
+        assert_eq!(text.plain_text(), "The lantern is");
+        let highlight = text.highlights().first().expect("one highlight");
+        assert_eq!(highlight.characters(), &(4..11));
+        assert_eq!(highlight.foreground(), Some(Color::BLACK));
+        assert_eq!(highlight.background(), Some(Color::from(GOLD)));
+    }
+
+    #[test]
+    fn a_user_style_named_highlight_wins_over_the_built_in_tag() {
+        let mut styles = TextStyles::default();
+        let paint = CellPaint::new(Color::WHITE, Color::srgb(0.0, 0.0, 1.0));
+        styles.add("Highlight", paint);
+        let text = styles.parse("[highlight]a[/highlight]");
+        let highlight = text.highlights().first().expect("one highlight");
+        assert_eq!(highlight.foreground(), Some(Color::WHITE));
+        assert_eq!(highlight.background(), Some(Color::srgb(0.0, 0.0, 1.0)));
     }
 
     #[test]

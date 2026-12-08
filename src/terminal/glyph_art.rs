@@ -13,7 +13,8 @@ use bevy::{
 };
 
 use super::{
-    Cell, CellPaint, CellRectangle, DrawTarget, FontStatus, GlyphFonts, GridFont, GridWriter,
+    Cell, CellPaint, DrawTarget, FontStatus, GlyphFonts, GridFont, GridWriter, Panel,
+    panel::{content_area, draw_panel_frame},
 };
 
 const UPPER_HALF_BLOCK: char = '\u{2580}';
@@ -82,7 +83,8 @@ struct Warned {
 }
 
 /// An image that draws itself on its grid layer with half-block glyphs. It owns the whole layer:
-/// every redraw clears the layer first.
+/// every redraw clears the layer first. On a layer whose [`Panel`] has a frame, the art fits the
+/// cells inside the frame, and the frame is drawn over the edge cells after each redraw.
 ///
 /// Pixels with an alpha below the threshold (128 unless changed with
 /// [`with_alpha_threshold`](Self::with_alpha_threshold)) are transparent: the cell half stays
@@ -431,9 +433,18 @@ fn warn_once(flag: &mut bool, message: &str) {
     }
 }
 
+/// What the draw system reads and writes on an art layer: the art, its grid writer, its font, and
+/// the panel whose frame it fits inside.
+type GlyphArtLayerData = (
+    &'static mut GlyphArt,
+    GridWriter,
+    Option<&'static GridFont>,
+    Option<Ref<'static, Panel>>,
+);
+
 /// Clears each art layer and draws the image when anything that shows changed.
 fn draw_glyph_art(
-    mut arts: Query<(&mut GlyphArt, GridWriter, Option<&GridFont>)>,
+    mut arts: Query<GlyphArtLayerData>,
     images: Res<Assets<Image>>,
     fonts: Res<GlyphFonts>,
     asset_server: Res<AssetServer>,
@@ -446,12 +457,18 @@ fn draw_glyph_art(
             _ => None,
         })
         .collect();
-    for (mut art, mut writer, font) in &mut arts {
+    for (mut art, mut writer, font, panel) in &mut arts {
         let art = art.bypass_change_detection();
         let ArtSource::Handle(handle) = art.source.clone() else {
             continue;
         };
-        let layer_size = UVec2::new(writer.width(), writer.height());
+        let area = writer.area();
+        let content = content_area(panel.as_deref(), area);
+        // The art fits the cells inside the frame of a framed panel.
+        let layer_size = content.size();
+        if panel.as_ref().is_some_and(DetectChanges::is_changed) {
+            art.needs_draw = true;
+        }
         let mut font_failed = false;
         let layer_font = read_layer_font(&fonts, font, &mut font_failed);
         if font_failed {
@@ -511,7 +528,7 @@ fn draw_glyph_art(
         };
         let clear = Cell::new(' ', Color::WHITE, Color::NONE);
         writer.fill_rectangle(
-            CellRectangle::new(0, 0, layer_size.x, layer_size.y),
+            area,
             clear.glyph(),
             CellPaint::new(clear.foreground(), clear.background()),
         );
@@ -529,11 +546,15 @@ fn draw_glyph_art(
                     visible_pixel(image, source, art.alpha_threshold)
                 };
                 if let Some(cell) = art_cell(pixel(0), pixel(1), support) {
-                    let position = IVec2::new(column.cast_signed(), row.cast_signed());
+                    let position = IVec2::new(
+                        content.left() + column.cast_signed(),
+                        content.top() + row.cast_signed(),
+                    );
                     writer.set(position, cell);
                 }
             }
         }
+        draw_panel_frame(panel.as_deref(), &mut writer);
     }
 }
 

@@ -267,7 +267,11 @@ fn show_prompt(
     finished: On<TypewriterFinished>,
     mut labels: Query<GridWriter, With<JournalLabels>>,
 ) -> Result {
-    let mut layer = labels.single_mut()?;
+    // The observer is global, so it also hears the typewriters of other scenes, such as the
+    // Dialogue box; when this scene's labels are not there, the notice is not ours.
+    let Ok(mut layer) = labels.single_mut() else {
+        return Ok(());
+    };
     let prompt = if finished.last_page {
         "Press Space for the other entry"
     } else {

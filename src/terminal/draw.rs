@@ -325,7 +325,7 @@ fn position_on_grid(position: i64, limit: u32) -> Option<u32> {
 }
 
 /// The look of a drawn line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineStyle {
     /// Thin line: `─ │ ┌`.
     Single,

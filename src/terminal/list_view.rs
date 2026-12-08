@@ -3,6 +3,8 @@
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
 use bevy_save_state::SaveStateAppExt;
 
+use super::CellRectangle;
+
 /// Which rows of a long list show in a window, and which row is selected.
 ///
 /// It is only numbers: it holds no items and handles no input. Call its methods from your own key
@@ -199,6 +201,28 @@ impl ListView {
         (screen_row < self.visible_rows && index < self.row_count).then_some(index)
     }
 
+    /// The list index under a clicked `cell`, when the list is drawn in `area` (in the same cells
+    /// as `cell`, one row of the list per row of the rectangle, the top row first). `None` when the
+    /// cell lies outside the rectangle, or when the row has no item because the list ends before
+    /// it. It joins the rectangle test with [`row_at`](Self::row_at), so a click handler needs one
+    /// call.
+    ///
+    /// For a list inside a frame, pass the frame's inner rectangle.
+    ///
+    /// ```ignore
+    /// fn on_click(on: On<CellClicked>, mut lists: Query<(&TerminalGrid, &mut ListView)>) {
+    ///     if let Ok((grid, mut list)) = lists.get_mut(on.layer)
+    ///         && let Some(index) = list.row_at_cell(grid.area().inset(1), on.cell)
+    ///     {
+    ///         list.select(index);
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub fn row_at_cell(&self, area: CellRectangle, cell: IVec2) -> Option<usize> {
+        area.row_of(cell).and_then(|row| self.row_at(row))
+    }
+
     fn page_size(&self) -> usize {
         self.visible_rows.max(1)
     }
@@ -227,6 +251,31 @@ pub(super) fn add_list_view_support(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_finds_the_item_under_the_cell_inside_the_rectangle() {
+        let list = ListView::new(10, 4);
+        let area = CellRectangle::new(2, 3, 5, 4);
+        assert_eq!(list.row_at_cell(area, IVec2::new(2, 3)), Some(0));
+        assert_eq!(list.row_at_cell(area, IVec2::new(6, 6)), Some(3));
+        // Outside: left, right, above, and below.
+        assert_eq!(list.row_at_cell(area, IVec2::new(1, 4)), None);
+        assert_eq!(list.row_at_cell(area, IVec2::new(7, 4)), None);
+        assert_eq!(list.row_at_cell(area, IVec2::new(3, 2)), None);
+        assert_eq!(list.row_at_cell(area, IVec2::new(3, 7)), None);
+    }
+
+    #[test]
+    fn a_click_past_the_last_item_or_in_a_scrolled_list_maps_to_the_right_item() {
+        let short = ListView::new(2, 4);
+        let area = CellRectangle::new(0, 0, 5, 4);
+        assert_eq!(short.row_at_cell(area, IVec2::new(1, 1)), Some(1));
+        assert_eq!(short.row_at_cell(area, IVec2::new(1, 2)), None);
+        let mut scrolled = ListView::new(10, 4);
+        scrolled.scroll_by(5);
+        assert_eq!(scrolled.row_at_cell(area, IVec2::new(0, 0)), Some(5));
+        assert_eq!(scrolled.row_at_cell(area, IVec2::new(0, 3)), Some(8));
+    }
 
     #[test]
     fn the_default_view_is_an_empty_list_with_an_empty_window() {

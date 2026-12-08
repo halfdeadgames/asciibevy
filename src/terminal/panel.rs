@@ -11,8 +11,8 @@ use bevy::{
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    Cell, CellRectangle, DirtyCells, FontStatus, GlyphFonts, GridCanvas, GridFont, LayerBounds,
-    StackCellFont, TerminalGrid,
+    Cell, CellPaint, CellRectangle, DirtyCells, DrawTarget, FontStatus, GlyphFonts, GridCanvas,
+    GridFont, LayerBounds, LineStyle, StackCellFont, TerminalGrid,
     cell_layout::{CellUnits, refresh_grid_cell_sizes},
     font::LoadedFont,
     stack::{cells_for_pixel_size, place_stack_layers},
@@ -60,7 +60,7 @@ use super::{
 /// [`LayerPlacement`](super::LayerPlacement) on the same layer still works and adds its offset,
 /// zoom, and rotation on top of the panel's corner, as it does with bounds. Removing the `Panel`
 /// leaves the layer's grid size and bounds as they were.
-#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq)]
 #[reflect(Component, Default)]
 #[require(
     TerminalGrid = TerminalGrid::from(GridCanvas::new(0, 0, Cell::default())),
@@ -68,6 +68,8 @@ use super::{
 )]
 pub struct Panel {
     rectangle: CellRectangle,
+    frame: Option<LineStyle>,
+    frame_paint: CellPaint,
 }
 
 impl Default for Panel {
@@ -80,8 +82,82 @@ impl Default for Panel {
 
 impl Panel {
     /// A panel over `rectangle`, in stack cells: x right, y down from the stack's top-left corner.
+    /// It has no frame.
     pub const fn new(rectangle: CellRectangle) -> Self {
-        Self { rectangle }
+        Self {
+            rectangle,
+            frame: None,
+            frame_paint: CellPaint::unset(),
+        }
+    }
+
+    /// This panel with a frame of `style` on the edge cells of its layer.
+    ///
+    /// Content that draws itself on the layer ([`WrappedText`](super::WrappedText),
+    /// [`PagedText`](super::PagedText), [`TypewriterRun`](super::TypewriterRun), and
+    /// [`GlyphArt`](super::GlyphArt)) uses only the cells inside the frame: the layer's area
+    /// inset by 1, so wrap width, page height, and art fit follow the inner size. Your own
+    /// [`GridWriter`](super::GridWriter) calls on the layer see the whole layer; take the inner
+    /// cells from [`content_area`](Self::content_area).
+    ///
+    /// The library draws the frame last, every time the content redraws and whenever the panel is
+    /// resized, so it wins over anything you drew on the edge cells. By default the frame keeps the
+    /// colors of the cells under it (white glyphs, no background); set colors with
+    /// [`with_frame_paint`](Self::with_frame_paint). A panel without a frame behaves as it always
+    /// has.
+    ///
+    /// ```ignore
+    /// commands.spawn((
+    ///     Panel::new(CellRectangle::new(18, 30, 60, 12)).with_frame(LineStyle::Double),
+    ///     WrappedText::new("The [highlight]lantern[/highlight] is gone."),
+    /// ));
+    /// ```
+    #[must_use]
+    pub const fn with_frame(mut self, style: LineStyle) -> Self {
+        self.frame = Some(style);
+        self
+    }
+
+    /// This panel with the frame drawn in `paint`. It has no effect without a frame.
+    ///
+    /// ```ignore
+    /// Panel::new(rectangle)
+    ///     .with_frame(LineStyle::Double)
+    ///     .with_frame_paint(CellPaint::foreground(Color::from(GOLD)))
+    /// ```
+    #[must_use]
+    pub const fn with_frame_paint(mut self, paint: CellPaint) -> Self {
+        self.frame_paint = paint;
+        self
+    }
+
+    /// The paint of the frame. The default sets no colors.
+    pub const fn frame_paint(&self) -> CellPaint {
+        self.frame_paint
+    }
+
+    /// Replaces the paint of the frame; the content redraws and draws the frame again.
+    pub const fn set_frame_paint(&mut self, paint: CellPaint) {
+        self.frame_paint = paint;
+    }
+
+    /// The cells that self-drawing content may use on a layer whose whole area is `area`: all of
+    /// it, or one cell in from every edge when the panel has a frame. Use it to keep your own
+    /// drawing inside the frame. Pass the layer's `area()`.
+    #[must_use]
+    pub fn content_area(&self, area: CellRectangle) -> CellRectangle {
+        content_area(Some(self), area)
+    }
+
+    /// The frame style, or `None` for a panel without a frame.
+    pub const fn frame(&self) -> Option<LineStyle> {
+        self.frame
+    }
+
+    /// Replaces the frame: `Some(style)` adds or restyles it, `None` removes it. Self-drawing
+    /// content redraws with the new inner size.
+    pub const fn set_frame(&mut self, frame: Option<LineStyle>) {
+        self.frame = frame;
     }
 
     /// The rectangle in stack cells.
@@ -93,6 +169,40 @@ impl Panel {
     pub const fn set_rectangle(&mut self, rectangle: CellRectangle) {
         self.rectangle = rectangle;
     }
+}
+
+/// The cells that self-drawing content may use on a layer whose whole area is `area`: all of it,
+/// or one cell in from every edge when the layer's panel has a frame. Every content system that
+/// draws on a panel layer takes its size and origin from this, so they all agree.
+pub(super) fn content_area(panel: Option<&Panel>, area: CellRectangle) -> CellRectangle {
+    if panel.and_then(Panel::frame).is_some() {
+        area.inset(1)
+    } else {
+        area
+    }
+}
+
+/// Draws the panel's frame on the edge cells of the layer, if it has one: first blanks those
+/// cells, since content may have spilled onto them (lines of other pages, say), then draws the
+/// box. Call it last in every redraw of self-drawing content.
+pub(super) fn draw_panel_frame(panel: Option<&Panel>, target: &mut impl DrawTarget) {
+    let (Some(style), Some(panel)) = (panel.and_then(Panel::frame), panel) else {
+        return;
+    };
+    let area = target.area();
+    let size = area.size();
+    let last_column = size.x.cast_signed().saturating_sub(1);
+    let last_row = size.y.cast_signed().saturating_sub(1);
+    let blank = CellPaint::new(Color::WHITE, Color::NONE);
+    for edge in [
+        CellRectangle::new(0, 0, size.x, 1),
+        CellRectangle::new(0, last_row, size.x, 1),
+        CellRectangle::new(0, 0, 1, size.y),
+        CellRectangle::new(last_column, 0, 1, size.y),
+    ] {
+        target.fill_rectangle(edge, ' ', blank);
+    }
+    target.draw_box(area, style, panel.frame_paint());
 }
 
 /// The columns and rows of a layer whose cells are `layer_cell_size` pixels, when it covers
@@ -383,6 +493,32 @@ mod tests {
         app.update();
         // Outside a stack the unit is the layer's own cell size.
         assert_eq!(grid_size(&app, layer), Some(UVec2::new(3, 2)));
+    }
+
+    #[test]
+    fn a_frame_insets_the_content_area_by_one_cell() {
+        let area = CellRectangle::new(0, 0, 10, 5);
+        let plain = Panel::new(area);
+        assert_eq!(plain.frame(), None);
+        assert_eq!(content_area(Some(&plain), area), area);
+        assert_eq!(content_area(None, area), area);
+        assert_eq!(plain.content_area(area), area);
+        let with_frame = plain.with_frame(LineStyle::Single);
+        assert_eq!(with_frame.content_area(area), area.inset(1));
+        let painted = with_frame.with_frame_paint(CellPaint::foreground(Color::BLACK));
+        assert_eq!(painted.frame_paint(), CellPaint::foreground(Color::BLACK));
+        assert_eq!(plain.frame_paint(), CellPaint::default());
+        let mut framed = plain.with_frame(LineStyle::Double);
+        assert_eq!(framed.frame(), Some(LineStyle::Double));
+        assert_eq!(
+            content_area(Some(&framed), area),
+            CellRectangle::new(1, 1, 8, 3)
+        );
+        framed.set_frame(None);
+        assert_eq!(framed, plain);
+        let tiny = Panel::new(CellRectangle::new(0, 0, 2, 1)).with_frame(LineStyle::Single);
+        let inner = content_area(Some(&tiny), CellRectangle::new(0, 0, 2, 1));
+        assert_eq!(inner.size(), UVec2::ZERO);
     }
 
     #[test]

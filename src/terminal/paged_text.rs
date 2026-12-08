@@ -13,7 +13,8 @@ use super::{WrappedText, WrappedTextSystems};
 pub struct PagedTextSystems;
 
 /// Shows a [`WrappedText`] one page at a time. A page is as many wrapped lines as the layer has
-/// rows, so a layer of 10 rows shows lines 0 to 9, then lines 10 to 19, and so on. The
+/// rows (two fewer on a layer whose [`Panel`](super::Panel) has a frame, since the text stays
+/// inside it), so a layer of 10 rows shows lines 0 to 9, then lines 10 to 19, and so on. The
 /// component only holds the page number: the text stays in the `WrappedText` beside it, which this
 /// component requires.
 ///

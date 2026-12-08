@@ -2,7 +2,9 @@
 
 use bevy::prelude::*;
 
-use super::{PagedText, PagedTextSystems, TypewriterReveal, WrappedText, WrappedTextSystems};
+use super::{
+    PagedText, PagedTextSystems, TextPaintError, TypewriterReveal, WrappedText, WrappedTextSystems,
+};
 
 /// Ordering label for the system that advances every [`TypewriterRun`]. It runs in `Update`, after
 /// [`PagedTextSystems`] and before [`WrappedTextSystems::Draw`], so it sees this frame's layout and
@@ -129,6 +131,31 @@ impl TypewriterRun {
             done: false,
             started_for: None,
         }
+    }
+
+    /// A run that starts at time 0 and types `characters_per_second` characters each second,
+    /// with no pauses besides the `[wait=SECONDS]` tags of the text. It is
+    /// `TypewriterRun::new(TypewriterReveal::new(characters_per_second)?)`.
+    ///
+    /// ```no_run
+    /// use asciibevy::prelude::*;
+    /// use bevy::prelude::*;
+    ///
+    /// fn spawn(mut commands: Commands) -> Result {
+    ///     commands.spawn((
+    ///         WrappedText::new("The lantern is [wait=0.5]gone."),
+    ///         TypewriterRun::per_second(30.0)?,
+    ///     ));
+    ///     Ok(())
+    /// }
+    /// # fn main() {}
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`TextPaintError::InvalidSpeed`] when the speed is zero, negative, NaN, or
+    /// infinite.
+    pub fn per_second(characters_per_second: f32) -> Result<Self, TextPaintError> {
+        Ok(Self::new(TypewriterReveal::new(characters_per_second)?))
     }
 
     /// The speed and pauses of this run, without the pauses of the text's tags.
@@ -347,6 +374,20 @@ mod tests {
 
     // Five lines of three characters on two rows: pages start at characters 0, 8, and 16.
     const FIVE_LINES: &str = "aaa bbb ccc ddd eee";
+
+    #[test]
+    fn per_second_accepts_a_good_rate_and_rejects_the_others() {
+        assert!(TypewriterRun::per_second(30.0).is_ok());
+        for rate in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(
+                matches!(
+                    TypewriterRun::per_second(rate),
+                    Err(TextPaintError::InvalidSpeed { .. })
+                ),
+                "{rate}"
+            );
+        }
+    }
 
     #[test]
     fn the_text_types_out_with_game_time() -> Result {
