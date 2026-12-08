@@ -5,18 +5,14 @@
 //! Japanese, wrapped inside a framed area, and a title centered with
 //! [`DrawTarget::text_width_cells`]. W1 (widget library text field): a one-line field whose caret
 //! the Left and Right keys move by character, and a click on either half of a wide character
-//! puts the caret there, because picking reports the lead cell. The caret column comes from a
-//! [`WrapLayout`] built with the grid's own wide-character setting, so it follows the cells.
+//! puts the caret there, because picking reports the lead cell. The caret is a [`TextCaret`] built
+//! with the grid's own wide-character setting, so its column follows the cells.
 //!
 //! All words go on the text layer, which has twice as many columns as the drawing under it and
 //! uses Unifont's 8 by 16 cells with [`WideCharacters::TwoCells`]; the drawing holds only the
 //! frames.
 
-use std::fmt;
-
-use asciibevy::{
-    TrueTypeEdges, TrueTypeSettings, WrapAffinity, prelude::*, save_state::SaveStateAppExt,
-};
+use asciibevy::{TrueTypeEdges, TrueTypeSettings, prelude::*, save_state::SaveStateAppExt};
 use bevy::prelude::*;
 
 use crate::demo::{
@@ -63,34 +59,21 @@ const JOURNAL: &str =
 const FIELD_TEXT: &str = "Rain 雨 and 雪 snow";
 const HINT: &str = "Left and Right move the caret, or click a character in the field.";
 
-/// Where the caret of the text field is, as a byte offset into [`FIELD_TEXT`] on a character
-/// boundary. It sits on the text layer, which is saved, so a load puts the caret back.
-#[derive(Component, Reflect, Default, Debug, PartialEq, Eq)]
+/// The caret of the text field over [`FIELD_TEXT`]. It sits on the text layer, which is saved, so
+/// a load puts the caret back.
+#[derive(Component, Reflect, Debug, PartialEq)]
 #[reflect(Component, Default)]
 struct FieldCaret {
-    index: usize,
+    caret: TextCaret,
 }
 
-/// Why the scene could not place the caret.
-#[derive(Debug)]
-enum WideCharactersError {
-    CaretOutsideText,
-}
-
-impl fmt::Display for WideCharactersError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::CaretOutsideText => {
-                write!(
-                    formatter,
-                    "the caret is not on a character of the field text"
-                )
-            }
+impl Default for FieldCaret {
+    fn default() -> Self {
+        Self {
+            caret: TextCaret::new(FIELD_WIDTH).with_wide_characters(WideCharacters::TwoCells),
         }
     }
 }
-
-impl std::error::Error for WideCharactersError {}
 
 /// Registers the Unifont font and the wide characters scene.
 pub fn register(app: &mut App) {
@@ -113,6 +96,11 @@ pub fn register(app: &mut App) {
 fn spawn_wide_characters(mut commands: Commands) {
     let text = TextOverlay::from_text_font(UNIFONT, TEXT_COLUMNS_PER_ART_COLUMN, ART_COLUMNS, ROWS)
         .with_wide_characters(WideCharacters::TwoCells);
+    let text_font = text.font().clone();
+    let text_canvas = text.into_canvas();
+    let field_caret = FieldCaret {
+        caret: TextCaret::for_grid(&text_canvas, FIELD_WIDTH),
+    };
     let mut art = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
     art.draw_box(JOURNAL_BOX, LineStyle::Single, BORDER_PAINT);
     art.draw_box(FIELD_BOX, LineStyle::Single, BORDER_PAINT);
@@ -126,52 +114,21 @@ fn spawn_wide_characters(mut commands: Commands) {
             (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
             (
                 Name::new(format!("{NAME} text")),
-                text.into_layer(),
-                FieldCaret::default(),
+                TerminalGrid::from(text_canvas),
+                text_font,
+                field_caret,
             ),
         ],
     ));
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CaretMove {
-    Left,
-    Right,
-}
-
-/// The caret position after `caret_move`. At the first or last character the caret stays.
-fn moved_index(index: usize, caret_move: CaretMove) -> Result<usize, WideCharactersError> {
-    match caret_move {
-        CaretMove::Left => {
-            let before = FIELD_TEXT
-                .get(..index)
-                .ok_or(WideCharactersError::CaretOutsideText)?;
-            Ok(before
-                .char_indices()
-                .next_back()
-                .map_or(index, |(offset, _)| offset))
-        }
-        CaretMove::Right => {
-            let after = FIELD_TEXT
-                .get(index..)
-                .ok_or(WideCharactersError::CaretOutsideText)?;
-            Ok(after
-                .chars()
-                .next()
-                .map_or(index, |character| index + character.len_utf8()))
-        }
-    }
-}
-
 fn move_caret(keys: Res<ButtonInput<KeyCode>>, mut carets: Query<&mut FieldCaret>) -> Result {
-    let mut caret = carets.single_mut()?;
-    for (key, caret_move) in [
-        (KeyCode::ArrowLeft, CaretMove::Left),
-        (KeyCode::ArrowRight, CaretMove::Right),
-    ] {
-        if keys.just_pressed(key) {
-            caret.index = moved_index(caret.index, caret_move)?;
-        }
+    let mut field = carets.single_mut()?;
+    if keys.just_pressed(KeyCode::ArrowLeft) {
+        field.caret.move_left(FIELD_TEXT);
+    }
+    if keys.just_pressed(KeyCode::ArrowRight) {
+        field.caret.move_right(FIELD_TEXT);
     }
     Ok(())
 }
@@ -181,10 +138,10 @@ fn move_caret(keys: Res<ButtonInput<KeyCode>>, mut carets: Query<&mut FieldCaret
 fn place_caret_on_click(
     on: On<PointerClick>,
     pointer: GridPointer,
-    mut layers: Query<(&mut FieldCaret, &TerminalGrid)>,
+    mut layers: Query<&mut FieldCaret>,
 ) -> Result {
     // Clicks bubble up from every grid and its stack; only the text layer has a caret.
-    let Ok((mut caret, grid)) = layers.get_mut(on.entity) else {
+    let Ok(mut field_caret) = layers.get_mut(on.entity) else {
         return Ok(());
     };
     // A hit with no cell (the point is off the layer) places no caret.
@@ -194,22 +151,20 @@ fn place_caret_on_click(
     if cell.y != FIELD_POSITION.y {
         return Ok(());
     }
-    let mut field = WrapLayout::default();
-    field.lay_out_for(grid, FIELD_TEXT, &WrapRules::width(FIELD_WIDTH));
-    // A column with no character leaves the caret where it was.
-    if let Some(index) = field.index_at(0, cell.x - FIELD_POSITION.x) {
-        caret.index = index;
+    // A click left of the field places no caret.
+    if let Ok(column) = u32::try_from(cell.x - FIELD_POSITION.x) {
+        field_caret.caret.set_column(FIELD_TEXT, column);
     }
     Ok(())
 }
 
 fn draw_text(mut layers: Query<(&FieldCaret, GridWriter)>) -> Result {
-    let (caret, mut writer) = layers.single_mut()?;
-    draw_scene(&mut writer, caret.index)?;
+    let (field_caret, mut writer) = layers.single_mut()?;
+    draw_scene(&mut writer, &field_caret.caret);
     Ok(())
 }
 
-fn draw_scene(target: &mut impl DrawTarget, caret_index: usize) -> Result<(), WideCharactersError> {
+fn draw_scene(target: &mut impl DrawTarget, caret: &TextCaret) {
     let title_width = target.text_width_cells(TITLE);
     let title_x = (target.width().saturating_sub(title_width) / 2).cast_signed();
     target.write_truncated_text(
@@ -222,53 +177,64 @@ fn draw_scene(target: &mut impl DrawTarget, caret_index: usize) -> Result<(), Wi
     journal.lay_out_for(&*target, JOURNAL, &WrapRules::width(JOURNAL_WIDTH));
     target.write_wrapped_text(JOURNAL_POSITION, &journal, TEXT_PAINT);
 
-    let mut field = WrapLayout::default();
-    field.lay_out_for(&*target, FIELD_TEXT, &WrapRules::width(FIELD_WIDTH));
-    // Clear the whole field row first, so a caret drawn on an earlier frame never stays behind.
-    target.write_truncated_text(TextLine::new(FIELD_POSITION, FIELD_WIDTH), "", FIELD_PAINT);
-    target.write_wrapped_text(FIELD_POSITION, &field, FIELD_PAINT);
-    let (caret_column, caret_width) = field
-        .cells_of_index(caret_index, WrapAffinity::default())
-        .ok_or(WideCharactersError::CaretOutsideText)?;
-    // The layout gives the column and the width; the glyph is still needed to draw the character
-    // again under the caret. At the end of the text the caret sits on a blank cell.
+    // The window clears the whole field row, so a caret drawn on an earlier frame never stays.
+    let (visible_text, caret_column) = caret.view(FIELD_TEXT);
+    target.write_truncated_text(
+        TextLine::new(FIELD_POSITION, FIELD_WIDTH),
+        visible_text,
+        FIELD_PAINT,
+    );
+    // The glyph is needed to draw the character again under the caret. At the end of the text
+    // the caret sits on a blank cell.
     let caret_character = FIELD_TEXT
-        .get(caret_index..)
+        .get(caret.index()..)
         .and_then(|rest| rest.chars().next())
-        .unwrap_or(' ')
-        .to_string();
+        .map_or_else(|| " ".to_owned(), String::from);
+    let caret_width = target.text_width_cells(&caret_character);
     target.write_truncated_text(
         TextLine::new(
-            IVec2::new(FIELD_POSITION.x + caret_column, FIELD_POSITION.y),
+            IVec2::new(
+                FIELD_POSITION.x + caret_column.cast_signed(),
+                FIELD_POSITION.y,
+            ),
             caret_width,
         ),
         &caret_character,
         CARET_PAINT,
     );
 
-    let status = format!("Caret: byte {caret_index}, column {caret_column}");
+    let status = format!("Caret: byte {}, column {caret_column}", caret.index());
     target.write_truncated_text(
         TextLine::new(STATUS_POSITION, STATUS_WIDTH),
         &status,
         LABEL_PAINT,
     );
     target.write_truncated_text(TextLine::new(HINT_POSITION, HINT_WIDTH), HINT, LABEL_PAINT);
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn drawn(caret_index: usize) -> Result<GridCanvas, WideCharactersError> {
-        let mut canvas = GridCanvas::new(
+    fn empty_canvas() -> GridCanvas {
+        GridCanvas::new(
             ART_COLUMNS * TEXT_COLUMNS_PER_ART_COLUMN,
             ROWS,
             Cell::new(' ', Color::WHITE, Color::NONE),
         )
-        .with_wide_characters(WideCharacters::TwoCells);
-        draw_scene(&mut canvas, caret_index)?;
-        Ok(canvas)
+        .with_wide_characters(WideCharacters::TwoCells)
+    }
+
+    fn caret_at(caret_index: usize) -> TextCaret {
+        let mut caret = TextCaret::for_grid(&empty_canvas(), FIELD_WIDTH);
+        caret.set_index(FIELD_TEXT, caret_index);
+        caret
+    }
+
+    fn drawn(caret_index: usize) -> GridCanvas {
+        let mut canvas = empty_canvas();
+        draw_scene(&mut canvas, &caret_at(caret_index));
+        canvas
     }
 
     /// The glyphs of a row part, one per cell: a continuation cell reads as a space.
@@ -283,16 +249,15 @@ mod tests {
     }
 
     #[test]
-    fn the_title_is_centered_by_its_cell_width() -> Result<(), WideCharactersError> {
-        let canvas = drawn(0)?;
+    fn the_title_is_centered_by_its_cell_width() {
+        let canvas = drawn(0);
         assert_eq!(text_at(&canvas, 34, 0, 12), "Journal 日 記 ");
         assert_eq!(text_at(&canvas, 33, 0, 1), " ");
-        Ok(())
     }
 
     #[test]
-    fn the_journal_wraps_by_cell_width() -> Result<(), WideCharactersError> {
-        let canvas = drawn(0)?;
+    fn the_journal_wraps_by_cell_width() {
+        let canvas = drawn(0);
         assert_eq!(
             text_at(&canvas, 2, 3, 34),
             "Day 3: 今 日 は 雨 で し た 。 The road to"
@@ -302,43 +267,35 @@ mod tests {
             "北 の 町  is closed, so we wait at the inn."
         );
         assert_eq!(text_at(&canvas, 2, 5, 16), "旅 は 明 日 に 続 く 。 ");
-        Ok(())
     }
 
     #[test]
-    fn the_caret_covers_both_cells_of_a_wide_character() -> Result<(), WideCharactersError> {
+    fn the_caret_covers_both_cells_of_a_wide_character() {
         // "Rain " is 5 bytes, so byte 5 is 雨, which starts at field column 5.
-        let canvas = drawn(5)?;
+        let canvas = drawn(5);
         let background = |x| canvas.get(IVec2::new(x, 10)).map(Cell::background);
         assert_eq!(background(7), Some(Color::srgb(1.0, 0.85, 0.3)));
         assert_eq!(background(8), Some(Color::srgb(1.0, 0.85, 0.3)));
         assert_ne!(background(9), background(8));
         assert_eq!(text_at(&canvas, 46, 3, 23), "Caret: byte 5, column 5");
-        Ok(())
     }
 
     #[test]
-    fn the_caret_at_the_end_sits_on_a_blank_cell() -> Result<(), WideCharactersError> {
+    fn the_caret_at_the_end_sits_on_a_blank_cell() {
         let end = FIELD_TEXT.len();
-        let canvas = drawn(end)?;
+        let canvas = drawn(end);
         let columns = canvas.text_width_cells(FIELD_TEXT).cast_signed();
         let background = canvas
             .get(IVec2::new(FIELD_POSITION.x + columns, FIELD_POSITION.y))
             .map(Cell::background);
         assert_eq!(background, Some(Color::srgb(1.0, 0.85, 0.3)));
-        Ok(())
     }
 
     #[test]
-    fn a_caret_left_at_the_end_is_cleared_when_it_moves_away() -> Result<(), WideCharactersError> {
-        let mut canvas = GridCanvas::new(
-            ART_COLUMNS * TEXT_COLUMNS_PER_ART_COLUMN,
-            ROWS,
-            Cell::new(' ', Color::WHITE, Color::NONE),
-        )
-        .with_wide_characters(WideCharacters::TwoCells);
-        draw_scene(&mut canvas, FIELD_TEXT.len())?;
-        draw_scene(&mut canvas, 0)?;
+    fn a_caret_left_at_the_end_is_cleared_when_it_moves_away() {
+        let mut canvas = empty_canvas();
+        draw_scene(&mut canvas, &caret_at(FIELD_TEXT.len()));
+        draw_scene(&mut canvas, &caret_at(0));
         let end_column = canvas.text_width_cells(FIELD_TEXT).cast_signed();
         let end_cell = canvas
             .get(IVec2::new(FIELD_POSITION.x + end_column, FIELD_POSITION.y))
@@ -347,23 +304,26 @@ mod tests {
             end_cell.map(|cell| cell.background()),
             Some(Color::srgb(0.12, 0.14, 0.22))
         );
-        Ok(())
     }
 
     #[test]
-    fn a_caret_inside_a_character_is_an_error() {
-        assert!(drawn(6).is_err());
+    fn a_caret_inside_a_character_moves_back_to_its_start() {
+        assert_eq!(caret_at(6).index(), "Rain ".len());
     }
 
     #[test]
     fn the_caret_moves_by_characters_and_stops_at_the_ends() {
         let rain = "Rain ".len();
-        assert_eq!(moved_index(0, CaretMove::Left).ok(), Some(0));
-        assert_eq!(moved_index(0, CaretMove::Right).ok(), Some(1));
-        assert_eq!(moved_index(rain, CaretMove::Right).ok(), Some(rain + 3));
-        assert_eq!(moved_index(rain + 3, CaretMove::Left).ok(), Some(rain));
-        let end = FIELD_TEXT.len();
-        assert_eq!(moved_index(end, CaretMove::Right).ok(), Some(end));
-        assert!(moved_index(rain + 1, CaretMove::Right).is_err());
+        let mut caret = caret_at(0);
+        caret.move_left(FIELD_TEXT);
+        assert_eq!(caret.index(), 0);
+        caret.set_index(FIELD_TEXT, rain);
+        caret.move_right(FIELD_TEXT);
+        assert_eq!(caret.index(), rain + 3);
+        caret.move_left(FIELD_TEXT);
+        assert_eq!(caret.index(), rain);
+        caret.end(FIELD_TEXT);
+        caret.move_right(FIELD_TEXT);
+        assert_eq!(caret.index(), FIELD_TEXT.len());
     }
 }

@@ -752,6 +752,45 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
         draw_box_on(self, rectangle, top_and_bottom_paint, side_paint);
     }
 
+    /// Draws the outline of `rectangle` like [`draw_box`](Self::draw_box) and writes `title` into
+    /// its top edge, centered between the corners.
+    ///
+    /// `outline_paint` colors the outline and `title_paint` the title (and the cells of the
+    /// title's window, which a paint with a background fills). A title wider than the edge between the
+    /// corners is cut with the ellipsis, so it never covers a corner. Wide characters count by
+    /// this target's [`WideCharacters`] setting. A rectangle narrower than 3 cells or shorter than
+    /// 2 rows has no room for a title and draws like `draw_box`. Put spaces around the title for
+    /// breathing room, as in `" Files "`.
+    ///
+    /// ```ignore
+    /// let frame = CellRectangle::new(0, 0, 30, 20);
+    /// grid.draw_titled_box(frame, LineStyle::Double, outline, " Files ", highlighted_title);
+    /// ```
+    fn draw_titled_box(
+        &mut self,
+        rectangle: CellRectangle,
+        style: LineStyle,
+        outline_paint: CellPaint,
+        title: &str,
+        title_paint: CellPaint,
+    ) {
+        self.draw_box(rectangle, style, outline_paint);
+        if rectangle.width < 3 || rectangle.height < 2 {
+            return;
+        }
+        let edge_cells = rectangle.width - 2;
+        let window_cells = self.text_width_cells(title).min(edge_cells);
+        if window_cells == 0 {
+            return;
+        }
+        let first_column = i64::from(rectangle.x) + 1 + i64::from((edge_cells - window_cells) / 2);
+        let window = TextLine::new(
+            IVec2::new(i32::try_from(first_column).unwrap_or(i32::MAX), rectangle.y),
+            window_cells,
+        );
+        self.write_truncated_text(window, title, title_paint);
+    }
+
     /// Sets every cell of the grid to `fill`.
     fn clear(&mut self, fill: Cell) {
         for y in 0..self.height() {
@@ -4085,5 +4124,114 @@ mod text_tests {
         for x in 0..4 {
             assert_eq!(cell_at(&target, x, 1).background(), BLUE);
         }
+    }
+
+    #[test]
+    fn a_titled_box_centers_its_title_in_the_top_edge() {
+        let mut target = canvas(10, 3);
+        target.draw_titled_box(
+            CellRectangle::new(0, 0, 10, 3),
+            LineStyle::Single,
+            style(),
+            "ab",
+            CellPaint::foreground(RED),
+        );
+        assert_eq!(row_text(&target, 0), "┌───ab───┐");
+        assert_eq!(cell_at(&target, 4, 0).foreground(), RED);
+        assert_eq!(cell_at(&target, 1, 0).foreground(), Color::WHITE);
+        assert_eq!(row_text(&target, 1), "│xxxxxxxx│");
+        assert_eq!(row_text(&target, 2), "└────────┘");
+    }
+
+    #[test]
+    fn a_titled_box_cuts_a_long_title_before_the_corners() {
+        let mut target = canvas(8, 3);
+        target.draw_titled_box(
+            CellRectangle::new(0, 0, 8, 3),
+            LineStyle::Single,
+            style(),
+            "abcdefghij",
+            style(),
+        );
+        assert_eq!(row_text(&target, 0), "┌abcde…┐");
+    }
+
+    #[test]
+    fn a_titled_box_counts_wide_characters_as_two_cells() {
+        let mut target = canvas(8, 3).with_wide_characters(WideCharacters::TwoCells);
+        target.draw_titled_box(
+            CellRectangle::new(0, 0, 8, 3),
+            LineStyle::Single,
+            style(),
+            "中文",
+            style(),
+        );
+        assert_eq!(cell_at(&target, 2, 0).glyph(), '中');
+        assert_eq!(cell_at(&target, 4, 0).glyph(), '文');
+        assert_eq!(cell_at(&target, 0, 0).glyph(), '┌');
+        assert_eq!(cell_at(&target, 7, 0).glyph(), '┐');
+    }
+
+    #[test]
+    fn a_wide_title_cut_at_the_edge_leaves_no_half_character_and_keeps_the_corners() {
+        let title = "中文字";
+        // Five cells between the corners: two whole characters and the ellipsis.
+        let mut target = canvas(7, 3).with_wide_characters(WideCharacters::TwoCells);
+        target.draw_titled_box(
+            CellRectangle::new(0, 0, 7, 3),
+            LineStyle::Single,
+            style(),
+            title,
+            style(),
+        );
+        assert_eq!(cell_at(&target, 0, 0).glyph(), '┌');
+        assert_eq!(cell_at(&target, 1, 0).glyph(), '中');
+        assert_eq!(cell_at(&target, 3, 0).glyph(), '文');
+        assert_eq!(cell_at(&target, 5, 0).glyph(), '…');
+        assert_eq!(cell_at(&target, 6, 0).glyph(), '┐');
+        // Four cells: one whole character, the ellipsis, and a cleared cell, not half a character.
+        let mut narrow = canvas(6, 3).with_wide_characters(WideCharacters::TwoCells);
+        narrow.draw_titled_box(
+            CellRectangle::new(0, 0, 6, 3),
+            LineStyle::Single,
+            style(),
+            title,
+            style(),
+        );
+        assert_eq!(cell_at(&narrow, 1, 0).glyph(), '中');
+        assert_eq!(cell_at(&narrow, 3, 0).glyph(), '…');
+        assert_eq!(cell_at(&narrow, 4, 0).glyph(), ' ');
+        assert_eq!(cell_at(&narrow, 5, 0).glyph(), '┐');
+    }
+
+    #[test]
+    fn a_titled_box_without_room_draws_only_the_box() {
+        let mut target = canvas(4, 3);
+        target.draw_titled_box(
+            CellRectangle::new(0, 0, 2, 3),
+            LineStyle::Single,
+            style(),
+            "ab",
+            style(),
+        );
+        assert_eq!(row_text(&target, 0), "┌┐xx");
+        let mut flat = canvas(6, 1);
+        flat.draw_titled_box(
+            CellRectangle::new(0, 0, 6, 1),
+            LineStyle::Single,
+            style(),
+            "ab",
+            style(),
+        );
+        assert!(!row_text(&flat, 0).contains('a'));
+        let mut bare = canvas(6, 3);
+        bare.draw_titled_box(
+            CellRectangle::new(0, 0, 6, 3),
+            LineStyle::Single,
+            style(),
+            "",
+            style(),
+        );
+        assert_eq!(row_text(&bare, 0), "┌────┐");
     }
 }

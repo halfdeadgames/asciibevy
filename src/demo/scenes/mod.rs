@@ -10,6 +10,7 @@ mod crossings;
 mod drop_shadows;
 mod eighth_block_bars;
 mod fallback_sheet;
+mod file_browser;
 mod fill_and_dim;
 mod fit_to_window;
 mod font_cycle;
@@ -111,5 +112,6 @@ impl Plugin for ScenesPlugin {
         scrolling_journal::register(app);
         sliding_pieces::register(app);
         fit_to_window::register(app);
+        file_browser::register(app);
     }
 }

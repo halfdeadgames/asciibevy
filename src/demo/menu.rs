@@ -168,10 +168,13 @@ pub enum DemoScene {
     SlidingPieces,
     /// A board that `FitToWindow` scales and centers, and a key that makes it fill the window.
     FitToWindow,
+    /// Two titled lists in boxes that the keys and the wheel scroll, a blinking prompt, and a
+    /// rename field with a caret.
+    FileBrowser,
 }
 
 impl DemoScene {
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 42] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -213,6 +216,7 @@ impl DemoScene {
         Self::ScrollingJournal,
         Self::SlidingPieces,
         Self::FitToWindow,
+        Self::FileBrowser,
     ];
 }
 
@@ -448,6 +452,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Wide characters", DemoScene::WideCharacters),
                 scene("Wrapped text", DemoScene::WrappedTextPage),
                 scene("Scrolling journal", DemoScene::ScrollingJournal),
+                scene("File browser", DemoScene::FileBrowser),
             ],
         },
         MenuNode {

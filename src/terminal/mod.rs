@@ -30,6 +30,7 @@ mod layer_bounds;
 mod layer_placement;
 mod layers;
 mod line;
+mod list_view;
 mod map_view;
 mod paged_text;
 mod paint;
@@ -40,6 +41,7 @@ mod shadow;
 mod shape;
 mod stack;
 mod subcell;
+mod text_caret;
 mod text_layout;
 mod text_markup;
 mod text_overlay;
@@ -89,6 +91,7 @@ pub use layer_bounds::{InPanel, LayerBounds, StackPanels};
 pub use layer_placement::{LayerPlacement, ParallaxCamera};
 pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
+pub use list_view::ListView;
 pub use map_view::{
     CameraSplit, MapView, MapViewWriter, MapViewWriterItem, PendingFill, PendingFills,
     split_camera_position,
@@ -110,6 +113,7 @@ pub use stack::{
     GridStack, GridStackCommands, LAYER_DEPTH_STEP, LayerPosition, StackError, StackLayers,
 };
 pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
+pub use text_caret::TextCaret;
 pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
     WrappedLine,

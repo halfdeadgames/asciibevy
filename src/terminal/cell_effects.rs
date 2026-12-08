@@ -135,7 +135,10 @@ fn traveling_phase(
 /// Every effect that changes colors has a `target` that names the colors it changes. In text, write
 /// `target=foreground`, `target=background`, or `target=both`; text without it uses the default of
 /// the effect, which is the colors the effect changed before it had a target.
+///
+/// More effects may be added later, so match on it with a wildcard arm.
 #[derive(Reflect, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum CellEffect {
     /// A band of `color` that sweeps across the cells and repeats. The usual target is both
     /// colors.
@@ -178,6 +181,19 @@ pub enum CellEffect {
         color: Color,
         /// The colors of the cell that take `color` while lit.
         target: CellColorPart,
+    },
+    /// The glyph shows for the first half of every period and is hidden for the second half. A
+    /// hidden cell shows a space in its background color; its background stays.
+    ///
+    /// The effect sets the glyph to a space, so an effect later in the same list that changes the
+    /// glyph (`glyph_cycle`) makes the glyph reappear.
+    Blink {
+        /// Seconds from one blink to the next: shown for half of it, hidden for the other half.
+        period_seconds: f32,
+        /// How far the cells' blink times scatter over the period, like the `spread` of
+        /// [`Flash`](Self::Flash): 0 blinks all cells together, 1 spreads them over the whole
+        /// period. Use 0 for prompts and carets, and above 0 for twinkling.
+        spread: f32,
     },
     /// Hues in a moving rainbow, painted over the colors `target` names. The usual target is the
     /// foreground (the glyph).
@@ -240,6 +256,30 @@ impl CellEffect {
             spread: 1.0,
             color: color.into(),
             target: CellColorPart::Background,
+        }
+    }
+
+    /// The glyphs show for half of every period and hide for the other half. The period is
+    /// `period_seconds`, with spread 0 (every cell blinks together): the same as the text
+    /// `blink period=...`. A hidden cell keeps its background. For a twinkle, build the variant
+    /// with a spread, or write the text `blink period=2 spread=1`.
+    ///
+    /// ```ignore
+    /// // A "press a key" prompt that blinks twice a second.
+    /// CellEffectZone::new(prompt_cells, [CellEffect::blink(0.5)]);
+    /// ```
+    ///
+    /// A blinking caret should be visible while the user types. Reset the zone's start on each key
+    /// press, so its blink begins with the caret shown:
+    ///
+    /// ```ignore
+    /// zone.set_start_seconds(clock.elapsed_seconds());
+    /// ```
+    #[must_use]
+    pub const fn blink(period_seconds: f32) -> Self {
+        Self::Blink {
+            period_seconds,
+            spread: 0.0,
         }
     }
 
@@ -363,6 +403,10 @@ impl CellEffect {
                 (*period_seconds, *duty, *spread),
                 (*color, *target),
             ),
+            Self::Blink {
+                period_seconds,
+                spread,
+            } => apply_blink(cell, &context, (*period_seconds, *spread)),
             Self::Rainbow {
                 speed,
                 length,
@@ -425,6 +469,21 @@ fn apply_flash(
         target.recolor(cell, |_| color)
     } else {
         cell
+    }
+}
+
+/// `timing` is the period and the spread of the cells' blink times.
+fn apply_blink(cell: Cell, context: &EffectContext, timing: (f32, f32)) -> Cell {
+    let (period_seconds, spread) = timing;
+    if !(period_seconds.is_finite() && period_seconds > 0.0) {
+        return cell;
+    }
+    let offset = hash_to_unit(context.hash) * finite_or(spread, 0.0).clamp(0.0, 1.0);
+    let phase = (finite_or(context.seconds, 0.0) / period_seconds + offset).rem_euclid(1.0);
+    if phase < 0.5 {
+        cell
+    } else {
+        cell.with_glyph(' ').with_foreground(cell.background())
     }
 }
 
@@ -1562,6 +1621,8 @@ const FLASH_PARAMETERS: [ParameterSpecification; 5] = [
     color("color"),
     TARGET,
 ];
+const BLINK_PARAMETERS: [ParameterSpecification; 2] =
+    [number("period", true), number("spread", false)];
 const RAINBOW_PARAMETERS: [ParameterSpecification; 6] = [
     number("length", true),
     number("speed", false),
@@ -1620,6 +1681,13 @@ fn build_flash(parameters: &EffectParameters) -> CellEffect {
     }
 }
 
+fn build_blink(parameters: &EffectParameters) -> CellEffect {
+    CellEffect::Blink {
+        period_seconds: parameters.number("period", 1.0),
+        spread: parameters.number("spread", 0.0),
+    }
+}
+
 fn build_rainbow(parameters: &EffectParameters) -> CellEffect {
     CellEffect::Rainbow {
         speed: parameters.number("speed", 4.0),
@@ -1654,17 +1722,19 @@ fn build_ripple(parameters: &EffectParameters) -> CellEffect {
     }
 }
 
-/// The built-in effects by name: `wave`, `pulse`, `flash`, `rainbow`, `glyph_cycle`, and
-/// `ripple`.
+/// The built-in effects by name: `wave`, `pulse`, `flash`, `rainbow`, `glyph_cycle`, `ripple`, and
+/// `blink`.
 ///
 /// [`parse`](Self::parse) reads text made of the effect's name and `parameter=value` words
 /// separated by spaces, for example `wave speed=2 length=8 color=#ffcc33`. Required parameters
-/// are `speed` and `length` for `wave`, `period` for `pulse` and `flash`, `length` for `rainbow`,
+/// are `speed` and `length` for `wave`, `period` for `pulse`, `flash`, and `blink`, `length` for
+/// `rainbow`,
 /// `glyphs` for `glyph_cycle`, and `center_x` and `center_y` for `ripple`. See the variants of
 /// [`CellEffect`] for what each parameter means; the text names are the field names without their
-/// unit suffix (`direction`, `period`, `rate`).
+/// unit suffix (`direction`, `period`, `rate`). `blink` also takes an optional `spread`, which
+/// defaults to 0 (all cells together).
 ///
-/// Every effect but `glyph_cycle` also takes `target=foreground`, `target=background`, or
+/// Every effect but `glyph_cycle` and `blink` also takes `target=foreground`, `target=background`, or
 /// `target=both`. Without it, `flash` changes the background, `rainbow` the foreground, and
 /// `wave`, `pulse`, and `ripple` both colors.
 #[derive(Resource, Clone, Debug)]
@@ -1673,7 +1743,7 @@ pub struct CellEffectRegistry {
 }
 
 impl Default for CellEffectRegistry {
-    /// A registry with the six built-in effects.
+    /// A registry with the seven built-in effects.
     fn default() -> Self {
         Self {
             specifications: vec![
@@ -1706,6 +1776,11 @@ impl Default for CellEffectRegistry {
                     name: "ripple",
                     parameters: &RIPPLE_PARAMETERS,
                     build: build_ripple,
+                },
+                EffectSpecification {
+                    name: "blink",
+                    parameters: &BLINK_PARAMETERS,
+                    build: build_blink,
                 },
             ],
         }
@@ -1918,6 +1993,55 @@ mod tests {
             CellEffect::ripple(Vec2::new(3.0, 4.0), BLUE),
             parsed("ripple center_x=3 center_y=4 color=#0000ff")
         );
+        assert_eq!(CellEffect::blink(1.0), parsed("blink period=1"));
+        assert_eq!(CellEffect::blink(0.5), parsed("blink period=0.5"));
+        assert_eq!(
+            CellEffect::Blink {
+                period_seconds: 2.0,
+                spread: 0.75
+            },
+            parsed("blink period=2 spread=0.75")
+        );
+    }
+
+    #[test]
+    fn a_blink_with_spread_blinks_cells_at_different_times() {
+        let blink = CellEffect::Blink {
+            period_seconds: 1.0,
+            spread: 1.0,
+        };
+        let early = EffectContext {
+            position: IVec2::ZERO,
+            seconds: 0.0,
+            hash: 0,
+        };
+        let late = EffectContext {
+            hash: u32::MAX / 2 + 1,
+            ..early
+        };
+        assert_eq!(blink.apply(plain_cell(), early), plain_cell());
+        assert_eq!(blink.apply(plain_cell(), late).glyph(), ' ');
+    }
+
+    #[test]
+    fn a_blink_shows_the_glyph_for_half_the_period_and_hides_it_for_the_rest() {
+        let blink = CellEffect::blink(2.0);
+        assert_eq!(blink.apply(plain_cell(), context(0, 0, 0.0)), plain_cell());
+        assert_eq!(blink.apply(plain_cell(), context(0, 0, 0.9)), plain_cell());
+        let hidden = blink.apply(plain_cell(), context(0, 0, 1.0));
+        assert_eq!(hidden.glyph(), ' ');
+        assert_eq!(hidden.foreground(), Color::BLACK);
+        assert_eq!(hidden.background(), Color::BLACK);
+        assert_eq!(blink.apply(plain_cell(), context(0, 0, 2.0)), plain_cell());
+        assert_eq!(blink.apply(plain_cell(), context(5, 3, 3.5)).glyph(), ' ');
+    }
+
+    #[test]
+    fn a_blink_with_a_bad_period_does_nothing() {
+        for period in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let blink = CellEffect::blink(period);
+            assert_eq!(blink.apply(plain_cell(), context(0, 0, 0.7)), plain_cell());
+        }
     }
 
     #[test]
@@ -2990,7 +3114,9 @@ mod tests {
                     | CellEffect::Flash { target, .. }
                     | CellEffect::Rainbow { target, .. }
                     | CellEffect::Ripple { target, .. } => target,
-                    CellEffect::GlyphCycle { .. } => unreachable!("not in the list"),
+                    CellEffect::GlyphCycle { .. } | CellEffect::Blink { .. } => {
+                        unreachable!("not in the list")
+                    }
                 };
                 assert_eq!(actual, expected, "{effect} target={text}");
             }
