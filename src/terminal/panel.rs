@@ -61,13 +61,21 @@ use super::{
 /// zoom, and rotation on top of the panel's corner, as it does with bounds. Removing the `Panel`
 /// leaves the layer's grid size and bounds as they were.
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
-#[reflect(Component)]
+#[reflect(Component, Default)]
 #[require(
     TerminalGrid = TerminalGrid::from(GridCanvas::new(0, 0, Cell::default())),
     LayerBounds = LayerBounds::from_rectangle(CellRectangle::new(0, 0, 0, 0))
 )]
 pub struct Panel {
     rectangle: CellRectangle,
+}
+
+impl Default for Panel {
+    /// An empty panel at 0, 0, which covers no cells until you give it a rectangle with
+    /// [`set_rectangle`](Self::set_rectangle).
+    fn default() -> Self {
+        Self::new(CellRectangle::new(0, 0, 0, 0))
+    }
 }
 
 impl Panel {
@@ -375,6 +383,11 @@ mod tests {
         app.update();
         // Outside a stack the unit is the layer's own cell size.
         assert_eq!(grid_size(&app, layer), Some(UVec2::new(3, 2)));
+    }
+
+    #[test]
+    fn the_default_panel_is_empty_at_the_corner() {
+        assert_eq!(Panel::default().rectangle(), CellRectangle::new(0, 0, 0, 0));
     }
 
     #[test]

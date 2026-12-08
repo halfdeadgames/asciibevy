@@ -31,6 +31,11 @@ const HIGHEST_DEPTH_LAYER: usize = 1023;
 /// the draw order, first is the bottom. Children without a [`TerminalGrid`] are skipped and do
 /// not count toward layer indexes. Edit the stack with [`GridStackCommands`].
 ///
+/// A stack may also hold a [`TerminalGrid`] on its own entity, as a [`Terminal`](super::Terminal)
+/// does. That base grid is drawn at the stack's own z, below every layer, so the layers start one
+/// depth step up. It is not a layer: [`LayerPosition`], [`StackLayers`], and the layer commands
+/// never name it. Resizing counts it first: `fills[0]` is its fill, and the layers follow.
+///
 /// Layers are placed again whenever the stack's `Children` change. Adding or removing a
 /// [`TerminalGrid`] on an existing child does not change them, so give a child its grid before
 /// attaching it.
@@ -184,7 +189,9 @@ pub trait GridStackCommands {
     /// Each layer gets `pixel_size` divided by its font's cell size, rounded down to whole cells,
     /// so layers with different fonts end up with different cell counts. Each layer keeps its
     /// top-left cells, and new cells get that layer's fill: `fills[i]` for layer `i`, the last
-    /// fill for any layer past the end of `fills`, and `Cell::default()` when `fills` is empty.
+    /// fill for any layer past the end of `fills`, and `Cell::default()` when `fills` is empty. A
+    /// stack with a grid on its own entity (a terminal) counts that grid as layer 0, so `fills[0]`
+    /// is for it and the child layers use the fills after it.
     /// Every cell of a resized layer is redrawn. The stack covers at most `pixel_size`: a size
     /// that is not a multiple of a layer's cell size leaves a strip on the right and bottom, and
     /// a size under one cell gives a layer of 0 cells.
@@ -294,7 +301,8 @@ fn font_is_pending(world: &World, font: &GridFont) -> bool {
 /// skipped without a warning, and the request stays on the stack to run again when the fonts
 /// finish.
 fn apply_stack_resize(stack: &mut EntityWorldMut, request: PendingStackResize) {
-    let layers = layer_entities(stack);
+    let own_grid_count = usize::from(stack.contains::<TerminalGrid>());
+    let layers = resized_entities(stack);
     let stack_font = stack.get::<StackCellFont>().map(|font| font.font().clone());
     let waiting = stack.world_scope(|world| {
         let sizes = layer_cell_sizes(world, &layers);
@@ -326,7 +334,8 @@ fn apply_stack_resize(stack: &mut EntityWorldMut, request: PendingStackResize) {
                         }
                         loaded.map(LoadedFont::cell_size)
                     }
-                    None => sizes.first().and_then(|(_, size)| *size),
+                    // Same bottom layer as `CellUnits`: the first child layer, not the own grid.
+                    None => sizes.get(own_grid_count).and_then(|(_, size)| *size),
                 };
                 (pixel_size_of_stack_cells(unit, *size_in_cells), fills)
             }
@@ -571,6 +580,13 @@ fn child_slot(
     }))
 }
 
+/// The grids a resize sizes, bottom first: the stack's own grid when it has one (a terminal's base
+/// grid), then its child layers. Index 0 of `fills` is the first of them.
+fn resized_entities(stack: &EntityWorldMut) -> Vec<Entity> {
+    let own_grid = stack.contains::<TerminalGrid>().then_some(stack.id());
+    own_grid.into_iter().chain(layer_entities(stack)).collect()
+}
+
 /// The stack's children that are grid layers, bottom first.
 fn layer_entities(stack: &EntityWorldMut) -> Vec<Entity> {
     let Some(children) = stack.get::<Children>() else {
@@ -659,22 +675,30 @@ fn layer_translation(layer_index: usize) -> Vec3 {
     Vec3::new(0.0, 0.0, depth_index as f32 * LAYER_DEPTH_STEP)
 }
 
-/// A stack whose layers were added, removed, or reordered since the last placement.
-type ChangedStackFilter = (With<GridStack>, Changed<Children>);
+/// A stack whose layers were added, removed, or reordered since the last placement, or that just
+/// got a grid of its own (a [`Terminal`](super::Terminal)'s base grid), which moves every layer up
+/// one depth step.
+type ChangedStackFilter = (
+    With<GridStack>,
+    Or<(Changed<Children>, Added<TerminalGrid>)>,
+);
 
 /// Places the layers of every stack whose children changed.
+///
+/// A stack with a grid of its own draws that grid at the stack's own z, below every layer, so its
+/// layers start at depth index 1 instead of 0.
 ///
 /// A layer with a [`LayerPlacement`] only gets its z here: its x, y, rotation, and scale belong to
 /// the placement system, so re-placing never wipes them, even for one frame.
 pub(super) fn place_stack_layers(
-    stacks: Query<(Entity, &Children), ChangedStackFilter>,
+    stacks: Query<(Entity, &Children, Has<TerminalGrid>), ChangedStackFilter>,
     grids: Query<(), With<TerminalGrid>>,
     placed: Query<(), With<LayerPlacement>>,
     mut transforms: Query<&mut Transform>,
     mut stacks_warned_too_deep: Local<EntityHashSet>,
 ) {
-    for (stack, children) in &stacks {
-        let mut layer_count = 0;
+    for (stack, children, has_own_grid) in &stacks {
+        let mut layer_count = usize::from(has_own_grid);
         for &child in children {
             if !grids.contains(child) {
                 continue;
@@ -1485,6 +1509,59 @@ mod tests {
             .resize_layers(UVec2::new(64, 64), &[]);
         app.world_mut().flush();
         assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(2, 2)));
+    }
+
+    #[test]
+    fn a_stack_with_its_own_grid_starts_its_layers_one_depth_step_up() {
+        let (mut app, stack) = test_app();
+        app.world_mut().entity_mut(stack).insert(layer_bundle());
+        let layers: Vec<Entity> = (0..2).map(|_| push(&mut app, stack)).collect();
+        assert_eq!(depths(&mut app, &layers), [depth_of(1), depth_of(2)]);
+        let own_depth = app
+            .world()
+            .get::<Transform>(stack)
+            .map(|transform| transform.translation.z);
+        assert_eq!(own_depth, Some(0.0));
+    }
+
+    #[test]
+    fn a_grid_added_to_a_stack_later_moves_its_layers_up() {
+        let (mut app, stack) = test_app();
+        let layers: Vec<Entity> = (0..2).map(|_| push(&mut app, stack)).collect();
+        assert_eq!(depths(&mut app, &layers), [0.0, depth_of(1)]);
+        app.world_mut().entity_mut(stack).insert(layer_bundle());
+        assert_eq!(depths(&mut app, &layers), [depth_of(1), depth_of(2)]);
+    }
+
+    fn glyph_in_last_cell(app: &App, entity: Entity) -> Option<char> {
+        let grid = app.world().get::<TerminalGrid>(entity)?;
+        let corner = IVec2::new(
+            grid.width().cast_signed() - 1,
+            grid.height().cast_signed() - 1,
+        );
+        grid.get(corner).map(|cell| cell.glyph())
+    }
+
+    #[test]
+    fn resizing_counts_the_stacks_own_grid_as_the_first_layer() {
+        let (mut app, stack) = test_app();
+        app.init_resource::<GlyphFonts>();
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_for_test(GridFont::SAIKSISTT_8X8, UVec2::new(8, 8));
+        app.world_mut().entity_mut(stack).insert(layer_bundle());
+        let layer = push(&mut app, stack);
+        let stack_mut = app.world_mut().entity_mut(stack);
+        assert_eq!(resized_entities(&stack_mut), [stack, layer]);
+        app.world_mut()
+            .commands()
+            .entity(stack)
+            .resize_layers(UVec2::new(40, 24), &[fill_with('a'), fill_with('b')]);
+        app.world_mut().flush();
+        assert_eq!(size_of_layer(&app, stack), Some(UVec2::new(5, 3)));
+        assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(5, 3)));
+        assert_eq!(glyph_in_last_cell(&app, stack), Some('a'));
+        assert_eq!(glyph_in_last_cell(&app, layer), Some('b'));
     }
 
     #[test]

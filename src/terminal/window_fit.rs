@@ -62,6 +62,10 @@ use super::{
 /// the camera, this component, or the stack's cell size changes. A stack whose unit is not known
 /// yet (its font is still loading) is skipped until it is.
 ///
+/// On a [`Terminal`](super::Terminal) the base grid is resized too: it counts as layer 0, so
+/// `fills[0]` is its fill and the child layers use the fills after it. Panels keep their
+/// rectangles; move them yourself when the stack grows (in a [`GridFitted`] observer).
+///
 /// A [`GridFitted`] event is triggered on the stack whenever the result changes, the first fit
 /// included. A lone `TerminalGrid` that is not in a stack is not fitted.
 #[derive(Component, Reflect, Clone, Debug, PartialEq)]
@@ -385,7 +389,8 @@ mod tests {
 
     use super::*;
     use crate::terminal::{
-        GlyphFonts, GridCanvas, GridFont, GridStack, StackCellFont, TerminalGrid,
+        CellRectangle, GlyphFonts, GridCanvas, GridFont, GridStack, Panel, StackCellFont, Terminal,
+        TerminalGrid,
     };
 
     const UNIT: UVec2 = UVec2::new(16, 16);
@@ -538,6 +543,49 @@ mod tests {
         assert_eq!(
             *app.world().get::<Transform>(orphan).unwrap(),
             Transform::default()
+        );
+    }
+
+    #[test]
+    fn filling_grows_a_terminals_base_grid_first_and_leaves_the_panel_rectangles() {
+        let mut app = fit_app();
+        spawn_camera(app.world_mut(), UVec2::new(1280, 720));
+        let rectangle = CellRectangle::new(0, 0, 2, 2);
+        let fills = [
+            Cell::new('a', Color::WHITE, Color::BLACK),
+            Cell::new('b', Color::WHITE, Color::BLACK),
+        ];
+        let terminal = app
+            .world_mut()
+            .spawn((
+                Terminal::new(UVec2::new(4, 4), GridFont::SAIKSISTT_16X16),
+                FitToWindow::new(UVec2::new(8, 8)).filling(&fills),
+                children![(Panel::new(rectangle), GridFont::SAIKSISTT_16X16)],
+            ))
+            .id();
+        app.update();
+        let panel = app
+            .world()
+            .get::<Children>(terminal)
+            .map(|children| children[0])
+            .unwrap();
+        let last_glyph = |entity: Entity| {
+            let grid = app.world().get::<TerminalGrid>(entity).unwrap();
+            let corner = IVec2::new(
+                grid.width().cast_signed() - 1,
+                grid.height().cast_signed() - 1,
+            );
+            (
+                grid.width(),
+                grid.height(),
+                grid.get(corner).unwrap().glyph(),
+            )
+        };
+        assert_eq!(last_glyph(terminal), (16, 9, 'a'));
+        assert_eq!(last_glyph(panel), (16, 9, 'b'));
+        assert_eq!(
+            app.world().get::<Panel>(panel).unwrap().rectangle(),
+            rectangle
         );
     }
 

@@ -1098,6 +1098,65 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
             Some(visible_characters),
         );
     }
+
+    /// The whole grid as a rectangle: its top-left corner is at 0, 0 and its size is the grid's
+    /// width and height. It is read fresh from the grid, so it follows a grid that was resized
+    /// (a fit that fills the window, say).
+    ///
+    /// ```ignore
+    /// let (body, status_bar) = screen.area().split_rows(screen.height() - 1);
+    /// ```
+    fn area(&self) -> CellRectangle {
+        CellRectangle::new(0, 0, self.width(), self.height())
+    }
+
+    /// Draws a titled box around `rectangle` that keeps each cell's colors. It is the same as
+    /// [`draw_titled_box`](Self::draw_titled_box) with paints that set no colors, so the window
+    /// takes the colors of what is already drawn there. Fill the area with the colors you want
+    /// first. The title is centered in the top edge and cut with an ellipsis when it does not fit.
+    ///
+    /// ```ignore
+    /// screen.draw_window(left_pane, LineStyle::Double, " Files ");
+    /// ```
+    fn draw_window(&mut self, rectangle: CellRectangle, style: LineStyle, title: &str) {
+        self.draw_titled_box(
+            rectangle,
+            style,
+            CellPaint::default(),
+            title,
+            CellPaint::default(),
+        );
+    }
+
+    /// Writes `text` on row `row` of `rectangle` (0 is its top row), cut with an ellipsis to the
+    /// rectangle's width, and clears the rest of that row inside the rectangle, so a shorter text
+    /// leaves no old characters behind. A `row` that is not inside the rectangle changes nothing.
+    /// Parts of the row outside the grid are skipped. `paint` works as for
+    /// [`write_truncated_text`](Self::write_truncated_text); a [`TextPaint`] made by `default()`
+    /// keeps each cell's colors.
+    ///
+    /// ```ignore
+    /// for (row, index) in list.visible() {
+    ///     screen.write_row(inner, row, &names[index], TextPaint::default());
+    /// }
+    /// ```
+    fn write_row(
+        &mut self,
+        rectangle: CellRectangle,
+        row: usize,
+        text: &str,
+        paint: impl Into<TextPaint>,
+    ) {
+        let row_rectangle = rectangle.row(row);
+        if row_rectangle.height == 0 || rectangle.width == 0 {
+            return;
+        }
+        self.write_truncated_text(
+            TextLine::new(row_rectangle.position(), rectangle.width),
+            text,
+            paint,
+        );
+    }
 }
 
 /// A run of cells on one row, from `first_column` to `last_column` (both included), that a writer
@@ -3786,6 +3845,63 @@ mod text_tests {
         target.write_truncated_text(line(-1, 0, 5), "中文", style());
         assert_eq!(cell_at(&target, 0, 0).glyph(), ' ');
         assert_eq!(cell_at(&target, 1, 0).glyph(), '文');
+    }
+
+    #[test]
+    fn area_is_the_whole_grid() {
+        assert_eq!(canvas(7, 3).area(), CellRectangle::new(0, 0, 7, 3));
+        assert_eq!(canvas(0, 0).area(), CellRectangle::new(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_window_keeps_the_colors_under_it_and_titles_its_top_edge() {
+        let mut target = blue_canvas(10, 5);
+        target.draw_window(target.area(), LineStyle::Single, " Hi ");
+        let corner = cell_at(&target, 0, 0);
+        assert_eq!(corner.glyph(), '┌');
+        assert_eq!(corner.background(), BLUE);
+        assert_eq!(corner.foreground(), Color::WHITE);
+        let title = cell_at(&target, 4, 0);
+        assert_eq!(title.glyph(), 'H');
+        assert_eq!(title.background(), BLUE);
+        // The inside is untouched.
+        assert_eq!(cell_at(&target, 5, 2).glyph(), '.');
+    }
+
+    #[test]
+    fn write_row_cuts_to_the_width_and_clears_the_rest_of_the_row() {
+        let mut target = canvas(8, 3);
+        let rectangle = CellRectangle::new(2, 1, 4, 2);
+        target.write_row(rectangle, 0, "abcdefgh", style());
+        let characters: Vec<char> = row_text(&target, 1).chars().collect();
+        assert_eq!(characters[..5].iter().collect::<String>(), "xxabc");
+        assert_eq!(characters[6..], ['x', 'x']);
+        target.write_row(rectangle, 0, "a", style());
+        assert_eq!(row_text(&target, 1), "xxa   xx");
+        target.write_row(rectangle, 1, "bc", style());
+        assert_eq!(row_text(&target, 2), "xxbc  xx");
+    }
+
+    #[test]
+    fn write_row_outside_the_rectangle_changes_nothing() {
+        let mut target = canvas(8, 3);
+        let rectangle = CellRectangle::new(2, 1, 4, 2);
+        target.write_row(rectangle, 2, "zzz", style());
+        target.write_row(rectangle, usize::MAX, "zzz", style());
+        target.write_row(CellRectangle::new(2, 1, 0, 2), 0, "zzz", style());
+        assert!((0..3).all(|y| row_text(&target, y) == "xxxxxxxx"));
+    }
+
+    #[test]
+    fn write_row_with_the_default_paint_keeps_colors_and_inverts_on_request() {
+        let mut target = blue_canvas(4, 1);
+        target.write_row(target.area(), 0, "ab", TextPaint::default());
+        assert_eq!(cell_at(&target, 0, 0).glyph(), 'a');
+        assert_eq!(cell_at(&target, 0, 0).foreground(), Color::WHITE);
+        assert_eq!(cell_at(&target, 0, 0).background(), BLUE);
+        target.write_row(target.area(), 0, "ab", TextPaint::default().inverted());
+        assert_eq!(cell_at(&target, 0, 0).foreground(), BLUE);
+        assert_eq!(cell_at(&target, 0, 0).background(), Color::WHITE);
     }
 
     #[test]

@@ -42,6 +42,11 @@ mod shadow;
 mod shape;
 mod stack;
 mod subcell;
+#[expect(
+    clippy::module_inception,
+    reason = "the file is named after the Terminal type it holds"
+)]
+mod terminal;
 mod text_caret;
 mod text_layout;
 mod text_markup;
@@ -118,6 +123,7 @@ pub use stack::{
     GridStack, GridStackCommands, LAYER_DEPTH_STEP, LayerPosition, StackError, StackLayers,
 };
 pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
+pub use terminal::Terminal;
 pub use text_caret::TextCaret;
 pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
@@ -250,6 +256,8 @@ impl Plugin for TerminalPlugin {
         map_view::add_map_view_support(app);
         shadow::add_shadow_systems(app);
         window_fit::add_window_fit_systems(app);
+        terminal::add_terminal_support(app);
+        list_view::add_list_view_support(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.

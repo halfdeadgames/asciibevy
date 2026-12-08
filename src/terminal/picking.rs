@@ -386,13 +386,15 @@ impl StackLayers<'_, '_> {
     }
 }
 
-/// The layer a point hit and the cell on it.
+/// The layer a point hit and the cell on it. The base grid of a [`Terminal`](super::Terminal) is
+/// not one of its stack's grid layers, so [`GridPointer::topmost_layer_at`] never returns it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayerHit {
     /// The layer's `TerminalGrid` entity.
     pub layer: Entity,
-    /// The layer's position among the stack's grid layers, 0 for the bottom.
+    /// The layer's position among the stack's grid layers, 0 for the bottom. The base grid of a
+    /// [`Terminal`](super::Terminal) is not counted: index 0 is its first panel.
     pub layer_index: usize,
     /// The cell under the point, in the layer's own cells.
     pub cell: IVec2,

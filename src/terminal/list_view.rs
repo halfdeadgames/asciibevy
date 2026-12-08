@@ -1,12 +1,16 @@
 //! The selection and scroll position of a list that is longer than its window.
 
-use bevy::prelude::*;
+use bevy::{ecs::reflect::ReflectComponent, prelude::*};
+use bevy_save_state::SaveStateAppExt;
 
 /// Which rows of a long list show in a window, and which row is selected.
 ///
-/// It is only numbers: it holds no items and handles no input. Keep it in your own component, call
-/// its methods from your own key and mouse code, and draw the rows it names. Because it is plain
-/// data, a savestate can hold it.
+/// It is only numbers: it holds no items and handles no input. Call its methods from your own key
+/// and mouse code, and draw the rows it names. It is a component, saved with savestates, and its
+/// default is an empty list with an empty window (0 rows and 0 visible rows), so a component of
+/// yours can `#[require(ListView)]` it and then call [`set_row_count`](Self::set_row_count) and
+/// [`set_visible_rows`](Self::set_visible_rows) each frame, which cost nothing when the numbers
+/// did not change.
 ///
 /// Rows count from 0 at the top of the list. The window shows `visible_rows` rows of the list
 /// starting at [`first_visible`](Self::first_visible). Moving the selection scrolls the window just
@@ -22,7 +26,8 @@ use bevy::prelude::*;
 /// }
 /// let highlighted = list.selected();
 /// ```
-#[derive(Reflect, Clone, Debug, PartialEq)]
+#[derive(Component, Reflect, Clone, Debug, Default, PartialEq)]
+#[reflect(Component, Default)]
 pub struct ListView {
     row_count: usize,
     visible_rows: usize,
@@ -214,9 +219,25 @@ impl ListView {
     }
 }
 
+/// Saves [`ListView`] with savestates.
+pub(super) fn add_list_view_support(app: &mut App) {
+    app.register_saved_component::<ListView>();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_view_is_an_empty_list_with_an_empty_window() {
+        let mut list = ListView::default();
+        assert_eq!(list, ListView::new(0, 0));
+        assert_eq!(list.selected(), None);
+        list.set_row_count(5);
+        list.set_visible_rows(2);
+        assert_eq!(list.selected(), Some(0));
+        assert_eq!(list.visible().count(), 2);
+    }
 
     fn visible_pairs(list: &ListView) -> Vec<(usize, usize)> {
         list.visible().collect()

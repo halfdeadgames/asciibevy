@@ -8,6 +8,11 @@
 //! not propagate to its stack or panel: observe the layer to hear one layer, or add a global
 //! observer to hear all.
 //!
+//! A pointer event that only passes through a grid layer on its way up from a child does not count
+//! as an event on that layer. So a pickable child of a grid layer that you add yourself (a sprite,
+//! say) no longer produces cell events on its parent layer, and a click on a panel of a
+//! [`Terminal`](super::Terminal) is not also a click on the terminal's own grid.
+//!
 //! # One gesture, one event
 //!
 //! A press on a cell gives [`CellPressed`]. When the button comes up, the gesture ends with exactly
@@ -206,6 +211,9 @@ fn trigger_pressed(
     mut starts: ResMut<CellPressStarts>,
     mut commands: Commands,
 ) {
+    if on.entity != on.original_event_target() {
+        return;
+    }
     if layers.contains(on.entity) {
         // A press that is not on a cell must not leave an older start behind, and a start whose
         // layer was despawned can never end.
@@ -234,6 +242,9 @@ fn trigger_clicked(
     mut starts: ResMut<CellPressStarts>,
     mut commands: Commands,
 ) {
+    if on.entity != on.original_event_target() {
+        return;
+    }
     let Some(cell) = event_cell(&pointer, &layers, on.entity, &on.hit) else {
         return;
     };
@@ -263,8 +274,8 @@ fn trigger_drag_end(
     mut starts: ResMut<CellPressStarts>,
     mut commands: Commands,
 ) {
-    // The event also visits the layer's ancestors, which are not grids.
-    if !layers.contains(on.entity) {
+    // The event also visits the layer's ancestors, which may be grids (a terminal).
+    if on.entity != on.original_event_target() || !layers.contains(on.entity) {
         return;
     }
     // No start means a click already ended the gesture, or the press was not on a cell.
@@ -313,6 +324,9 @@ fn trigger_scrolled(
     layers: Query<Has<OverlayLayer>, With<TerminalGrid>>,
     mut commands: Commands,
 ) {
+    if on.entity != on.original_event_target() {
+        return;
+    }
     if let Some(cell) = event_cell(&pointer, &layers, on.entity, &on.hit) {
         commands.trigger(CellScrolled {
             layer: on.entity,
@@ -362,6 +376,9 @@ fn hover_on_over(
     pointer: GridPointer,
     hovered_cells: Query<&mut HoveredCell>,
 ) {
+    if on.entity != on.original_event_target() {
+        return;
+    }
     let cell = pointer.cell_at_hit(on.entity, &on.hit);
     follow_pointer(hovered_cells, on.entity, on.pointer.id, cell);
 }
@@ -371,11 +388,17 @@ fn hover_on_move(
     pointer: GridPointer,
     hovered_cells: Query<&mut HoveredCell>,
 ) {
+    if on.entity != on.original_event_target() {
+        return;
+    }
     let cell = pointer.cell_at_hit(on.entity, &on.hit);
     follow_pointer(hovered_cells, on.entity, on.pointer.id, cell);
 }
 
 fn hover_on_out(on: On<PointerOut>, hovered_cells: Query<&mut HoveredCell>) {
+    if on.entity != on.original_event_target() {
+        return;
+    }
     release_pointer(hovered_cells, on.entity, on.pointer.id);
 }
 
@@ -384,6 +407,11 @@ fn hover_on_cancel(on: On<PointerCancel>, hovered_cells: Query<&mut HoveredCell>
 }
 
 /// Adds the observers that turn Bevy's pointer events into cell events and keep [`HoveredCell`].
+///
+/// Each observer ignores a pointer event that only passed through its entity on the way up from a
+/// child (`on.entity != on.original_event_target()`). A [`Terminal`](super::Terminal) is a grid
+/// that is the parent of its panels, so without this a click on a panel would also be handled as
+/// a click on the terminal's own grid, and the terminal would take over the panel's press.
 pub(super) fn add_cell_pointer_systems(app: &mut App) {
     app.init_resource::<CellPressStarts>()
         .add_observer(trigger_pressed)
@@ -663,6 +691,28 @@ mod tests {
         press(&mut world, first, 0, 0);
         assert!(world.entity(heard_by_first).contains::<Name>());
         assert!(!world.entity(heard_by_second).contains::<Name>());
+    }
+
+    #[test]
+    fn a_click_on_a_panel_is_not_also_a_click_on_the_grid_that_holds_it() {
+        let mut world = world_with_observers();
+        let parent_grid = board(&mut world);
+        let panel = spawn_layer(
+            &mut world,
+            parent_grid,
+            filled_canvas(),
+            InheritedVisibility::VISIBLE,
+            None,
+        );
+        press(&mut world, panel, 2, 1);
+        click(&mut world, panel, 2, 1);
+        assert_eq!(
+            heard(&world),
+            [
+                HeardEvent::Pressed(IVec2::new(2, 1)),
+                HeardEvent::Clicked(IVec2::new(2, 1))
+            ]
+        );
     }
 
     #[test]

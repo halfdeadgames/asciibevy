@@ -143,6 +143,10 @@
 //! they are spawned in, so a savestate taken earlier in that frame misses them. A [`TextOverlay`]
 //! builds the words layer for a drawing, in the drawing's cells.
 //!
+//! A [`Terminal`] is a stack with a grid of its own: `Terminal::new(size, font)` gives
+//! the entity a base grid you draw on with `GridWriter`, and its [`Panel`] children are layers
+//! drawn above it, counted in the terminal's cells.
+//!
 //! # Layer placement
 //!
 //! A [`LayerPlacement`] on a layer sets its offset (in whole cells, plus a pixel part for
@@ -325,7 +329,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 95 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 96 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// move glyphs between cells, pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -354,7 +358,7 @@ pub mod prelude {
     pub use crate::{
         GridCellSize, GridStack, GridStackCommands, InPanel, LayerBounds, LayerOffset,
         LayerPlacement, LayerPosition, Panel, ParallaxCamera, PlacedAtCell, StackCellFont,
-        StackLayers, StackPanels,
+        StackLayers, StackPanels, Terminal,
     };
 
     // Text

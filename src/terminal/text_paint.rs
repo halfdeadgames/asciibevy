@@ -193,7 +193,9 @@ impl TextHighlight {
 /// like [`CellPaint::apply`] does for a written glyph. A color the paint does not set stays as it
 /// was in the cell: a paint made by [`solid`](Self::solid) or [`gradient`](Self::gradient) sets
 /// the foreground, [`with_background`](Self::with_background) sets the background, and a
-/// [`CellPaint`] without a foreground gives a paint that keeps each cell's foreground.
+/// [`CellPaint`] without a foreground gives a paint that keeps each cell's foreground. The
+/// `default()` paint sets no color at all, so it keeps every cell's colors, and
+/// `TextPaint::default().inverted()` swaps them.
 /// Highlights come next: when several cover a character, the latest one that sets a color wins,
 /// separately for the foreground and the background, and the latest one that names an effect puts
 /// it on the cell (over the effect change of the paint itself). An [`inverted`](Self::inverted)
@@ -207,7 +209,7 @@ impl TextHighlight {
 /// let title = TextPaint::gradient(sunset, GradientSpan::WholeText);
 /// grid.write_text(IVec2::new(2, 3), "Title", &title);
 /// ```
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextPaint {
     foreground: Option<TextForeground>,
     background: Option<Color>,
@@ -771,6 +773,16 @@ mod tests {
     const RED: Color = Color::srgb(1.0, 0.0, 0.0);
     const BLUE: Color = Color::srgb(0.0, 0.0, 1.0);
     const GREEN: Color = Color::srgb(0.0, 1.0, 0.0);
+
+    #[test]
+    fn the_default_paint_sets_no_color_and_equals_a_default_cell_paint() {
+        let paint = TextPaint::default();
+        assert_eq!(paint, TextPaint::from(CellPaint::default()));
+        assert!(paint.foreground().is_none());
+        assert!(paint.background().is_none());
+        assert!(!paint.is_inverted());
+        assert!(TextPaint::default().inverted().is_inverted());
+    }
 
     fn ramp() -> OklabGradient {
         OklabGradient::new([(0.0, Color::BLACK), (1.0, Color::WHITE)])

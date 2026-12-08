@@ -24,6 +24,7 @@ use super::{
     cell_layout::GridCellSize,
     cell_pointer::HoveredCell,
     cell_style::{CellEffectId, CellStyle, CellWidth, WideCharacters},
+    draw::CellRectangle,
     paint::CellPaint,
     text_layout::character_cells,
     text_paint::{PlacedCharacter, TextPaint},
@@ -523,6 +524,13 @@ impl TerminalGrid {
     /// Height in cells.
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    /// The whole grid as a rectangle: its top-left corner is at 0, 0 and its size is the grid's
+    /// width and height. It means the same as `DrawTarget::area`, for code that only reads the
+    /// grid (an observer that gets the clicked layer's cell, say).
+    pub fn area(&self) -> CellRectangle {
+        CellRectangle::new(0, 0, self.width, self.height)
     }
 
     /// All cells, row by row from the top. Index is `y * width + x`.
@@ -1357,6 +1365,14 @@ mod tests {
 
     fn marked_cell(glyph: char) -> Cell {
         Cell::new(glyph, Color::WHITE, Color::BLACK)
+    }
+
+    #[test]
+    fn the_area_of_a_grid_is_its_whole_size_from_the_corner() {
+        let grid = TerminalGrid::new(7, 3, Cell::default());
+        assert_eq!(grid.area(), CellRectangle::new(0, 0, 7, 3));
+        let empty = TerminalGrid::new(0, 0, Cell::default());
+        assert_eq!(empty.area(), CellRectangle::new(0, 0, 0, 0));
     }
 
     fn spawn_clean_grid(world: &mut World, width: u32, height: u32) -> Entity {

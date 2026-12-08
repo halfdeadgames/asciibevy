@@ -1,21 +1,42 @@
-//! A two-pane file browser as one caller would build it: two titled boxes, each a `ListView` over
-//! a long list of fake file names.
+//! A two-pane file browser as one text interface writer would build it: one `Terminal` drawn on
+//! directly, two pane `Panel`s that each hold a `ListView` over a long list of fake file names, a
+//! status bar `Panel`, a rename field, and a blinking prompt. Everything is in one 8 by 16 font.
 //!
 //! Mocks caller tasks T1 (two-pane file browser: two scrolling lists in titled boxes, one focused
 //! pane, a selected row, and a rename field) and S1 (a blinking "press a key" prompt). The arrow
-//! keys, Page Up, Page Down, Home, and End move the selection in the focused pane, Tab switches
-//! pane, and the mouse wheel scrolls the pane under the pointer without moving its selection
-//! (`CellScrolled`), and a click selects the row under it (`CellClicked` and `ListView::row_at`).
-//! F2 starts renaming the selected file in a one-line field whose caret is a `TextCaret`; Enter or
-//! F2 ends it. The prompt and the caret blink through `CellEffectZone`s; the caret's zone moves
-//! with the caret and restarts on every key press, so the caret shows while typing. The focused
-//! pane's title is highlighted through the title paint of `draw_titled_box`. The health bar at
-//! the bottom is only `draw_bar` and a label. Key presses (repeats included) and IME commits come
-//! from the `KeyboardInput` and `Ime` messages, so the field also takes CJK text; a click in the
-//! field moves the caret with `TextCaret::set_column`.
+//! keys, Page Up, Page Down, Home, and End move the selection of the pane that has the keys
+//! (`ActivePane`), Tab switches pane, the mouse wheel scrolls the pane under the pointer without
+//! moving its selection (`CellScrolled`), and a click selects the row under it (`CellClicked`
+//! and `ListView::row_at`). F2 starts renaming the selected file in a one-line field whose caret is
+//! a `TextCaret`; Enter or F2 ends it. Key presses (repeats included) and IME commits come from the
+//! `KeyboardInput` and `Ime` messages, so the field also takes CJK text, and a click in the field
+//! moves the caret with `TextCaret::set_column`. The prompt and the caret blink through
+//! `CellEffectZone`s; the caret sits on its own see-through panel, so hiding it never hides the
+//! character under it, and its zone moves with the caret and restarts on every key press.
 //!
-//! The boxes and the bar sit on the 16 by 16 drawing layer; every word goes on the 8 by 16 text
-//! layer above it, which has twice as many columns.
+//! The layout is recomputed every frame from `area()` of the terminal with the `CellRectangle`
+//! split helpers, and written with `Mut::set_if_neq(Panel::new(..))`, so the browser follows the
+//! window: `FitToWindow` with `filling` grows the terminal to every whole cell of the window. The
+//! top two rows stay empty, because the demo header covers them.
+//!
+//! Where this differs from the accepted dream code, and why:
+//! - `Terminal::new(size, font)` takes a size, and `FitToWindow::new(minimum).filling(..)`
+//!   replaces `FitWindow`, so the terminal has a minimum that always fits (one constant serves
+//!   both). The click handlers read the clicked layer's own grid with `TerminalGrid::area()`.
+//! - The panes are `Panel` layers (children of the terminal) with `PickEmptyCells`, not
+//!   `GridRegion`s. Each pane draws in its own cells, so the wheel and click events arrive with the
+//!   cell inside the pane and no pointer math is needed.
+//! - The click and wheel observers are registered once and pick the pane by the event's layer,
+//!   not attached to each pane entity: observers on an entity are lost when a savestate loads.
+//! - Keys come from `KeyboardInput` messages, not `ButtonInput`, so held keys repeat and a
+//!   character typed right after F2 is not lost. Tab moves an `ActivePane` marker.
+//! - `ListView` gets its row count and window height with `set_row_count` and `set_visible_rows`
+//!   each frame, so its `select_next()` and the other moves take no length.
+//! - `TextStyle::inverted()` is `TextPaint::default().inverted()`. `draw_window` keeps each
+//!   cell's colors, so the pane is filled with its colors first, and the pane that has the keys is
+//!   framed with double lines and the other with single lines.
+//! - The old scene's health bar is gone: with one font and no art layer it had nothing to do in a
+//!   file browser.
 
 use asciibevy::{TweenClock, ZoneShape, prelude::*, save_state::SaveStateAppExt};
 use bevy::{
@@ -28,109 +49,80 @@ use bevy::{
     window::{Ime, PrimaryWindow},
 };
 
-use crate::demo::{
-    BAR_EMPTY, BAR_FILLED, BOX_FOREGROUND, DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent,
-    SCENE_TOP_LEFT,
-};
+use crate::demo::{DemoScene, DemoScreen, DemoScreenContent};
 
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::FileBrowser);
 const NAME: &str = "File browser";
 const TEXT_FONT: GridFont = GridFont::SAIKSISTT_8X16;
-const TEXT_COLUMNS_PER_ART_COLUMN: u32 = 2;
-const ART_COLUMNS: u32 = 60;
-const ROWS: u32 = 20;
-const ART_BACKGROUND: Color = Color::srgb(0.07, 0.07, 0.12);
-const ART_FILL: Cell = Cell::new(' ', Color::WHITE, ART_BACKGROUND);
-const BORDER_PAINT: CellPaint = CellPaint::new(BOX_FOREGROUND, ART_BACKGROUND);
-const FOCUSED_TITLE_PAINT: CellPaint = CellPaint::new(Color::BLACK, Color::srgb(1.0, 0.85, 0.3));
-
-/// The boxes in drawing cells: each is 30 columns wide with 12 rows inside.
-const LEFT_BOX: CellRectangle = CellRectangle::new(0, 0, 30, 14);
-const RIGHT_BOX: CellRectangle = CellRectangle::new(30, 0, 30, 14);
-const HEALTH_BAR: CellRectangle = CellRectangle::new(6, 19, 12, 1);
-const HEALTH_FILL: f32 = 0.7;
-
-/// Positions on the text layer, in text columns and rows.
-const VISIBLE_ROWS: usize = 12;
-const PANE_WIDTH: u32 = 56;
-const LEFT_PANE: IVec2 = IVec2::new(2, 1);
-const RIGHT_PANE: IVec2 = IVec2::new(62, 1);
-/// The text column where the right box starts; a wheel cell left of it is over the left pane.
-const SPLIT_COLUMN: i32 = 60;
-const HINT_ROW: i32 = 15;
-const STATUS_POSITION: IVec2 = IVec2::new(2, 16);
-const STATUS_WIDTH: u32 = 70;
-const PROMPT_POSITION: IVec2 = IVec2::new(82, 16);
+/// The smallest terminal that always fits: the layout needs this much room.
+const MINIMUM_CELLS: UVec2 = UVec2::new(120, 24);
+/// Rows at the top that the demo header covers.
+const HEADER_ROWS: u32 = 2;
+/// The rows under the panes: hint, status and prompt, rename field, and status bar.
+const FOOTER_ROWS: u32 = 4;
+const STATUS_COLUMNS: u32 = 70;
 const PROMPT: &str = "Press Enter to open";
-const PROMPT_RECTANGLE: CellRectangle = CellRectangle::new(82, 16, 19, 1);
+const PROMPT_COLUMNS: u32 = 19;
 const PROMPT_BLINK_SECONDS: f32 = 1.0;
-const RENAME_LABEL_POSITION: IVec2 = IVec2::new(2, 17);
 const RENAME_LABEL: &str = "Rename:";
-const RENAME_POSITION: IVec2 = IVec2::new(10, 17);
+const RENAME_LABEL_COLUMNS: u32 = 8;
 const RENAME_WIDTH: u32 = 40;
 const CARET_BLINK_SECONDS: f32 = 1.0;
+const CARET_TEXT: &str = "_";
 const MAXIMUM_RENAME_CHARACTERS: usize = 64;
-const HEALTH_LABEL_POSITION: IVec2 = IVec2::new(2, 19);
-const HEALTH_LABEL: &str = "HP 7/10";
 const BROWSE_HINT: &str = "Up, Down, PageUp, PageDown, Home, End: select   Tab: other pane   \
                            Wheel: scroll   F2: rename";
 const EDIT_HINT: &str =
     "Type to edit, Left, Right, Home, End, Backspace, Delete   Enter or F2: done";
+const BAR_TEXT: &str = " Files   Tab switch pane   F2 rename   Esc back to the menu";
 /// Pixels that count as one wheel line when the pointer reports pixels.
 const PIXELS_PER_WHEEL_LINE: f32 = 16.0;
 const MAXIMUM_WHEEL_ROWS: f32 = 8.0;
 
+const BASE_BACKGROUND: Color = Color::srgb(0.05, 0.05, 0.09);
+const BASE_FILL: Cell = Cell::new(' ', Color::WHITE, BASE_BACKGROUND);
+/// The fills for growing: the base grid, then every panel (the last fill repeats).
+const FILLS: [Cell; 2] = [BASE_FILL, Cell::new(' ', Color::WHITE, Color::NONE)];
 const PANE_PAINT: CellPaint =
     CellPaint::new(Color::srgb(0.85, 0.85, 0.9), Color::srgb(0.1, 0.1, 0.16));
-const FOCUSED_SELECTION_PAINT: CellPaint =
-    CellPaint::new(Color::BLACK, Color::srgb(1.0, 0.85, 0.3));
-const UNFOCUSED_SELECTION_PAINT: CellPaint =
+const INACTIVE_SELECTION_PAINT: CellPaint =
     CellPaint::new(Color::WHITE, Color::srgb(0.3, 0.32, 0.45));
-const LABEL_PAINT: CellPaint = CellPaint::new(Color::srgb(0.7, 0.7, 0.75), Color::NONE);
+const BAR_PAINT: CellPaint =
+    CellPaint::new(Color::srgb(0.85, 0.85, 0.9), Color::srgb(0.1, 0.1, 0.3));
+const LABEL_PAINT: CellPaint = CellPaint::new(Color::srgb(0.7, 0.7, 0.75), BASE_BACKGROUND);
 const PROMPT_PAINT: CellPaint =
     CellPaint::new(Color::srgb(1.0, 0.85, 0.3), Color::srgb(0.2, 0.15, 0.0));
-const FIELD_BACKGROUND: Color = Color::srgb(0.12, 0.14, 0.22);
-const FIELD_PAINT: CellPaint = CellPaint::new(Color::WHITE, FIELD_BACKGROUND);
-const CARET_GLYPH: char = '_';
-/// A yellow glyph with no background, so the text layer below shows through.
+const FIELD_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::srgb(0.12, 0.14, 0.22));
+/// A yellow glyph with no background, so the field below shows through.
 const CARET_PAINT: CellPaint = CellPaint::new(Color::srgb(1.0, 0.85, 0.3), Color::NONE);
 const CARET_CLEAR_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::NONE);
 
-const LEFT_FILE_COUNT: usize = 40;
-const RIGHT_FILE_COUNT: usize = 26;
+const LEFT_FILE_COUNT: usize = 80;
+const RIGHT_FILE_COUNT: usize = 50;
 const STEMS: [&str; 8] = [
     "notes", "report", "archive", "photo", "budget", "readme", "invoice", "backup",
 ];
 const EXTENSIONS: [&str; 5] = ["txt", "md", "zip", "png", "csv"];
 const START_RENAME_TEXT: &str = "notes-00.txt";
 
-/// Which of the two panes has the keys.
+/// Marks the terminal that holds the whole browser.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct Screen;
+
+/// Which of the two panes a pane is.
 #[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Pane {
+enum PaneSide {
     #[default]
     Left,
     Right,
 }
 
-impl Pane {
-    const fn other(self) -> Self {
-        match self {
-            Self::Left => Self::Right,
-            Self::Right => Self::Left,
-        }
-    }
-
+impl PaneSide {
     const fn directory(self) -> &'static str {
         match self {
             Self::Left => "src",
             Self::Right => "backup",
-        }
-    }
-
-    const fn origin(self) -> IVec2 {
-        match self {
-            Self::Left => LEFT_PANE,
-            Self::Right => RIGHT_PANE,
         }
     }
 
@@ -140,84 +132,110 @@ impl Pane {
             Self::Right => "Right",
         }
     }
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Left => " Source ",
+            Self::Right => " Backup ",
+        }
+    }
+
+    const fn file_count(self) -> usize {
+        match self {
+            Self::Left => LEFT_FILE_COUNT,
+            Self::Right => RIGHT_FILE_COUNT,
+        }
+    }
 }
 
-/// The fake file name at `index` of `pane`'s list.
-fn file_name(pane: Pane, index: usize) -> String {
+/// The fake file name at `index` of the `side` pane's list.
+fn file_name(side: PaneSide, index: usize) -> String {
     format!(
         "{}/{}-{index:02}.{}",
-        pane.directory(),
+        side.directory(),
         STEMS[index % STEMS.len()],
         EXTENSIONS[index % EXTENSIONS.len()]
     )
 }
 
-/// Everything the browser remembers. It sits on the text layer, which is saved.
+/// A pane: a list of file names. Its `ListView` keeps the selection and the scroll position.
+#[derive(Component, Reflect, Debug)]
+#[reflect(Component)]
+#[require(ListView)]
+struct Pane {
+    side: PaneSide,
+    entries: Vec<String>,
+}
+
+impl Pane {
+    fn new(side: PaneSide) -> Self {
+        Self {
+            side,
+            entries: (0..side.file_count())
+                .map(|index| file_name(side, index))
+                .collect(),
+        }
+    }
+}
+
+/// Marks the pane that has the keys.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct ActivePane;
+
+/// Marks the one-row panel at the bottom.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct StatusBar;
+
+/// Marks the see-through panel that holds only the caret of the rename field.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct CaretLayer;
+
+/// Marks the zone that blinks the caret of the rename field.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct CaretZone;
+
+/// Marks the zone that blinks the prompt.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct PromptZone;
+
+/// The one-line rename field: its text, its caret, and whether it has the keys.
 #[derive(Component, Reflect, Debug, PartialEq)]
 #[reflect(Component, Default)]
-struct FileBrowser {
-    left: ListView,
-    right: ListView,
-    focus: Pane,
+struct RenameField {
     editing: bool,
-    rename: String,
+    text: String,
     caret: TextCaret,
 }
 
-impl Default for FileBrowser {
+impl Default for RenameField {
     fn default() -> Self {
         Self {
-            left: ListView::new(LEFT_FILE_COUNT, VISIBLE_ROWS),
-            right: ListView::new(RIGHT_FILE_COUNT, VISIBLE_ROWS),
-            focus: Pane::Left,
             editing: false,
-            rename: START_RENAME_TEXT.to_owned(),
+            text: START_RENAME_TEXT.to_owned(),
             caret: TextCaret::new(RENAME_WIDTH),
         }
     }
 }
 
-impl FileBrowser {
-    const fn list(&self, pane: Pane) -> &ListView {
-        match pane {
-            Pane::Left => &self.left,
-            Pane::Right => &self.right,
-        }
+impl RenameField {
+    /// F2 while browsing: the keys edit the field, with the caret at the end.
+    fn start(&mut self) {
+        self.editing = true;
+        self.caret.end(&self.text);
     }
 
-    const fn list_mut(&mut self, pane: Pane) -> &mut ListView {
-        match pane {
-            Pane::Left => &mut self.left,
-            Pane::Right => &mut self.right,
-        }
-    }
-
-    /// A key pressed while browsing: the keys move the selection of the focused pane.
-    fn press_browse_key(&mut self, key: KeyCode) {
-        let focus = self.focus;
+    /// A key pressed while renaming that is not a character.
+    fn press_key(&mut self, key: KeyCode) {
         match key {
-            KeyCode::Tab => self.focus = focus.other(),
-            KeyCode::ArrowDown => self.list_mut(focus).select_next(),
-            KeyCode::ArrowUp => self.list_mut(focus).select_previous(),
-            KeyCode::PageDown => self.list_mut(focus).page_down(),
-            KeyCode::PageUp => self.list_mut(focus).page_up(),
-            KeyCode::Home => self.list_mut(focus).select_first(),
-            KeyCode::End => self.list_mut(focus).select_last(),
-            KeyCode::F2 => {
-                self.editing = true;
-                self.caret.end(&self.rename);
-            }
-            _ => {}
-        }
-    }
-
-    /// A key pressed while renaming: the keys edit the one-line field.
-    fn press_edit_key(&mut self, key: KeyCode) {
-        match key {
-            KeyCode::ArrowLeft => self.caret.move_left(&self.rename),
-            KeyCode::ArrowRight => self.caret.move_right(&self.rename),
-            KeyCode::Home => self.caret.home(&self.rename),
-            KeyCode::End => self.caret.end(&self.rename),
+            KeyCode::ArrowLeft => self.caret.move_left(&self.text),
+            KeyCode::ArrowRight => self.caret.move_right(&self.text),
+            KeyCode::Home => self.caret.home(&self.text),
+            KeyCode::End => self.caret.end(&self.text),
             KeyCode::Backspace => self.delete_before_caret(),
             KeyCode::Delete => self.delete_after_caret(),
             KeyCode::Enter | KeyCode::F2 => self.editing = false,
@@ -228,194 +246,141 @@ impl FileBrowser {
     fn delete_before_caret(&mut self) {
         let index = self.caret.index();
         let before = self
-            .rename
+            .text
             .get(..index)
             .and_then(|text| text.chars().next_back());
         if let Some(character) = before {
             let start = index - character.len_utf8();
-            self.rename.remove(start);
-            self.caret.set_index(&self.rename, start);
+            self.text.remove(start);
+            self.caret.set_index(&self.text, start);
         }
     }
 
     fn delete_after_caret(&mut self) {
         let index = self.caret.index();
-        if index < self.rename.len() {
-            self.rename.remove(index);
-            self.caret.set_index(&self.rename, index);
+        if index < self.text.len() {
+            self.text.remove(index);
+            self.caret.set_index(&self.text, index);
         }
     }
 
     /// Types `text` at the caret, as long as the field stays under its length limit.
     fn insert_text(&mut self, text: &str) {
-        let count = self.rename.chars().count() + text.chars().count();
+        let count = self.text.chars().count() + text.chars().count();
         if count > MAXIMUM_RENAME_CHARACTERS {
             return;
         }
         let index = self.caret.index();
-        self.rename.insert_str(index, text);
-        self.caret.set_index(&self.rename, index + text.len());
+        self.text.insert_str(index, text);
+        self.caret.set_index(&self.text, index + text.len());
     }
 
-    /// A click on `cell` of the text layer: a click on a file row selects it and gives its pane
-    /// the keys. Clicks anywhere else do nothing.
-    fn click_cell(&mut self, cell: IVec2) {
-        if cell.y == RENAME_POSITION.y {
-            // A click in the rename field moves its caret, but only while renaming.
-            let column = u32::try_from(cell.x - RENAME_POSITION.x).ok();
-            if let (true, Some(column)) = (self.editing, column)
-                && column < RENAME_WIDTH
-            {
-                self.caret.set_column(&self.rename, column);
-            }
-            return;
+    /// A click on `column` of the field: moves the caret there, but only while renaming.
+    fn click_column(&mut self, column: u32) {
+        if self.editing && column < RENAME_WIDTH {
+            self.caret.set_column(&self.text, column);
         }
-        let pane = if cell.x < SPLIT_COLUMN {
-            Pane::Left
-        } else {
-            Pane::Right
-        };
-        let in_columns = (cell.x - pane.origin().x).cast_unsigned() < PANE_WIDTH;
-        let screen_row = usize::try_from(cell.y - pane.origin().y).ok();
-        let clicked = screen_row.and_then(|row| self.list(pane).row_at(row));
-        if let (true, Some(index)) = (in_columns, clicked) {
-            self.focus = pane;
-            self.list_mut(pane).select(index);
-        }
-    }
-
-    /// The name of the selected file of `pane`, or `None` for an empty list.
-    fn selected_name(&self, pane: Pane) -> Option<String> {
-        self.list(pane)
-            .selected()
-            .map(|index| file_name(pane, index))
     }
 }
 
-/// Marks the drawing layer that holds the boxes and the bar.
-#[derive(Component, Reflect, Default, Debug)]
-#[reflect(Component, Default)]
-struct BrowserFrames;
+/// Where each part of the browser goes, in cells of the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BrowserLayout {
+    left: CellRectangle,
+    right: CellRectangle,
+    hint: CellRectangle,
+    status: CellRectangle,
+    prompt: CellRectangle,
+    rename_label: CellRectangle,
+    rename_field: CellRectangle,
+    status_bar: CellRectangle,
+}
 
-/// Marks the see-through layer that holds the caret of the rename field.
-#[derive(Component, Reflect, Default, Debug)]
-#[reflect(Component, Default)]
-struct CaretLayer;
-
-/// Marks the zone that blinks the caret of the rename field.
-#[derive(Component, Reflect, Default, Debug)]
-#[reflect(Component, Default)]
-struct CaretZone;
+/// Splits the terminal's `area` into the two panes and the footer rows under them.
+fn browser_layout(area: CellRectangle) -> BrowserLayout {
+    let body = area.split_rows(HEADER_ROWS).1;
+    let (panes, footer) = body.split_rows(body.height.saturating_sub(FOOTER_ROWS));
+    let (left, right) = panes.split_columns(panes.width / 2);
+    let (status, prompt_room) = footer.row(1).split_columns(STATUS_COLUMNS);
+    let (rename_label, field_room) = footer.row(2).split_columns(RENAME_LABEL_COLUMNS);
+    BrowserLayout {
+        left,
+        right,
+        hint: footer.row(0),
+        status,
+        prompt: prompt_room.split_columns(PROMPT_COLUMNS).0,
+        rename_label,
+        rename_field: field_room.split_columns(RENAME_WIDTH).0,
+        status_bar: footer.row(3),
+    }
+}
 
 /// Registers the file browser scene.
 pub fn register(app: &mut App) {
-    app.register_saved_component::<FileBrowser>()
-        .register_saved_component::<BrowserFrames>()
+    app.register_saved_component::<Screen>()
+        .register_saved_component::<Pane>()
+        .register_saved_component::<ActivePane>()
+        .register_saved_component::<StatusBar>()
         .register_saved_component::<CaretLayer>()
         .register_saved_component::<CaretZone>()
+        .register_saved_component::<PromptZone>()
+        .register_saved_component::<RenameField>()
         .add_observer(scroll_pane)
         .add_observer(select_clicked_row)
+        .add_observer(click_rename_field)
         .add_systems(OnEnter(SCREEN), spawn_file_browser)
         .add_systems(
             Update,
             (
                 handle_input,
                 switch_input_method,
-                place_caret_zone,
-                draw_text,
+                layout_panels,
+                draw_panes,
+                draw_status_bar,
+                draw_screen,
                 draw_caret_layer,
-                draw_frame_layer,
+                place_caret_zone,
             )
                 .chain()
                 .run_if(in_state(SCREEN)),
         );
 }
 
-/// The pane's title paint: highlighted when the pane has the keys.
-fn title_paint(browser: &FileBrowser, pane: Pane) -> CellPaint {
-    if browser.focus == pane {
-        FOCUSED_TITLE_PAINT
-    } else {
-        BORDER_PAINT
-    }
-}
-
-/// Draws the two titled boxes; the focused pane's title is highlighted.
-fn draw_frames(target: &mut impl DrawTarget, browser: &FileBrowser) {
-    target.draw_titled_box(
-        LEFT_BOX,
-        LineStyle::Double,
-        BORDER_PAINT,
-        " Source ",
-        title_paint(browser, Pane::Left),
-    );
-    target.draw_titled_box(
-        RIGHT_BOX,
-        LineStyle::Double,
-        BORDER_PAINT,
-        " Backup ",
-        title_paint(browser, Pane::Right),
-    );
-}
-
 fn spawn_file_browser(mut commands: Commands) {
-    let text =
-        TextOverlay::from_text_font(TEXT_FONT, TEXT_COLUMNS_PER_ART_COLUMN, ART_COLUMNS, ROWS);
-    let text_font = text.font().clone();
-    let text_canvas = text.into_canvas();
-    let caret_overlay =
-        TextOverlay::from_text_font(TEXT_FONT, TEXT_COLUMNS_PER_ART_COLUMN, ART_COLUMNS, ROWS);
-    let caret_font = caret_overlay.font().clone();
-    let caret_canvas = caret_overlay.into_canvas();
-    let browser = FileBrowser {
-        caret: TextCaret::for_grid(&text_canvas, RENAME_WIDTH),
-        ..FileBrowser::default()
-    };
-    let mut art = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
-    draw_frames(&mut art, &FileBrowser::default());
-    // The health bar needs no model: a fraction, two colors, and a label on the text layer.
-    art.draw_bar(
-        HEALTH_BAR,
-        BarDirection::LeftToRight,
-        HEALTH_FILL,
-        BAR_FILLED,
-        BAR_EMPTY,
-    );
     commands.spawn((
-        Name::new(format!("{NAME} stack")),
-        GridStack,
-        Transform::from_translation(SCENE_TOP_LEFT),
+        Name::new(NAME),
+        Screen,
+        RenameField::default(),
+        Terminal::new(MINIMUM_CELLS, TEXT_FONT),
+        FitToWindow::new(MINIMUM_CELLS).filling(&FILLS),
         DemoScreenContent,
         Saved,
         children![
             (
-                Name::new(NAME),
-                TerminalGrid::from(art),
-                DRAWING_FONT,
-                BrowserFrames,
+                Name::new(format!("{NAME} left")),
+                Pane::new(PaneSide::Left),
+                ActivePane,
+                PickEmptyCells,
+                Panel::default(),
             ),
             (
-                Name::new(format!("{NAME} text")),
-                TerminalGrid::from(text_canvas),
-                text_font,
-                browser,
-                children![(
-                    Name::new(format!("{NAME} prompt")),
-                    CellEffectZone::new(
-                        PROMPT_RECTANGLE,
-                        [CellEffect::blink(PROMPT_BLINK_SECONDS)]
-                    ),
-                    Saved,
-                )],
+                Name::new(format!("{NAME} right")),
+                Pane::new(PaneSide::Right),
+                PickEmptyCells,
+                Panel::default(),
             ),
-            // A see-through layer above the text that holds only the caret, so hiding the caret
-            // never hides the character under it. `OverlayLayer` lets clicks reach the text.
+            (
+                Name::new(format!("{NAME} status")),
+                StatusBar,
+                Panel::default(),
+            ),
+            // A see-through panel above the rest that holds only the caret, so hiding the caret
+            // never hides the character under it. `OverlayLayer` lets clicks reach the terminal.
             (
                 Name::new(format!("{NAME} caret")),
-                TerminalGrid::from(caret_canvas),
-                caret_font,
                 CaretLayer,
                 OverlayLayer,
+                Panel::default(),
                 children![(
                     Name::new(format!("{NAME} caret blink")),
                     // Empty until the rename starts; `place_caret_zone` moves it.
@@ -427,8 +392,30 @@ fn spawn_file_browser(mut commands: Commands) {
                     Saved,
                 )],
             ),
+            (
+                Name::new(format!("{NAME} prompt")),
+                CellEffectZone::new(
+                    CellRectangle::new(0, 0, 0, 0),
+                    [CellEffect::blink(PROMPT_BLINK_SECONDS)]
+                ),
+                PromptZone,
+                Saved,
+            ),
         ],
     ));
+}
+
+/// Moves the selection of a pane for a navigation key.
+fn navigate(list: &mut ListView, key: KeyCode) {
+    match key {
+        KeyCode::ArrowDown => list.select_next(),
+        KeyCode::ArrowUp => list.select_previous(),
+        KeyCode::PageDown => list.page_down(),
+        KeyCode::PageUp => list.page_up(),
+        KeyCode::Home => list.select_first(),
+        KeyCode::End => list.select_last(),
+        _ => {}
+    }
 }
 
 /// Reads every key press in arrival order, key repeats included, so a held Backspace or arrow
@@ -439,9 +426,12 @@ fn handle_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut inputs: MessageReader<KeyboardInput>,
     mut methods: MessageReader<Ime>,
-    mut browsers: Query<&mut FileBrowser>,
+    mut rename: Single<&mut RenameField, With<Screen>>,
+    mut panes: Query<(Entity, &mut ListView), With<Pane>>,
+    active_pane: Single<Entity, With<ActivePane>>,
+    mut commands: Commands,
 ) -> Result {
-    let mut browser = browsers.single_mut()?;
+    let mut active = *active_pane;
     let chord = keys.any_pressed([
         KeyCode::ControlLeft,
         KeyCode::ControlRight,
@@ -452,21 +442,40 @@ fn handle_input(
         if input.state != ButtonState::Pressed {
             continue;
         }
-        if !browser.editing {
-            browser.press_browse_key(input.key_code);
+        if rename.editing {
+            match &input.logical_key {
+                Key::Character(text) if !chord => rename.insert_text(text.as_str()),
+                Key::Space if !chord => rename.insert_text(" "),
+                _ => rename.press_key(input.key_code),
+            }
             continue;
         }
-        match &input.logical_key {
-            Key::Character(text) if !chord => browser.insert_text(text.as_str()),
-            Key::Space if !chord => browser.insert_text(" "),
-            _ => browser.press_edit_key(input.key_code),
+        match input.key_code {
+            KeyCode::F2 => rename.start(),
+            KeyCode::Tab => {
+                // With two panes, the keys go to the one that does not have them.
+                let mut next = active;
+                for (entity, _) in &panes {
+                    if entity == active {
+                        commands.entity(entity).remove::<ActivePane>();
+                    } else {
+                        commands.entity(entity).insert(ActivePane);
+                        next = entity;
+                    }
+                }
+                active = next;
+            }
+            key => {
+                let (_, mut list) = panes.get_mut(active)?;
+                navigate(&mut list, key);
+            }
         }
     }
     for method in methods.read() {
         if let Ime::Commit { value, .. } = method
-            && browser.editing
+            && rename.editing
         {
-            browser.insert_text(value);
+            rename.insert_text(value);
         }
     }
     Ok(())
@@ -474,13 +483,12 @@ fn handle_input(
 
 /// Turns the window's input method on while the rename field has the keys.
 fn switch_input_method(
-    browsers: Query<&FileBrowser>,
+    rename: Single<&RenameField, With<Screen>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) -> Result {
-    let editing = browsers.single()?.editing;
     let mut window = windows.single_mut()?;
-    if window.ime_enabled != editing {
-        window.ime_enabled = editing;
+    if window.ime_enabled != rename.editing {
+        window.ime_enabled = rename.editing;
     }
     Ok(())
 }
@@ -501,43 +509,214 @@ fn wheel_rows(unit: MouseScrollUnit, y: f32) -> isize {
     rows.clamp(-MAXIMUM_WHEEL_ROWS, MAXIMUM_WHEEL_ROWS) as isize
 }
 
-/// Scrolls the pane under the pointer; the selection and the focus stay where they are.
-fn scroll_pane(on: On<CellScrolled>, mut browsers: Query<&mut FileBrowser>) {
-    // The drawing layer below also gets wheel events where no text cell is hit; it has no
-    // browser, and ignoring it is normal.
-    let Ok(mut browser) = browsers.get_mut(on.layer) else {
+/// Scrolls the pane under the pointer; the selection and the keys stay where they are.
+fn scroll_pane(on: On<CellScrolled>, mut panes: Query<&mut ListView, With<Pane>>) {
+    // The terminal and the status bar get wheel events too; they are no pane, which is normal.
+    let Ok(mut list) = panes.get_mut(on.layer) else {
         return;
     };
-    let pane = if on.cell.x < SPLIT_COLUMN {
-        Pane::Left
-    } else {
-        Pane::Right
-    };
-    browser.list_mut(pane).scroll_by(wheel_rows(on.unit, on.y));
+    list.scroll_by(wheel_rows(on.unit, on.y));
+}
+
+/// The list row under `cell` of a pane whose own grid is `area`, inside its frame.
+fn clicked_index(area: CellRectangle, list: &ListView, cell: IVec2) -> Option<usize> {
+    area.inset(1).row_of(cell).and_then(|row| list.row_at(row))
 }
 
 /// Selects the clicked row and gives its pane the keys.
-fn select_clicked_row(on: On<CellClicked>, mut browsers: Query<&mut FileBrowser>) {
-    // Clicks on the drawing layer have no browser; ignoring them is normal.
-    let Ok(mut browser) = browsers.get_mut(on.layer) else {
+fn select_clicked_row(
+    on: On<CellClicked>,
+    mut panes: Query<(&TerminalGrid, &mut ListView), With<Pane>>,
+    active_pane: Single<Entity, With<ActivePane>>,
+    mut commands: Commands,
+) {
+    // Clicks on the terminal and the status bar are no pane's; ignoring them is normal.
+    let Ok((grid, mut list)) = panes.get_mut(on.layer) else {
         return;
     };
-    browser.click_cell(on.cell);
+    let Some(index) = clicked_index(grid.area(), &list, on.cell) else {
+        return;
+    };
+    list.select(index);
+    if *active_pane != on.layer {
+        commands.entity(*active_pane).remove::<ActivePane>();
+        commands.entity(on.layer).insert(ActivePane);
+    }
+}
+
+/// A click in the rename field moves the caret, while renaming.
+fn click_rename_field(
+    on: On<CellClicked>,
+    mut screens: Query<(&mut RenameField, &TerminalGrid), With<Screen>>,
+) {
+    // Clicks on the panes are not the terminal's; ignoring them is normal.
+    let Ok((mut rename, grid)) = screens.get_mut(on.layer) else {
+        return;
+    };
+    let field = browser_layout(grid.area()).rename_field;
+    if field.contains(on.cell) {
+        rename.click_column((on.cell.x - field.x).cast_unsigned());
+    }
+}
+
+/// The pane panels with their lists, kept apart from the status bar and caret panels.
+type PanePanels<'world, 'state> = Query<
+    'world,
+    'state,
+    (&'static Pane, &'static mut Panel, &'static mut ListView),
+    (Without<StatusBar>, Without<CaretLayer>),
+>;
+
+/// Lays the panels out for the terminal's size this frame, and tells each list how many rows it
+/// has and how many fit inside its frame.
+fn layout_panels(
+    screen: Single<GridWriter, With<Screen>>,
+    mut panes: PanePanels,
+    mut status_bar: Single<&mut Panel, (With<StatusBar>, Without<CaretLayer>)>,
+    mut caret_layer: Single<&mut Panel, (With<CaretLayer>, Without<StatusBar>)>,
+    mut prompt_zone: Single<&mut CellEffectZone, With<PromptZone>>,
+) {
+    let layout = browser_layout(screen.area());
+    for (pane, mut panel, mut list) in &mut panes {
+        let rectangle = match pane.side {
+            PaneSide::Left => layout.left,
+            PaneSide::Right => layout.right,
+        };
+        panel.set_if_neq(Panel::new(rectangle));
+        if list.row_count() != pane.entries.len() {
+            list.set_row_count(pane.entries.len());
+        }
+        let visible_rows =
+            usize::try_from(rectangle.height.saturating_sub(2)).unwrap_or(usize::MAX);
+        if list.visible_rows() != visible_rows {
+            list.set_visible_rows(visible_rows);
+        }
+    }
+    status_bar.set_if_neq(Panel::new(layout.status_bar));
+    caret_layer.set_if_neq(Panel::new(layout.rename_field));
+    let shape = ZoneShape::Rectangle(layout.prompt);
+    if prompt_zone.shape() != shape {
+        prompt_zone.set_shape(shape);
+    }
+}
+
+/// Draws one pane on its own grid: a frame (double lines while it has the keys) and one row of
+/// text per visible file. The selected row is inverted while the pane has the keys.
+fn draw_pane(target: &mut impl DrawTarget, pane: &Pane, list: &ListView, has_keys: bool) {
+    let area = target.area();
+    target.fill_rectangle(area, ' ', PANE_PAINT);
+    let style = if has_keys {
+        LineStyle::Double
+    } else {
+        LineStyle::Single
+    };
+    target.draw_window(area, style, pane.side.title());
+    let inner = area.inset(1);
+    for (row, index) in list.visible() {
+        let is_selected = list.selected() == Some(index);
+        let marker = if is_selected { '>' } else { ' ' };
+        let paint = match (is_selected, has_keys) {
+            (true, true) => TextPaint::default().inverted(),
+            (true, false) => TextPaint::from(INACTIVE_SELECTION_PAINT),
+            (false, _) => TextPaint::default(),
+        };
+        // `layout_panels` keeps the list as long as the entries, so the index is in range.
+        let text = format!("{marker} {}", pane.entries[index]);
+        target.write_row(inner, row, &text, paint);
+    }
+}
+
+fn draw_panes(mut panes: Query<(&Pane, &ListView, Has<ActivePane>, GridWriter)>) {
+    for (pane, list, has_keys, mut writer) in &mut panes {
+        draw_pane(&mut writer, pane, list, has_keys);
+    }
+}
+
+/// Draws the status bar: its own colors, then the text with the colors swapped.
+fn draw_bar(target: &mut impl DrawTarget) {
+    let area = target.area();
+    target.fill_rectangle(area, ' ', BAR_PAINT);
+    target.write_row(area, 0, BAR_TEXT, TextPaint::default().inverted());
+}
+
+fn draw_status_bar(mut bar: Single<GridWriter, With<StatusBar>>) {
+    draw_bar(&mut *bar);
+}
+
+/// The status line: which pane has the keys and which file is selected there.
+fn status_text(pane: &Pane, list: &ListView) -> String {
+    let selected = list
+        .selected()
+        .and_then(|index| pane.entries.get(index))
+        .map_or("nothing", String::as_str);
+    format!("{} pane, selected: {selected}", pane.side.name())
+}
+
+/// Draws what is on the terminal itself, under the panels: the hint, the status line, the prompt,
+/// and the rename field.
+fn draw_base(
+    target: &mut impl DrawTarget,
+    layout: &BrowserLayout,
+    rename: &RenameField,
+    status: &str,
+) {
+    target.clear(BASE_FILL);
+    let hint = if rename.editing {
+        EDIT_HINT
+    } else {
+        BROWSE_HINT
+    };
+    target.write_row(layout.hint, 0, hint, LABEL_PAINT);
+    target.write_row(layout.status, 0, status, LABEL_PAINT);
+    target.write_row(layout.prompt, 0, PROMPT, PROMPT_PAINT);
+    target.write_row(layout.rename_label, 0, RENAME_LABEL, LABEL_PAINT);
+    let (visible_text, _) = rename.caret.view(&rename.text);
+    target.write_row(layout.rename_field, 0, visible_text, FIELD_PAINT);
+}
+
+fn draw_screen(
+    mut screen: Single<GridWriter, With<Screen>>,
+    rename: Single<&RenameField, With<Screen>>,
+    active: Single<(&Pane, &ListView), With<ActivePane>>,
+) {
+    let layout = browser_layout(screen.area());
+    let (pane, list) = *active;
+    draw_base(&mut *screen, &layout, &rename, &status_text(pane, list));
+}
+
+/// Draws the caret on its own see-through panel: only the caret cell holds a glyph, so the blink
+/// effect, which hides the glyph, never hides the text under it.
+fn draw_caret(target: &mut impl DrawTarget, rename: &RenameField) {
+    // Clear the row first, so the caret of an earlier frame never stays behind.
+    target.write_row(target.area(), 0, "", CARET_CLEAR_PAINT);
+    if rename.editing {
+        let (_, caret_column) = rename.caret.view(&rename.text);
+        target.write_truncated_text(
+            TextLine::new(IVec2::new(caret_column.cast_signed(), 0), 1),
+            CARET_TEXT,
+            CARET_PAINT,
+        );
+    }
+}
+
+fn draw_caret_layer(
+    rename: Single<&RenameField, With<Screen>>,
+    mut caret: Single<GridWriter, With<CaretLayer>>,
+) {
+    draw_caret(&mut *caret, &rename);
 }
 
 /// Moves the caret's blink zone onto the caret cell, and restarts its blink on every key press so
 /// the caret is shown while the user types.
 fn place_caret_zone(
     keys: Res<ButtonInput<KeyCode>>,
-    browsers: Query<&FileBrowser>,
-    mut zones: Query<(&mut CellEffectZone, &TweenClock), With<CaretZone>>,
-) -> Result {
-    let browser = browsers.single()?;
-    let (mut zone, clock) = zones.single_mut()?;
-    let rectangle = if browser.editing {
-        let (_, caret_column) = browser.caret.view(&browser.rename);
-        let column = RENAME_POSITION.x + caret_column.cast_signed();
-        CellRectangle::new(column, RENAME_POSITION.y, 1, 1)
+    rename: Single<&RenameField, With<Screen>>,
+    mut zone: Single<(&mut CellEffectZone, &TweenClock), With<CaretZone>>,
+) {
+    let (zone, clock) = &mut *zone;
+    let rectangle = if rename.editing {
+        let (_, caret_column) = rename.caret.view(&rename.text);
+        CellRectangle::new(caret_column.cast_signed(), 0, 1, 1)
     } else {
         CellRectangle::new(0, 0, 0, 0)
     };
@@ -548,148 +727,14 @@ fn place_caret_zone(
     if keys.get_just_pressed().next().is_some() {
         zone.set_start_seconds(clock.elapsed_seconds());
     }
-    Ok(())
-}
-
-fn draw_text(mut layers: Query<(&FileBrowser, GridWriter)>) -> Result {
-    let (browser, mut writer) = layers.single_mut()?;
-    draw_browser(&mut writer, browser);
-    Ok(())
-}
-
-fn draw_frame_layer(
-    browsers: Query<&FileBrowser>,
-    mut frames: Query<GridWriter, With<BrowserFrames>>,
-) -> Result {
-    let browser = browsers.single()?;
-    let mut writer = frames.single_mut()?;
-    draw_frames(&mut writer, browser);
-    Ok(())
-}
-
-fn row_position(origin: IVec2, row: usize) -> IVec2 {
-    origin + IVec2::new(0, i32::try_from(row).unwrap_or(i32::MAX))
-}
-
-fn draw_pane(target: &mut impl DrawTarget, pane: Pane, browser: &FileBrowser) {
-    let list = browser.list(pane);
-    let selected_row = list.selected().and_then(|index| list.row_of(index));
-    let selection_paint = if browser.focus == pane {
-        FOCUSED_SELECTION_PAINT
-    } else {
-        UNFOCUSED_SELECTION_PAINT
-    };
-    for row in 0..VISIBLE_ROWS {
-        let window = TextLine::new(row_position(pane.origin(), row), PANE_WIDTH);
-        target.write_truncated_text(window, "", PANE_PAINT);
-    }
-    for (row, index) in list.visible() {
-        let is_selected = selected_row == Some(row);
-        let marker = if is_selected { '>' } else { ' ' };
-        let window = TextLine::new(row_position(pane.origin(), row), PANE_WIDTH);
-        let paint = if is_selected {
-            selection_paint
-        } else {
-            PANE_PAINT
-        };
-        target.write_truncated_text(
-            window,
-            &format!("{marker} {}", file_name(pane, index)),
-            paint,
-        );
-    }
-}
-
-fn draw_rename_field(target: &mut impl DrawTarget, browser: &FileBrowser) {
-    target.write_truncated_text(
-        TextLine::new(RENAME_LABEL_POSITION, 7),
-        RENAME_LABEL,
-        LABEL_PAINT,
-    );
-    let (visible_text, _) = browser.caret.view(&browser.rename);
-    target.write_truncated_text(
-        TextLine::new(RENAME_POSITION, RENAME_WIDTH),
-        visible_text,
-        FIELD_PAINT,
-    );
-}
-
-/// Draws the caret on its own see-through layer: only the caret cell holds a glyph, so the blink
-/// effect, which hides the glyph, never hides the text under it.
-fn draw_caret(target: &mut impl DrawTarget, browser: &FileBrowser) {
-    // Clear the field's row first, so the caret of an earlier frame never stays behind.
-    target.write_truncated_text(
-        TextLine::new(RENAME_POSITION, RENAME_WIDTH),
-        "",
-        CARET_CLEAR_PAINT,
-    );
-    if !browser.editing {
-        return;
-    }
-    let (_, caret_column) = browser.caret.view(&browser.rename);
-    let caret_position = RENAME_POSITION + IVec2::new(caret_column.cast_signed(), 0);
-    target.write_truncated_text(
-        TextLine::new(caret_position, 1),
-        &CARET_GLYPH.to_string(),
-        CARET_PAINT,
-    );
-}
-
-fn draw_caret_layer(
-    browsers: Query<&FileBrowser>,
-    mut carets: Query<GridWriter, With<CaretLayer>>,
-) -> Result {
-    let browser = browsers.single()?;
-    let mut writer = carets.single_mut()?;
-    draw_caret(&mut writer, browser);
-    Ok(())
-}
-
-fn draw_browser(target: &mut impl DrawTarget, browser: &FileBrowser) {
-    draw_pane(target, Pane::Left, browser);
-    draw_pane(target, Pane::Right, browser);
-    let hint = if browser.editing {
-        EDIT_HINT
-    } else {
-        BROWSE_HINT
-    };
-    target.write_truncated_text(
-        TextLine::new(IVec2::new(2, HINT_ROW), 116),
-        hint,
-        LABEL_PAINT,
-    );
-    let selected = browser
-        .selected_name(browser.focus)
-        .unwrap_or_else(|| "nothing".to_owned());
-    let status = format!("{} pane, selected: {selected}", browser.focus.name());
-    target.write_truncated_text(
-        TextLine::new(STATUS_POSITION, STATUS_WIDTH),
-        &status,
-        LABEL_PAINT,
-    );
-    target.write_truncated_text(
-        TextLine::new(PROMPT_POSITION, PROMPT_RECTANGLE.width),
-        PROMPT,
-        PROMPT_PAINT,
-    );
-    draw_rename_field(target, browser);
-    target.write_truncated_text(
-        TextLine::new(HEALTH_LABEL_POSITION, 9),
-        HEALTH_LABEL,
-        LABEL_PAINT,
-    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn canvas() -> GridCanvas {
-        GridCanvas::new(
-            ART_COLUMNS * TEXT_COLUMNS_PER_ART_COLUMN,
-            ROWS,
-            Cell::new(' ', Color::WHITE, Color::NONE),
-        )
+    fn canvas(width: u32, height: u32) -> GridCanvas {
+        GridCanvas::new(width, height, Cell::default())
     }
 
     fn text_at(canvas: &GridCanvas, position: IVec2, length: i32) -> String {
@@ -702,25 +747,55 @@ mod tests {
             .collect()
     }
 
-    fn drawn(browser: &FileBrowser) -> GridCanvas {
-        let mut canvas = canvas();
-        draw_browser(&mut canvas, browser);
-        canvas
+    fn list_of(count: usize, visible_rows: usize) -> ListView {
+        ListView::new(count, visible_rows)
     }
 
     #[test]
-    fn the_selection_scrolls_the_focused_pane_only() {
-        let mut browser = FileBrowser::default();
-        for _ in 0..14 {
-            browser.press_browse_key(KeyCode::ArrowDown);
-        }
-        assert_eq!(browser.left.selected(), Some(14));
-        assert_eq!(browser.left.first_visible(), 3);
-        assert_eq!(browser.right.selected(), Some(0));
-        browser.press_browse_key(KeyCode::Tab);
-        browser.press_browse_key(KeyCode::End);
-        assert_eq!(browser.right.selected(), Some(RIGHT_FILE_COUNT - 1));
-        assert_eq!(browser.left.selected(), Some(14));
+    fn the_layout_splits_the_terminal_into_panes_and_footer_rows() {
+        let layout = browser_layout(CellRectangle::new(0, 0, 160, 45));
+        assert_eq!(layout.left, CellRectangle::new(0, 2, 80, 39));
+        assert_eq!(layout.right, CellRectangle::new(80, 2, 80, 39));
+        assert_eq!(layout.hint, CellRectangle::new(0, 41, 160, 1));
+        assert_eq!(layout.status, CellRectangle::new(0, 42, 70, 1));
+        assert_eq!(layout.prompt, CellRectangle::new(70, 42, 19, 1));
+        assert_eq!(layout.rename_label, CellRectangle::new(0, 43, 8, 1));
+        assert_eq!(layout.rename_field, CellRectangle::new(8, 43, 40, 1));
+        assert_eq!(layout.status_bar, CellRectangle::new(0, 44, 160, 1));
+    }
+
+    #[test]
+    fn a_terminal_too_small_for_the_footer_leaves_no_pane_and_does_not_panic() {
+        let layout = browser_layout(CellRectangle::new(0, 0, 10, 3));
+        assert_eq!(layout.left.height, 0);
+        assert_eq!(layout.right.height, 0);
+    }
+
+    #[test]
+    fn the_prompt_width_is_the_prompt_length() {
+        assert_eq!(PROMPT.chars().count(), PROMPT_COLUMNS as usize);
+        assert_eq!(
+            RENAME_LABEL.chars().count() + 1,
+            RENAME_LABEL_COLUMNS as usize
+        );
+    }
+
+    #[test]
+    fn the_keys_move_the_selection_and_scroll_the_window() {
+        let mut list = list_of(80, 37);
+        navigate(&mut list, KeyCode::PageDown);
+        assert_eq!(list.selected(), Some(37));
+        assert_eq!(list.first_visible(), 1);
+        navigate(&mut list, KeyCode::End);
+        assert_eq!(list.selected(), Some(79));
+        navigate(&mut list, KeyCode::Home);
+        assert_eq!(list.selected(), Some(0));
+        navigate(&mut list, KeyCode::ArrowDown);
+        navigate(&mut list, KeyCode::ArrowDown);
+        navigate(&mut list, KeyCode::ArrowUp);
+        assert_eq!(list.selected(), Some(1));
+        navigate(&mut list, KeyCode::KeyA);
+        assert_eq!(list.selected(), Some(1));
     }
 
     #[test]
@@ -733,138 +808,152 @@ mod tests {
     }
 
     #[test]
-    fn the_drawn_pane_marks_the_selected_row_and_scrolls_with_the_list() {
-        let mut browser = FileBrowser::default();
-        let canvas_at_start = drawn(&browser);
-        assert_eq!(text_at(&canvas_at_start, LEFT_PANE, 15), "> src/notes-00.");
-        assert_eq!(
-            text_at(&canvas_at_start, RIGHT_PANE + IVec2::Y, 6),
-            "  back"
-        );
-        for _ in 0..13 {
-            browser.press_browse_key(KeyCode::ArrowDown);
-        }
-        let scrolled = drawn(&browser);
-        assert_eq!(text_at(&scrolled, LEFT_PANE, 3), "  s");
-        let last_row = IVec2::new(LEFT_PANE.x, LEFT_PANE.y + 11);
-        assert_eq!(text_at(&scrolled, last_row, 2), "> ");
-        assert!(text_at(&scrolled, last_row, 20).contains("-13."));
-        assert!(text_at(&scrolled, STATUS_POSITION, 40).starts_with("Left pane, selected: src/"));
+    fn a_drawn_pane_marks_the_selected_row_and_frames_the_pane_with_the_keys() {
+        let pane = Pane::new(PaneSide::Left);
+        let mut list = list_of(pane.entries.len(), 4);
+        let mut active = canvas(30, 6);
+        draw_pane(&mut active, &pane, &list, true);
+        assert_eq!(text_at(&active, IVec2::new(1, 1), 15), "> src/notes-00.");
+        assert_eq!(text_at(&active, IVec2::new(1, 2), 3), "  s");
+        assert_eq!(active.get(IVec2::ZERO).map(Cell::glyph), Some('╔'));
+        let mut idle = canvas(30, 6);
+        draw_pane(&mut idle, &pane, &list, false);
+        assert_eq!(idle.get(IVec2::ZERO).map(Cell::glyph), Some('┌'));
+        list.select(5);
+        let mut scrolled = canvas(30, 6);
+        draw_pane(&mut scrolled, &pane, &list, true);
+        assert_eq!(text_at(&scrolled, IVec2::new(1, 4), 16), "> src/readme-05.");
+    }
+
+    #[test]
+    fn redrawing_an_inverted_selection_gives_the_same_cells() {
+        let pane = Pane::new(PaneSide::Right);
+        let list = list_of(pane.entries.len(), 4);
+        let mut target = canvas(30, 6);
+        draw_pane(&mut target, &pane, &list, true);
+        let first = target.get(IVec2::new(2, 1)).copied();
+        draw_pane(&mut target, &pane, &list, true);
+        assert_eq!(target.get(IVec2::new(2, 1)).copied(), first);
+        let selected = first.map(|cell| cell.background());
+        assert_eq!(selected, PANE_PAINT.foreground_color());
+    }
+
+    #[test]
+    fn a_click_picks_the_row_inside_the_frame() {
+        let mut list = list_of(30, 4);
+        list.scroll_by(5);
+        let area = CellRectangle::new(0, 0, 20, 6);
+        assert_eq!(clicked_index(area, &list, IVec2::new(3, 1)), Some(5));
+        assert_eq!(clicked_index(area, &list, IVec2::new(3, 4)), Some(8));
+        // The frame, the cell under the last row, and cells outside the pane pick nothing.
+        assert_eq!(clicked_index(area, &list, IVec2::new(3, 0)), None);
+        assert_eq!(clicked_index(area, &list, IVec2::new(0, 2)), None);
+        assert_eq!(clicked_index(area, &list, IVec2::new(19, 2)), None);
+        assert_eq!(clicked_index(area, &list, IVec2::new(3, 5)), None);
+        assert_eq!(clicked_index(area, &list, IVec2::new(25, 2)), None);
     }
 
     #[test]
     fn renaming_edits_the_text_at_the_caret() {
-        let mut browser = FileBrowser::default();
-        browser.press_browse_key(KeyCode::F2);
-        assert!(browser.editing);
-        assert_eq!(browser.caret.index(), START_RENAME_TEXT.len());
-        browser.press_edit_key(KeyCode::Backspace);
-        browser.press_edit_key(KeyCode::Home);
-        browser.insert_text("x");
-        assert_eq!(browser.rename, "xnotes-00.tx");
-        browser.press_edit_key(KeyCode::Delete);
-        assert_eq!(browser.rename, "xotes-00.tx");
-        browser.press_edit_key(KeyCode::Enter);
-        assert!(!browser.editing);
-    }
-
-    #[test]
-    fn the_caret_cell_is_drawn_only_while_renaming() {
-        let mut browser = FileBrowser::default();
-        let mut idle_caret = canvas();
-        draw_caret(&mut idle_caret, &browser);
-        assert_eq!(idle_caret.get(RENAME_POSITION).map(Cell::glyph), Some(' '));
-        browser.press_browse_key(KeyCode::F2);
-        browser.press_edit_key(KeyCode::Home);
-        // The text layer keeps the plain text, even under the caret.
-        let text = drawn(&browser);
-        assert_eq!(text.get(RENAME_POSITION).map(Cell::glyph), Some('n'));
-        let mut overlay = canvas();
-        draw_caret(&mut overlay, &browser);
-        let caret_cell = overlay.get(RENAME_POSITION).copied();
-        assert_eq!(caret_cell.map(|cell| cell.glyph()), Some(CARET_GLYPH));
-        assert_eq!(
-            caret_cell.map(|cell| cell.foreground()),
-            CARET_PAINT.foreground_color()
-        );
-        // Everywhere else the overlay is empty and see-through.
-        let neighbor = overlay.get(RENAME_POSITION + IVec2::X).copied();
-        assert_eq!(neighbor.map(|cell| cell.glyph()), Some(' '));
-        assert_eq!(neighbor.map(|cell| cell.background()), Some(Color::NONE));
-        // Moving the caret leaves no old caret behind.
-        browser.press_edit_key(KeyCode::ArrowRight);
-        draw_caret(&mut overlay, &browser);
-        assert_eq!(overlay.get(RENAME_POSITION).map(Cell::glyph), Some(' '));
-        assert_eq!(
-            overlay.get(RENAME_POSITION + IVec2::X).map(Cell::glyph),
-            Some(CARET_GLYPH)
-        );
+        let mut rename = RenameField::default();
+        rename.start();
+        assert!(rename.editing);
+        assert_eq!(rename.caret.index(), START_RENAME_TEXT.len());
+        rename.press_key(KeyCode::Backspace);
+        rename.press_key(KeyCode::Home);
+        rename.insert_text("x");
+        assert_eq!(rename.text, "xnotes-00.tx");
+        rename.press_key(KeyCode::Delete);
+        assert_eq!(rename.text, "xotes-00.tx");
+        rename.press_key(KeyCode::Enter);
+        assert!(!rename.editing);
     }
 
     #[test]
     fn text_from_an_input_method_is_inserted_at_the_caret() {
-        let mut browser = FileBrowser::default();
-        browser.press_browse_key(KeyCode::F2);
-        browser.press_edit_key(KeyCode::Home);
-        browser.insert_text("雨");
-        assert_eq!(browser.rename, "雨notes-00.txt");
-        assert_eq!(browser.caret.index(), "雨".len());
+        let mut rename = RenameField::default();
+        rename.start();
+        rename.press_key(KeyCode::Home);
+        rename.insert_text("雨");
+        assert_eq!(rename.text, "雨notes-00.txt");
+        assert_eq!(rename.caret.index(), "雨".len());
     }
 
     #[test]
-    fn a_click_in_the_rename_field_moves_the_caret_only_while_renaming() {
-        let mut browser = FileBrowser::default();
-        let in_field = RENAME_POSITION + IVec2::new(3, 0);
-        browser.click_cell(in_field);
-        assert_eq!(browser.caret.index(), 0);
-        browser.press_browse_key(KeyCode::F2);
-        browser.click_cell(in_field);
-        assert_eq!(browser.caret.index(), 3);
-        browser.click_cell(RENAME_POSITION + IVec2::new(30, 0));
-        assert_eq!(browser.caret.index(), START_RENAME_TEXT.len());
-        browser.click_cell(RENAME_POSITION + IVec2::new(-1, 0));
-        assert_eq!(browser.caret.index(), START_RENAME_TEXT.len());
-        assert_eq!(browser.left.selected(), Some(0));
+    fn a_click_in_the_field_moves_the_caret_only_while_renaming() {
+        let mut rename = RenameField::default();
+        rename.click_column(3);
+        assert_eq!(rename.caret.index(), 0);
+        rename.start();
+        rename.click_column(3);
+        assert_eq!(rename.caret.index(), 3);
+        rename.click_column(30);
+        assert_eq!(rename.caret.index(), START_RENAME_TEXT.len());
+        rename.click_column(RENAME_WIDTH);
+        assert_eq!(rename.caret.index(), START_RENAME_TEXT.len());
     }
 
     #[test]
-    fn a_click_selects_the_row_under_it_and_focuses_its_pane() {
-        let mut browser = FileBrowser::default();
-        browser.left.scroll_by(5);
-        // Screen row 2 of the right pane, which shows list row 2.
-        browser.click_cell(RIGHT_PANE + IVec2::new(3, 2));
-        assert_eq!(browser.focus, Pane::Right);
-        assert_eq!(browser.right.selected(), Some(2));
-        // Screen row 3 of the left pane, scrolled to start at row 5.
-        browser.click_cell(LEFT_PANE + IVec2::new(1, 3));
-        assert_eq!(browser.focus, Pane::Left);
-        assert_eq!(browser.left.selected(), Some(8));
-    }
-
-    #[test]
-    fn a_click_outside_the_file_rows_changes_nothing() {
-        let mut browser = FileBrowser::default();
-        let before = FileBrowser::default();
-        browser.click_cell(IVec2::new(2, 0));
-        browser.click_cell(IVec2::new(2, 13));
-        browser.click_cell(IVec2::new(0, 3));
-        browser.click_cell(IVec2::new(59, 3));
-        assert_eq!(browser, before);
-    }
-
-    #[test]
-    fn the_title_of_the_focused_pane_is_highlighted() {
-        let mut browser = FileBrowser::default();
-        assert_eq!(title_paint(&browser, Pane::Left), FOCUSED_TITLE_PAINT);
-        assert_eq!(title_paint(&browser, Pane::Right), BORDER_PAINT);
-        browser.press_browse_key(KeyCode::Tab);
-        assert_eq!(title_paint(&browser, Pane::Left), BORDER_PAINT);
-        let mut frames = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
-        draw_frames(&mut frames, &browser);
-        let title_cell = frames.get(IVec2::new(41, 0)).copied();
+    fn the_caret_cell_is_drawn_only_while_renaming() {
+        let mut rename = RenameField::default();
+        let mut overlay = canvas(RENAME_WIDTH, 1);
+        draw_caret(&mut overlay, &rename);
+        assert_eq!(overlay.get(IVec2::ZERO).map(Cell::glyph), Some(' '));
+        rename.start();
+        rename.press_key(KeyCode::Home);
+        draw_caret(&mut overlay, &rename);
+        let caret_cell = overlay.get(IVec2::ZERO).copied();
+        assert_eq!(caret_cell.map(|cell| cell.glyph()), Some('_'));
         assert_eq!(
-            title_cell.map(|cell| cell.background()),
-            FOCUSED_TITLE_PAINT.background_color()
+            caret_cell.map(|cell| cell.foreground()),
+            CARET_PAINT.foreground_color()
+        );
+        // The rest of the overlay is empty and see-through.
+        let neighbor = overlay.get(IVec2::X).copied();
+        assert_eq!(neighbor.map(|cell| cell.glyph()), Some(' '));
+        assert_eq!(neighbor.map(|cell| cell.background()), Some(Color::NONE));
+        // Moving the caret leaves no old caret behind.
+        rename.press_key(KeyCode::ArrowRight);
+        draw_caret(&mut overlay, &rename);
+        assert_eq!(overlay.get(IVec2::ZERO).map(Cell::glyph), Some(' '));
+        assert_eq!(overlay.get(IVec2::X).map(Cell::glyph), Some('_'));
+    }
+
+    #[test]
+    fn the_base_shows_the_field_text_the_status_and_the_prompt() {
+        let layout = browser_layout(CellRectangle::new(0, 0, 160, 45));
+        let rename = RenameField::default();
+        let mut target = canvas(160, 45);
+        draw_base(&mut target, &layout, &rename, "Left pane, selected: x");
+        assert_eq!(text_at(&target, IVec2::new(0, 42), 12), "Left pane, s");
+        assert_eq!(text_at(&target, IVec2::new(70, 42), 19), PROMPT);
+        assert_eq!(text_at(&target, IVec2::new(0, 43), 7), RENAME_LABEL);
+        assert_eq!(text_at(&target, IVec2::new(8, 43), 12), START_RENAME_TEXT);
+    }
+
+    #[test]
+    fn the_status_names_the_pane_and_its_selected_file() {
+        let pane = Pane::new(PaneSide::Right);
+        let list = list_of(pane.entries.len(), 4);
+        assert_eq!(
+            status_text(&pane, &list),
+            "Right pane, selected: backup/notes-00.txt"
+        );
+        assert_eq!(
+            status_text(&pane, &ListView::new(0, 4)),
+            "Right pane, selected: nothing"
+        );
+    }
+
+    #[test]
+    fn the_bar_text_is_drawn_inverted_on_the_bar_colors() {
+        let mut target = canvas(40, 1);
+        draw_bar(&mut target);
+        let cell = target.get(IVec2::new(1, 0)).copied();
+        assert_eq!(cell.map(|cell| cell.glyph()), Some('F'));
+        assert_eq!(
+            cell.map(|cell| cell.background()),
+            BAR_PAINT.foreground_color()
         );
     }
 }
