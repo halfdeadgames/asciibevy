@@ -11,19 +11,17 @@
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
 {"command":"key_tap","key":"ArrowDown"}
-{"command":"key_tap","key":"ArrowDown"}
-{"command":"key_tap","key":"ArrowDown"}
-{"command":"key_tap","key":"ArrowDown"}
-{"command":"key_tap","key":"ArrowDown"}
-{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":27},"equals":"Demos > Text > Text screens"}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"wait_frames","frames":3}
-{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":12,"column":1,"length":14},"equals":"> Dialogue box"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":6,"column":1,"length":14},"equals":"> Dialogue box"}
 {"command":"key_tap","key":"Enter"}
 {"command":"wait_frames","frames":20}
-{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":27},"equals":"Demos > Text > Dialogue box"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":42},"equals":"Demos > Text > Text screens > Dialogue box"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box text","row":1,"column":1,"length":4},"equals":"Mira"}
 {"command":"screenshot","path":"screenshots/dialogue-box/01-mid-reveal.png"}
 {"command":"wait_frames","frames":100}

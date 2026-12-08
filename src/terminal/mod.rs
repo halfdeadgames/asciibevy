@@ -49,6 +49,7 @@ mod subcell;
 mod terminal;
 mod text_caret;
 mod text_layout;
+mod text_log;
 mod text_markup;
 mod text_overlay;
 mod text_paint;
@@ -129,6 +130,7 @@ pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
     WrappedLine,
 };
+pub use text_log::TextLog;
 pub use text_markup::{MarkupProblem, MarkupProblemKind, StyledText, StyledTextParser, TextStyles};
 pub use text_overlay::TextOverlay;
 pub use text_paint::{
@@ -258,6 +260,7 @@ impl Plugin for TerminalPlugin {
         window_fit::add_window_fit_systems(app);
         terminal::add_terminal_support(app);
         list_view::add_list_view_support(app);
+        text_log::add_text_log_support(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.

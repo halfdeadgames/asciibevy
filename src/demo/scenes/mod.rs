@@ -26,6 +26,7 @@ mod layer_stack;
 mod line_styles;
 mod lines_and_distances;
 mod map_window;
+mod message_log;
 mod mixed_borders;
 mod off_edge_and_ovals;
 mod piece_effects;
@@ -119,5 +120,6 @@ impl Plugin for ScenesPlugin {
         piece_effects::register(app);
         chess_board::register(app);
         dialogue_box::register(app);
+        message_log::register(app);
     }
 }

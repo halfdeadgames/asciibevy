@@ -1,0 +1,69 @@
+{"command":"wait_until_drawn"}
+{"command":"wait_until","check":"fonts_loaded","timeout_seconds":10}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":27},"equals":"Demos > Text > Text screens"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":7,"column":1,"length":13},"equals":"> Message log"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":20}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":41},"equals":"Demos > Text > Text screens > Message log"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log","row":3,"column":1,"length":8},"equals":"Space: a"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":0,"column":0,"length":4},"equals":"┌───"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":29},"equals":"                             "}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":29},"equals":"Goblin hits you for 3 damage."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":4,"column":1,"length":29},"equals":"                             "}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":4,"column":1,"length":29},"equals":"Goblin hits you for 3 damage."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":32},"equals":"You hit the Goblin for 5 damage."}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":2,"column":1,"length":29},"equals":"Goblin hits you for 3 damage."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":37},"equals":"Healing potion restores 8 hit points."}
+{"command":"screenshot","path":"screenshots/message-log/01-four-messages.png"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":1,"column":1,"length":32},"equals":"You hit the Goblin for 5 damage."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":4,"column":1,"length":24},"equals":"The Orc chieftain roars,"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":14},"equals":"for 12 damage;"}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":1,"column":1,"length":16},"equals":"The Goblin dies."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":3,"column":1,"length":24},"equals":"The Orc chieftain roars,"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":26},"equals":"You pick up 14 gold coins."}
+{"command":"screenshot","path":"screenshots/message-log/02-scrolled.png"}
+{"command":"save_state","path":"savestates/message-log-a.ron"}
+{"command":"key_tap","key":"KeyC"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":26},"equals":"                          "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":1,"column":1,"length":16},"equals":"                "}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":27},"equals":"Bat bites you for 2 damage."}
+{"command":"load_state","path":"savestates/message-log-a.ron"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":1,"column":1,"length":16},"equals":"The Goblin dies."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":26},"equals":"You pick up 14 gold coins."}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":27},"equals":"Bat bites you for 2 damage."}
+{"command":"wait_frames","frames":3}
+{"command":"quit"}

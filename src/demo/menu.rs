@@ -65,10 +65,14 @@ pub enum DemoMenu {
     Maps,
     /// Tween and timeline demos.
     Animation,
+    /// Demos of how text wraps, hyphenates, is painted, tagged, and styled.
+    TextLayout,
+    /// Demos of whole screens built from text.
+    TextScreens,
 }
 
 impl DemoMenu {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::Top,
         Self::Fonts,
         Self::BoxesAndBorders,
@@ -78,6 +82,8 @@ impl DemoMenu {
         Self::Text,
         Self::Maps,
         Self::Animation,
+        Self::TextLayout,
+        Self::TextScreens,
     ];
 }
 
@@ -177,10 +183,12 @@ pub enum DemoScene {
     ChessBoard,
     /// A dialogue box whose framed text types itself out, then a blinking prompt and two choices.
     DialogueBox,
+    /// A roguelike message log that keeps the last messages, newest at the bottom.
+    MessageLog,
 }
 
 impl DemoScene {
-    const ALL: [Self; 45] = [
+    const ALL: [Self; 46] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -226,6 +234,7 @@ impl DemoScene {
         Self::PieceEffects,
         Self::ChessBoard,
         Self::DialogueBox,
+        Self::MessageLog,
     ];
 }
 
@@ -453,16 +462,31 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
             id: DemoMenu::Text,
             title: "Text",
             entries: &[
+                submenu("Text layout", DemoMenu::TextLayout),
+                submenu("Text screens", DemoMenu::TextScreens),
+            ],
+        },
+        MenuNode {
+            id: DemoMenu::TextLayout,
+            title: "Text layout",
+            entries: &[
                 scene("Word wrap", DemoScene::WordWrap),
                 scene("Hyphenation", DemoScene::Hyphenation),
                 scene("Text paint", DemoScene::TextPaint),
                 scene("Text tags", DemoScene::TextTags),
                 scene("Text styles", DemoScene::TextStyles),
                 scene("Wide characters", DemoScene::WideCharacters),
+            ],
+        },
+        MenuNode {
+            id: DemoMenu::TextScreens,
+            title: "Text screens",
+            entries: &[
                 scene("Wrapped text", DemoScene::WrappedTextPage),
                 scene("Scrolling journal", DemoScene::ScrollingJournal),
                 scene("File browser", DemoScene::FileBrowser),
                 scene("Dialogue box", DemoScene::DialogueBox),
+                scene("Message log", DemoScene::MessageLog),
             ],
         },
         MenuNode {
@@ -588,6 +612,8 @@ pub struct MenuSelections {
     text: usize,
     maps: usize,
     animation: usize,
+    text_layout: usize,
+    text_screens: usize,
 }
 
 impl MenuSelections {
@@ -604,6 +630,8 @@ impl MenuSelections {
             DemoMenu::Text => self.text,
             DemoMenu::Maps => self.maps,
             DemoMenu::Animation => self.animation,
+            DemoMenu::TextLayout => self.text_layout,
+            DemoMenu::TextScreens => self.text_screens,
         };
         let entry_count = DEMO_TREE.menu(menu).map_or(0, |node| node.entries.len());
         stored.min(entry_count.saturating_sub(1))
@@ -620,6 +648,8 @@ impl MenuSelections {
             DemoMenu::Text => &mut self.text,
             DemoMenu::Maps => &mut self.maps,
             DemoMenu::Animation => &mut self.animation,
+            DemoMenu::TextLayout => &mut self.text_layout,
+            DemoMenu::TextScreens => &mut self.text_screens,
         };
         *slot = index;
     }

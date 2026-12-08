@@ -8,6 +8,9 @@
 {"command":"key_tap","key":"Enter"}
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Text"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":26},"equals":"Demos > Text > Text layout"}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}

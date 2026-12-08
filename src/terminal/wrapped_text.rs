@@ -152,6 +152,9 @@ pub struct WrappedText {
     layer_size: UVec2,
     needs_layout: bool,
     needs_draw: bool,
+    /// Whether the last wrapped line sits on the content's bottom row (a message log), ignoring
+    /// `first_line`. Lines that do not fit are hidden off the top.
+    anchored_to_bottom: bool,
 }
 
 impl Default for WrappedText {
@@ -190,6 +193,17 @@ impl WrappedText {
             layer_size: UVec2::ZERO,
             needs_layout: true,
             needs_draw: true,
+            anchored_to_bottom: false,
+        }
+    }
+
+    /// Draws the last wrapped line on the bottom content row, with blank rows above short text and
+    /// the oldest lines hidden off the top of long text. The anchor is applied in the draw pass, so
+    /// it never lags a text change, unlike [`scroll_to_end`](Self::scroll_to_end).
+    pub(crate) fn set_anchored_to_bottom(&mut self, anchored: bool) {
+        if self.anchored_to_bottom != anchored {
+            self.anchored_to_bottom = anchored;
+            self.needs_draw = true;
         }
     }
 
@@ -548,7 +562,14 @@ fn draw_wrapped_text(mut texts: Query<WrappedTextDrawData>) {
         let content = content_area(panel, area);
         // Lines above the content's top row fall off the grid or onto the frame's cells, which
         // the frame drawing blanks again.
-        let top = content.top() - i32::try_from(wrapped.first_line).unwrap_or(i32::MAX);
+        let first_line = if wrapped.anchored_to_bottom {
+            // Negative when the text is shorter than the content: blank rows stay above it.
+            let line_count = i64::try_from(wrapped.layout.line_count()).unwrap_or(i64::MAX);
+            line_count - i64::from(content.height)
+        } else {
+            i64::try_from(wrapped.first_line).unwrap_or(i64::MAX)
+        };
+        let top = content.top() - i32::try_from(first_line).unwrap_or(i32::MAX);
         let position = IVec2::new(content.left(), top);
         let paint = wrapped.text.paint(wrapped.paint.clone());
         match wrapped.visible_characters {
