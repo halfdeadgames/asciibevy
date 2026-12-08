@@ -239,7 +239,7 @@ impl LayerClips<'_, '_> {
 /// Keeps the bounds of every layer in a panel equal to the panel's rectangle.
 ///
 /// A panel that does not exist removes the bounds and warns once per layer.
-fn sync_panel_bounds(
+pub(super) fn sync_panel_bounds(
     mut layers: Query<(Entity, &InPanel, Option<&ChildOf>, Option<&mut LayerBounds>)>,
     stacks: Query<&StackPanels>,
     mut commands: Commands,

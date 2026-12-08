@@ -2,8 +2,8 @@
 //! chess-like board game would build it.
 //!
 //! One `GridStack` holds three `Panel` layers: the board (with `PickEmptyCells`, so empty squares
-//! can be clicked), a highlight layer over the same cells (an `OverlayLayer`, so clicks go through
-//! to the board), and a captured-pieces panel with `WrappedText` in the 8 by 16 font. The stack has
+//! can be clicked), a highlight layer over the same cells (a `HighlightLayer` over the board, so
+//! it matches the board and clicks go through to it), and a captured-pieces panel with `WrappedText` in the 8 by 16 font. The stack has
 //! a `FitToWindow`, so it is scaled and centered on any window. Every piece is a `GridGlyph` that
 //! is a child of the board layer.
 //!
@@ -16,11 +16,12 @@
 //! Mocks caller task P2 (a chess-like board: pick a piece, show its moves, slide it, list the
 //! captures). It differs from the accepted dream code in these places:
 //! - There is no `GridRow` and no `GridLayerOf`. The board, the highlights, and the captured panel
-//!   are three `Panel` layers of one stack, and the highlights are an `OverlayLayer` over the
-//!   board's rectangle. `FitToWindow` sits on the stack, not on the camera, and its size is the
+//!   are three layers of one stack (two `Panel` layers and a `HighlightLayer` over the board).
+//!   `FitToWindow` sits on the stack, not on the camera, and its size is the
 //!   18 by 8 stack cells that the dream code passed (the board plus the 10 cell wide panel).
 //! - The highlight layer is drawn through a `GridWriter` query, because a spawned `TerminalGrid`
-//!   is read-only; `Cell::TRANSPARENT` and `set_background` are the dream code's calls.
+//!   is read-only; `Cell::TRANSPARENT`, `set_background`, and `tint_cells` are the dream code's
+//!   calls.
 //! - The tint has an alpha of 0.4 instead of 0.5, so the driver script can compare exact colors.
 //! - `PieceCaptured` is an `EntityEvent` on the captured panel with an observer, not a `Message`
 //!   (the batch rule that notices are events), and the observer calls `push_line`.
@@ -244,14 +245,7 @@ fn spawn_chess_board(mut commands: Commands) {
     stack.push_layer((
         Name::new(format!("{NAME} highlights")),
         ChessHighlights,
-        OverlayLayer,
-        Panel::new(BOARD_RECTANGLE),
-        TerminalGrid::from(GridCanvas::new(
-            BOARD_SIDE.cast_unsigned(),
-            BOARD_SIDE.cast_unsigned(),
-            Cell::TRANSPARENT,
-        )),
-        DRAWING_FONT,
+        HighlightLayer::over(board),
     ));
     stack.push_layer((
         Name::new(format!("{NAME} captured")),
@@ -449,9 +443,7 @@ fn on_board_clicked(
     match piece_at(&pieces, cell) {
         Some((_, piece)) if piece.side == game.turn => {
             highlights.set_background(cell, SELECTED_TINT);
-            for target in legal_moves(piece, &side_at) {
-                highlights.set_background(target, MOVE_TINT);
-            }
+            highlights.tint_cells(legal_moves(piece, &side_at), MOVE_TINT);
             game.selected = Some(cell);
         }
         _ => game.selected = None,

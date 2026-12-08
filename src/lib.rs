@@ -381,6 +381,7 @@ pub mod prelude {
     pub use crate::{MapFraming, MapView, MapViewWriter, MapViewWriterItem};
 
     // Picking
+    pub use crate::HighlightLayer;
     pub use crate::{
         CellClicked, CellDragCancelled, CellDragEnd, CellPressed, CellScrolled, GridPointer,
         HoveredCell, LayerHit, OverlayLayer, PickEmptyCells,

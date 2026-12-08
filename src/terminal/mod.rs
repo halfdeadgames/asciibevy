@@ -26,6 +26,7 @@ mod grid_glyph;
 mod grid_glyph_effects;
 mod grid_material;
 mod growing_atlas;
+mod highlight;
 mod hyphenation;
 mod layer_bounds;
 mod layer_placement;
@@ -97,6 +98,7 @@ pub use grid_glyph_effects::{
     GridBounce, GridBump, GridEffectFinished, GridEffectKind, GridFade, GridFlash, GridPop,
     GridShake, GridSpin,
 };
+pub use highlight::HighlightLayer;
 pub use hyphenation::{HyphenationError, Hyphenator};
 pub use layer_bounds::{InPanel, LayerBounds, StackPanels};
 pub use layer_placement::{LayerPlacement, ParallaxCamera};
@@ -247,6 +249,7 @@ impl Plugin for TerminalPlugin {
         layer_placement::add_layer_placement_systems(app);
         layer_bounds::add_layer_bounds_systems(app);
         panel::add_panel_systems(app);
+        highlight::add_highlight_systems(app);
         cell_layout::add_cell_layout_systems(app);
         picking::add_picking_systems(app);
         effects::add_effect_systems(app);

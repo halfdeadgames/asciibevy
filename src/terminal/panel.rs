@@ -220,7 +220,7 @@ fn font_unavailable(fonts: &GlyphFonts, font: &GridFont) -> bool {
 }
 
 /// Makes each panel layer's bounds equal to its rectangle, which places and clips the layer.
-fn follow_panel_rectangles(mut layers: Query<(&Panel, &mut LayerBounds)>) {
+pub(super) fn follow_panel_rectangles(mut layers: Query<(&Panel, &mut LayerBounds)>) {
     for (panel, mut bounds) in &mut layers {
         if bounds.rectangle() != panel.rectangle() {
             bounds.set_rectangle(panel.rectangle());
@@ -241,7 +241,7 @@ type PanelLayerData = (
 /// Sizes the grid of every panel layer to its rectangle, and gives a layer without a font the
 /// stack's. A layer whose cell sizes are not known yet is left alone and tried again next frame; it
 /// warns once when a font will never load.
-fn size_panel_layers(
+pub(super) fn size_panel_layers(
     mut layers: Query<PanelLayerData>,
     stack_fonts: Query<&StackCellFont>,
     units: CellUnits,

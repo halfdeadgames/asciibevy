@@ -1170,6 +1170,36 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
     fn set_background(&mut self, position: IVec2, color: Color) -> bool {
         self.update(position, |cell| cell.with_background(color))
     }
+
+    /// Sets the background color of every cell inside `shape` (filled), like
+    /// [`set_background`](Self::set_background) on each: glyphs, foregrounds, styles, and effects
+    /// stay, and the color replaces the old background. Cells outside the grid are skipped without
+    /// an error.
+    ///
+    /// ```ignore
+    /// let blast = CenteredShape::circle(center, 3.0);
+    /// highlights.tint_shape(blast, Color::srgba(1.0, 0.2, 0.2, 0.4));
+    /// ```
+    fn tint_shape<S: CellShape>(&mut self, shape: S, color: Color) {
+        let cells = shape_cells_within(shape, ShapeFill::Filled, self.width(), self.height());
+        for position in cells {
+            self.set_background(position, color);
+        }
+    }
+
+    /// Sets the background color of every cell in `cells`, like
+    /// [`set_background`](Self::set_background) on each. Cells outside the grid are skipped without
+    /// an error.
+    ///
+    /// ```ignore
+    /// let move_tint = Color::srgba(0.2, 0.8, 0.2, 0.4);
+    /// highlights.tint_cells(legal_moves(piece, &side_at), move_tint);
+    /// ```
+    fn tint_cells(&mut self, cells: impl IntoIterator<Item = IVec2>, color: Color) {
+        for position in cells {
+            self.set_background(position, color);
+        }
+    }
 }
 
 /// A run of cells on one row, from `first_column` to `last_column` (both included), that a writer

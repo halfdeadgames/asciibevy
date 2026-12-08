@@ -207,6 +207,10 @@ pub struct PickEmptyCells;
 /// Marks a layer drawn over a board for highlights, tints, or tooltips. It never receives pointer
 /// hits, so clicks and hovers go through to the layers below.
 ///
+/// To tint the cells of a board, use [`HighlightLayer`](super::HighlightLayer): one component
+/// that makes an overlay layer matching the board's size, font, and place, with no grid to build.
+/// Add `OverlayLayer` yourself for other overlays, such as tooltips.
+///
 /// An explicit `Pickable` on the layer does not change that, and neither does [`PickEmptyCells`].
 /// The marker requires `Pickable::IGNORE`, so Bevy's other picking backends and hover skip the
 /// layer too. Removing the marker makes the layer pickable again by its `Pickable`, but the
