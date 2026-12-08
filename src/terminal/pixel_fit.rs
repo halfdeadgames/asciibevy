@@ -9,7 +9,7 @@
 //! as 125% turns one logical pixel into a fraction of a physical pixel, so a scale chosen from
 //! logical pixels cannot give exact squares.
 //!
-//! A system that refits the grid when the window is resized is not part of this module.
+//! The system that applies this arithmetic to a stack lives in `FitToWindow`, not here.
 
 use bevy::prelude::*;
 
@@ -89,6 +89,23 @@ pub fn largest_whole_scale(
         used_pixels,
         leftover_pixels: available_pixels - used_pixels,
     })
+}
+
+/// The largest scale below 1 at which `minimum_cells` columns and rows of `cell_size` pixels fit
+/// into `available_pixels`, for a window too small for [`largest_whole_scale`]. Glyphs drawn at
+/// such a scale are blurred. Returns `None` when a cell size or the window is 0 on either axis. A
+/// minimum of 0 on an axis counts as 1.
+pub(super) fn fractional_scale_below_one(
+    available_pixels: UVec2,
+    cell_size: UVec2,
+    minimum_cells: UVec2,
+) -> Option<f32> {
+    let needed = cell_size.as_u64vec2() * minimum_cells.max(UVec2::ONE).as_u64vec2();
+    if needed.x == 0 || needed.y == 0 || available_pixels.x == 0 || available_pixels.y == 0 {
+        return None;
+    }
+    let ratio = available_pixels.as_vec2() / needed.as_vec2();
+    Some(ratio.min_element().min(1.0))
 }
 
 /// Tries each font of `ladder` in order and returns the first one whose cell size fits at least
@@ -214,6 +231,29 @@ mod tests {
         assert_eq!(fit.scale(), u32::MAX);
         assert_eq!(fit.cells(), UVec2::ONE);
         assert_eq!(fit.leftover_pixels(), UVec2::ZERO);
+    }
+
+    #[test]
+    fn fractional_scale_is_the_tighter_axis_and_never_above_one() {
+        let scale =
+            fractional_scale_below_one(UVec2::new(64, 200), UVec2::splat(16), UVec2::splat(8));
+        assert_eq!(scale, Some(0.5));
+        let roomy =
+            fractional_scale_below_one(UVec2::splat(1000), UVec2::splat(16), UVec2::splat(8));
+        assert_eq!(roomy, Some(1.0));
+    }
+
+    #[test]
+    fn fractional_scale_needs_a_window_and_a_cell() {
+        let cell = UVec2::splat(8);
+        assert_eq!(
+            fractional_scale_below_one(UVec2::ZERO, cell, UVec2::ONE),
+            None
+        );
+        assert_eq!(
+            fractional_scale_below_one(cell, UVec2::ZERO, UVec2::ONE),
+            None
+        );
     }
 
     fn cell_size_table(font: &GridFont) -> Option<UVec2> {

@@ -166,10 +166,12 @@ pub enum DemoScene {
     ScrollingJournal,
     /// Pieces on an 8 by 8 board that the keys slide and swap, and a glyph that a panel clips.
     SlidingPieces,
+    /// A board that `FitToWindow` scales and centers, and a key that makes it fill the window.
+    FitToWindow,
 }
 
 impl DemoScene {
-    const ALL: [Self; 40] = [
+    const ALL: [Self; 41] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -210,6 +212,7 @@ impl DemoScene {
         Self::GlyphArt,
         Self::ScrollingJournal,
         Self::SlidingPieces,
+        Self::FitToWindow,
     ];
 }
 
@@ -455,6 +458,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Layer placement and parallax", DemoScene::LayerPlacement),
                 scene("Camera framing", DemoScene::CameraFraming),
                 scene("Layer panels", DemoScene::LayerPanels),
+                scene("Fit to window", DemoScene::FitToWindow),
             ],
         },
         MenuNode {

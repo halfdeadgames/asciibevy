@@ -254,7 +254,17 @@
 //!
 //! [`largest_whole_scale`] and [`first_fitting_font`] pick the largest whole-number scale, and the
 //! first font of a ladder, that fit a window, so pixel fonts stay crisp. They only do arithmetic
-//! on physical window pixels and read no window. A live resize system is not part of them.
+//! on physical window pixels and read no window. [`FitToWindow`] on a [`GridStack`] applies it
+//! live: it scales the stack to the largest whole scale that fits a minimum number of cells,
+//! centers it in what a camera sees, follows resizes, can grow the layers to fill the leftover
+//! room, and triggers [`GridFitted`] when the result changes.
+//!
+//! ```ignore
+//! commands.entity(board).insert(FitToWindow::new(UVec2::new(8, 8)));
+//! commands
+//!     .entity(screen)
+//!     .insert(FitToWindow::new(UVec2::new(80, 45)).filling(&[Cell::default()]));
+//! ```
 //!
 //! # Camera framing
 //!
@@ -304,7 +314,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 81 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 83 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// move glyphs between cells, pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -328,6 +338,7 @@ pub mod prelude {
     };
 
     // Layout
+    pub use crate::{FitToWindow, GridFitted};
     pub use crate::{
         GridCellSize, GridStack, GridStackCommands, InPanel, LayerBounds, LayerOffset,
         LayerPlacement, LayerPosition, Panel, ParallaxCamera, PlacedAtCell, StackCellFont,

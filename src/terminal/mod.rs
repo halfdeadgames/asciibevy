@@ -47,6 +47,7 @@ mod text_paint;
 mod true_type_font;
 mod tween;
 mod typewriter;
+mod window_fit;
 mod wrapped_text;
 
 use bevy::{
@@ -125,6 +126,7 @@ pub use tween::{
     TweenError, TweenSequence,
 };
 pub use typewriter::{TypewriterFinished, TypewriterRun, TypewriterSystems};
+pub use window_fit::{FitToWindow, GridFitted};
 pub use wrapped_text::{TextSource, WrappedText, WrappedTextSystems};
 
 /// Items that this repository's drive checks and its atlas stress demo read. The crate root
@@ -238,6 +240,7 @@ impl Plugin for TerminalPlugin {
         glyph_art::add_glyph_art_systems(app);
         map_view::add_map_view_support(app);
         shadow::add_shadow_systems(app);
+        window_fit::add_window_fit_systems(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.
