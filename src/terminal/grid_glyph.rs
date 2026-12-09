@@ -216,6 +216,20 @@ impl GridCell {
 /// A slide that is replaced fires no [`GridSlideFinished`]: only the last slide's event arrives.
 /// The glyph's [`GridCell`] keeps the old cell until the slide that finishes sets it.
 ///
+/// A projectile flies at a steady speed and is gone when it arrives:
+/// [`at_speed`](Self::at_speed) works out the time from the distance, and
+/// [`then_despawn`](Self::then_despawn) removes the glyph after its [`GridSlideFinished`] event.
+///
+/// ```ignore
+/// commands.spawn((
+///     Fireball { target: goblin },
+///     GridGlyph::new('*', Color::srgb(1.0, 0.5, 0.0)),
+///     GridCell::at(player_cell),
+///     GridSlide::at_speed(clicked_cell, 20.0).then_despawn(),
+///     ChildOf(map_layer),
+/// ));
+/// ```
+///
 /// A savestate keeps the elapsed time, so a load mid-slide resumes it.
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq)]
 #[reflect(Component)]
@@ -227,6 +241,10 @@ pub struct GridSlide {
     /// takes the position the glyph was drawn at.
     start: Option<Vec2>,
     elapsed_seconds: f32,
+    /// For a slide made by `at_speed`: the speed that sets the duration when the slide starts.
+    cells_per_second: Option<f32>,
+    /// Whether the glyph is despawned after its finished event was delivered.
+    despawn_when_finished: bool,
 }
 
 impl GridSlide {
@@ -238,7 +256,55 @@ impl GridSlide {
             easing,
             start: None,
             elapsed_seconds: 0.0,
+            cells_per_second: None,
+            despawn_when_finished: false,
         }
+    }
+
+    /// A slide to the cell `target` at a steady `cells_per_second`, for a projectile.
+    ///
+    /// The duration is worked out on the first frame the slide runs: the straight-line distance
+    /// between the place where the glyph is drawn at that moment (its [`GridCell`] when it is not
+    /// sliding, or the point it has reached when this slide replaces one in flight, so the speed
+    /// stays steady) and `target`, counted in cells of the
+    /// glyph's layer (so a diagonal step is about 1.41 cells, and a cell of a narrow font counts as
+    /// one cell like any other), divided by the speed. The easing is linear, so the glyph keeps
+    /// one speed from start to end. A glyph that is already on the target ends at once. A speed that is zero, negative, or not finite makes the glyph jump at once, and the
+    /// event still fires; one warning is logged. Until the slide starts,
+    /// [`duration_seconds`](Self::duration_seconds) is 0.
+    ///
+    /// ```ignore
+    /// commands
+    ///     .entity(arrow)
+    ///     .insert(GridSlide::at_speed(IVec2::new(12, 3), 20.0));
+    /// ```
+    pub const fn at_speed(target: IVec2, cells_per_second: f32) -> Self {
+        Self {
+            target,
+            duration_seconds: 0.0,
+            easing: EaseFunction::Linear,
+            start: None,
+            elapsed_seconds: 0.0,
+            cells_per_second: Some(cells_per_second),
+            despawn_when_finished: false,
+        }
+    }
+
+    /// This slide, and the glyph is despawned (with its children) after the slide ends.
+    ///
+    /// The despawn comes after the [`GridSlideFinished`] event has been delivered to every
+    /// observer, so an observer can still read the glyph's components, such as a projectile's
+    /// payload, to start a burst. Commands that an observer queues run before the despawn too. If
+    /// an observer gives the glyph a new [`GridSlide`], the glyph stays, and that slide's own
+    /// setting decides. An observer may also despawn the glyph itself.
+    ///
+    /// ```ignore
+    /// GridSlide::to(IVec2::new(4, 2), 0.3, EaseFunction::Linear).then_despawn()
+    /// ```
+    #[must_use]
+    pub const fn then_despawn(mut self) -> Self {
+        self.despawn_when_finished = true;
+        self
     }
 
     /// The cell the glyph ends on.
@@ -246,9 +312,22 @@ impl GridSlide {
         self.target
     }
 
-    /// How long the slide takes, in seconds.
+    /// How long the slide takes, in seconds. For a slide made by [`at_speed`](Self::at_speed) it
+    /// is 0 until the slide starts.
     pub const fn duration_seconds(&self) -> f32 {
         self.duration_seconds
+    }
+
+    /// The speed of a slide made by [`at_speed`](Self::at_speed), or `None` for a slide with a
+    /// fixed duration.
+    pub const fn cells_per_second(&self) -> Option<f32> {
+        self.cells_per_second
+    }
+
+    /// Whether the glyph is despawned when the slide ends (see
+    /// [`then_despawn`](Self::then_despawn)).
+    pub const fn despawns_when_finished(&self) -> bool {
+        self.despawn_when_finished
     }
 
     /// The easing curve.
@@ -275,6 +354,27 @@ impl GridSlide {
         }
     }
 
+    /// Sets the duration of a slide made by `at_speed` from the distance between `from`, where
+    /// the glyph is drawn when the slide starts, and the target. Returns `false` when the speed is not a positive finite
+    /// number, in which case the duration is 0 and the glyph jumps. A slide with a fixed duration
+    /// is left alone and counts as fine.
+    fn resolve_duration(&mut self, from: Vec2) -> bool {
+        let Some(speed) = self.cells_per_second else {
+            return true;
+        };
+        if !(speed.is_finite() && speed > 0.0) {
+            self.duration_seconds = 0.0;
+            return false;
+        }
+        self.duration_seconds = (self.target.as_vec2() - from).length() / speed;
+        true
+    }
+
+    /// Whether this is an `at_speed` slide that has not started, so its duration is not known yet.
+    const fn awaits_start(&self) -> bool {
+        self.start.is_none() && self.cells_per_second.is_some()
+    }
+
     /// Fixes the start of a slide that has not run yet to `current`, the position the glyph is
     /// drawn at. Returns whether this call started the slide.
     fn begin(&mut self, current: Vec2) -> bool {
@@ -291,6 +391,10 @@ impl GridSlide {
 
     /// The eased share of the way from the start to the target: 0 at the start, 1 at the end.
     fn progress(&self) -> f32 {
+        if self.awaits_start() {
+            // The duration is set on the first frame the slide runs; until then the glyph stays put.
+            return 0.0;
+        }
         if !self.has_usable_duration() {
             return 1.0;
         }
@@ -532,6 +636,12 @@ fn advance_grid_slides(time: Res<Time>, mut glyphs: Query<SlidingGlyphs>, mut co
         0.0
     };
     for (entity, mut cell, mut slide, drawn) in &mut glyphs {
+        if slide.start.is_none() && !slide.resolve_duration(drawn.or_cell(cell.cell())) {
+            warn!(
+                "GridSlide on {entity} has a speed that is not a positive finite number; the \
+                 glyph jumps"
+            );
+        }
         if slide.begin(drawn.or_cell(cell.cell())) && !slide.duration_seconds.is_finite() {
             warn!("GridSlide on {entity} has a duration that is not finite; the glyph jumps");
         }
@@ -548,13 +658,30 @@ fn advance_grid_slides(time: Res<Time>, mut glyphs: Query<SlidingGlyphs>, mut co
 /// Removes the glyph's slide and triggers [`GridSlideFinished`], but only if the slide still on
 /// the entity is one that ran and is done. A caller may have inserted a replacement after this
 /// frame's advance; that one must survive and end with its own event.
+///
+/// A slide that asked to despawn its glyph does so after the observers have run, so they can read
+/// the glyph's components. The glyph stays if an observer gave it a new slide.
 fn end_finished_slide(world: &mut World, entity: Entity) {
-    let finished = world
+    let despawn_after = world
         .get::<GridSlide>(entity)
-        .is_some_and(|slide| slide.start.is_some() && slide.is_finished());
-    if finished {
-        world.entity_mut(entity).remove::<GridSlide>();
-        world.trigger(GridSlideFinished { entity });
+        .filter(|slide| slide.start.is_some() && slide.is_finished())
+        .map(|slide| slide.despawn_when_finished);
+    let Some(despawn_after) = despawn_after else {
+        return;
+    };
+    world.entity_mut(entity).remove::<GridSlide>();
+    world.trigger(GridSlideFinished { entity });
+    if despawn_after {
+        // Queued after the commands that the observers queued, so those still find the glyph.
+        world.commands().queue(move |world: &mut World| {
+            // An observer may have despawned the glyph itself, which is a normal way to end a
+            // projectile; one that sent it on with a new slide keeps it alive.
+            if let Ok(glyph) = world.get_entity_mut(entity)
+                && !glyph.contains::<GridSlide>()
+            {
+                glyph.despawn();
+            }
+        });
     }
 }
 
@@ -1030,6 +1157,41 @@ mod tests {
     }
 
     #[test]
+    fn a_speed_slide_that_replaces_one_in_flight_measures_from_the_drawn_position() {
+        let mut app = slide_app();
+        app.add_systems(PostUpdate, place_grid_glyphs);
+        let layer = app
+            .world_mut()
+            .spawn((
+                TerminalGrid::new(8, 8, Cell::default()),
+                GridCellSize::known(UVec2::new(16, 16)),
+            ))
+            .id();
+        let glyph = app
+            .world_mut()
+            .spawn((
+                GridGlyph::new('a', Color::WHITE),
+                GridCell::at(IVec2::ZERO),
+                GridSlide::to(IVec2::new(4, 0), 1.0, EaseFunction::Linear),
+                ChildOf(layer),
+            ))
+            .id();
+        tick(&mut app, 0.0);
+        tick(&mut app, 0.5);
+        // The glyph is drawn at cell 2, 0 while its GridCell is still 0, 0.
+        app.world_mut()
+            .entity_mut(glyph)
+            .insert(GridSlide::at_speed(IVec2::new(2, 4), 2.0));
+        tick(&mut app, 0.0);
+        // 4 cells from the drawn position at 2 cells a second; from 0, 0 it would be 2.24 s.
+        let duration = app
+            .world()
+            .get::<GridSlide>(glyph)
+            .map(GridSlide::duration_seconds);
+        assert_eq!(duration, Some(2.0));
+    }
+
+    #[test]
     fn a_second_slide_mid_way_starts_from_the_drawn_position() {
         let mut app = slide_app();
         app.add_systems(PostUpdate, place_grid_glyphs);
@@ -1415,5 +1577,174 @@ mod tests {
         assert_eq!(GridGlyph::from_reflect(&*dynamic_glyph), Some(glyph));
         assert_eq!(GridCell::from_reflect(&*dynamic_cell), Some(cell));
         assert_eq!(GridSlide::from_reflect(&*dynamic_slide), Some(slide));
+    }
+
+    #[test]
+    fn a_speed_slide_round_trips_through_reflection() {
+        let slide = GridSlide::at_speed(IVec2::new(4, 2), 20.0).then_despawn();
+        let dynamic_slide = slide
+            .to_dynamic()
+            .expect("a slide converts to a dynamic value");
+        let loaded = GridSlide::from_reflect(&*dynamic_slide).expect("the slide loads");
+        assert_eq!(loaded, slide);
+        assert_eq!(loaded.cells_per_second(), Some(20.0));
+        assert!(loaded.despawns_when_finished());
+    }
+
+    #[derive(Component)]
+    struct Payload(u32);
+
+    #[derive(Resource, Default)]
+    struct SeenPayload(Option<u32>);
+
+    fn spawn_speed_glyph(app: &mut App, from: IVec2, slide: GridSlide) -> Entity {
+        app.world_mut()
+            .spawn((
+                Payload(7),
+                GridGlyph::new('*', Color::WHITE),
+                GridCell::at(from),
+                slide,
+            ))
+            .id()
+    }
+
+    #[test]
+    fn a_speed_slide_takes_the_distance_over_the_speed() {
+        let mut app = slide_app();
+        let glyph = spawn_speed_glyph(
+            &mut app,
+            IVec2::new(1, 1),
+            GridSlide::at_speed(IVec2::new(4, 5), 10.0),
+        );
+        assert_eq!(
+            app.world()
+                .get::<GridSlide>(glyph)
+                .map(GridSlide::duration_seconds),
+            Some(0.0)
+        );
+        tick(&mut app, 0.0);
+        // A 3 by 4 step is 5 cells long, so at 10 cells per second it takes half a second.
+        let slide = app.world().get::<GridSlide>(glyph).copied();
+        assert_eq!(slide.map(|slide| slide.duration_seconds()), Some(0.5));
+        assert_eq!(
+            slide.map(|slide| slide.easing()),
+            Some(EaseFunction::Linear)
+        );
+        tick(&mut app, 0.4);
+        assert_eq!(finished_count(&app), 0);
+        tick(&mut app, 0.2);
+        assert_eq!(finished_count(&app), 1);
+        assert_eq!(
+            app.world().get::<GridCell>(glyph).map(GridCell::cell),
+            Some(IVec2::new(4, 5))
+        );
+        // Without `then_despawn` the glyph stays.
+        assert!(app.world().get_entity(glyph).is_ok());
+    }
+
+    #[test]
+    fn a_speed_slide_is_not_drawn_at_its_target_before_it_starts() {
+        let slide = GridSlide::at_speed(IVec2::new(9, 9), 5.0);
+        assert!(slide.awaits_start());
+        assert_near(slide.position(Vec2::new(1.0, 2.0)), Vec2::new(1.0, 2.0));
+    }
+
+    #[test]
+    fn a_speed_that_is_not_positive_and_finite_jumps_at_once_and_still_triggers() {
+        for speed in [0.0, -3.0, f32::NAN, f32::INFINITY] {
+            let mut app = slide_app();
+            let glyph = spawn_speed_glyph(
+                &mut app,
+                IVec2::ZERO,
+                GridSlide::at_speed(IVec2::new(3, 1), speed),
+            );
+            tick(&mut app, 0.016);
+            assert!(app.world().get::<GridSlide>(glyph).is_none(), "{speed}");
+            assert_eq!(finished_count(&app), 1, "{speed}");
+            assert_eq!(
+                app.world().get::<GridCell>(glyph).map(GridCell::cell),
+                Some(IVec2::new(3, 1)),
+                "{speed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_speed_slide_to_its_own_cell_ends_at_once() {
+        let mut app = slide_app();
+        spawn_speed_glyph(
+            &mut app,
+            IVec2::new(2, 2),
+            GridSlide::at_speed(IVec2::new(2, 2), 10.0),
+        );
+        tick(&mut app, 0.016);
+        assert_eq!(finished_count(&app), 1);
+    }
+
+    #[test]
+    fn then_despawn_removes_the_glyph_only_after_the_observers_read_it() {
+        let mut app = slide_app();
+        app.init_resource::<SeenPayload>().add_observer(
+            |finished: On<GridSlideFinished>,
+             payloads: Query<&Payload>,
+             mut seen: ResMut<SeenPayload>| {
+                seen.0 = payloads.get(finished.entity).ok().map(|payload| payload.0);
+            },
+        );
+        let glyph = spawn_speed_glyph(
+            &mut app,
+            IVec2::ZERO,
+            GridSlide::to(IVec2::new(1, 0), 0.5, EaseFunction::Linear).then_despawn(),
+        );
+        tick(&mut app, 0.0);
+        tick(&mut app, 0.4);
+        assert!(app.world().get_entity(glyph).is_ok());
+        assert_eq!(app.world().resource::<SeenPayload>().0, None);
+        tick(&mut app, 0.2);
+        app.world_mut().flush();
+        assert_eq!(app.world().resource::<SeenPayload>().0, Some(7));
+        assert_eq!(finished_count(&app), 1);
+        assert!(app.world().get_entity(glyph).is_err());
+    }
+
+    #[test]
+    fn then_despawn_keeps_a_glyph_that_an_observer_sends_on() {
+        let mut app = slide_app();
+        app.add_observer(|finished: On<GridSlideFinished>, mut commands: Commands| {
+            commands.entity(finished.entity).insert(GridSlide::to(
+                IVec2::new(9, 9),
+                1.0,
+                EaseFunction::Linear,
+            ));
+        });
+        let glyph = spawn_speed_glyph(
+            &mut app,
+            IVec2::ZERO,
+            GridSlide::at_speed(IVec2::new(1, 0), 10.0).then_despawn(),
+        );
+        tick(&mut app, 0.0);
+        tick(&mut app, 0.2);
+        app.world_mut().flush();
+        assert_eq!(finished_count(&app), 1);
+        assert!(app.world().get_entity(glyph).is_ok());
+        assert!(app.world().get::<GridSlide>(glyph).is_some());
+    }
+
+    #[test]
+    fn then_despawn_does_not_fail_when_an_observer_despawned_the_glyph() {
+        let mut app = slide_app();
+        app.add_observer(|finished: On<GridSlideFinished>, mut commands: Commands| {
+            commands.entity(finished.entity).despawn();
+        });
+        let glyph = spawn_speed_glyph(
+            &mut app,
+            IVec2::ZERO,
+            GridSlide::to(IVec2::new(1, 0), 0.1, EaseFunction::Linear).then_despawn(),
+        );
+        tick(&mut app, 0.0);
+        tick(&mut app, 0.2);
+        app.world_mut().flush();
+        assert_eq!(finished_count(&app), 1);
+        assert!(app.world().get_entity(glyph).is_err());
     }
 }

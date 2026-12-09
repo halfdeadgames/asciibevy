@@ -35,6 +35,7 @@ mod resize_and_scroll;
 mod scrolling_journal;
 mod shapes;
 mod sliding_pieces;
+mod spell_targeting;
 mod subcell_drawing;
 mod test_card;
 mod text_paint;
@@ -121,5 +122,6 @@ impl Plugin for ScenesPlugin {
         chess_board::register(app);
         dialogue_box::register(app);
         message_log::register(app);
+        spell_targeting::register(app);
     }
 }

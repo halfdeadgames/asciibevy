@@ -304,7 +304,10 @@ impl DropShadowStyle {
 }
 
 /// The rectangles of fine cells that make up the shadow ring of `fine_rectangle`.
-fn ring_rectangles(fine_rectangle: CellRectangle, style: DropShadowStyle) -> Vec<CellRectangle> {
+pub(super) fn ring_rectangles(
+    fine_rectangle: CellRectangle,
+    style: DropShadowStyle,
+) -> Vec<CellRectangle> {
     let thickness = i64::from(style.thickness);
     if thickness == 0 || fine_rectangle.width == 0 || fine_rectangle.height == 0 {
         return Vec::new();

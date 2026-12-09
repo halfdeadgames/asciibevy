@@ -39,6 +39,7 @@ mod paint;
 mod panel;
 mod picking;
 mod pixel_fit;
+mod popup;
 mod shadow;
 mod shape;
 mod stack;
@@ -117,6 +118,7 @@ pub use picking::{
     layer_point_from_world,
 };
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
+pub use popup::Popup;
 pub use shadow::{
     CellSizeMismatch, DropShadowCorners, DropShadowLayer, DropShadowSides, DropShadowStyle,
     DropShadowWriter, DropShadowWriterItem,
@@ -264,6 +266,7 @@ impl Plugin for TerminalPlugin {
         terminal::add_terminal_support(app);
         list_view::add_list_view_support(app);
         text_log::add_text_log_support(app);
+        popup::add_popup_support(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.

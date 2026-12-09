@@ -1,0 +1,65 @@
+{"command":"wait_until_drawn"}
+{"command":"wait_until","check":"fonts_loaded","timeout_seconds":10}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":8,"column":1,"length":17},"equals":"> Spell targeting"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":30},"equals":"Demos > Maps > Spell targeting"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting help","row":1,"column":0,"length":9},"equals":"Radius: 2"}
+{"command":"expect","check":"stack_layers","arguments":{"stack":"Spell targeting"},"equals":["Spell targeting map z=0.000977 visible","Spell targeting highlights z=0.001953 visible","Spell targeting log z=0.002930 visible","Spell targeting help z=0.004883 visible"]}
+{"command":"screenshot","path":"screenshots/spell-targeting/01-start.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Spell targeting map","row":5,"column":12}}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting tooltip","row":0,"column":0,"length":10},"equals":"Grik: 8 hp"}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Spell targeting highlights","row":5,"column":12,"length":1,"part":"background"},"equals":["#ff660066"]}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Spell targeting highlights","row":14,"column":28,"length":1,"part":"background"},"equals":["#00000000"]}
+{"command":"screenshot","path":"screenshots/spell-targeting/02-tooltip-and-circle.png"}
+{"command":"key_tap","key":"Digit3"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting help","row":1,"column":0,"length":9},"equals":"Radius: 4"}
+{"command":"key_tap","key":"Digit1"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting help","row":1,"column":0,"length":9},"equals":"Radius: 2"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Spell targeting map","row":6,"column":13}}
+{"command":"wait_frames","frames":3}
+{"command":"screenshot","path":"screenshots/spell-targeting/03-aiming.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Spell targeting map","row":6,"column":13}}
+{"command":"wait_frames","frames":8}
+{"command":"screenshot","path":"screenshots/spell-targeting/04-fireball-flying.png"}
+{"command":"save_state","path":"savestates/spell-targeting-a.ron"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting log","row":4,"column":1,"length":38},"equals":"Fireball hits 2 goblins for 12 damage."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting result","row":1,"column":1,"length":42},"equals":"The fireball hits 2 goblins for 12 damage."}
+{"command":"expect","check":"stack_layers","arguments":{"stack":"Spell targeting"},"equals":["Spell targeting map z=0.000977 visible","Spell targeting highlights z=0.001953 visible","Spell targeting log z=0.002930 visible","Spell targeting tooltip z=0.003906 hidden","Spell targeting help z=0.004883 visible","Spell targeting result z=0.005859 visible"]}
+{"command":"screenshot","path":"screenshots/spell-targeting/05-burst-and-popup.png"}
+{"command":"wait_frames","frames":110}
+{"command":"expect","check":"stack_layers","arguments":{"stack":"Spell targeting"},"equals":["Spell targeting map z=0.000977 visible","Spell targeting highlights z=0.001953 visible","Spell targeting log z=0.002930 visible","Spell targeting tooltip z=0.003906 hidden","Spell targeting help z=0.004883 visible"]}
+{"command":"screenshot","path":"screenshots/spell-targeting/06-popup-gone.png"}
+{"command":"load_state","path":"savestates/spell-targeting-a.ron"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting log","row":4,"column":1,"length":38},"equals":"                                      "}
+{"command":"wait_frames","frames":50}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting log","row":4,"column":1,"length":38},"equals":"Fireball hits 2 goblins for 12 damage."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting result","row":1,"column":1,"length":42},"equals":"The fireball hits 2 goblins for 12 damage."}
+{"command":"screenshot","path":"screenshots/spell-targeting/07-landed-after-load.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Spell targeting map","row":9,"column":25}}
+{"command":"wait_frames","frames":75}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting log","row":4,"column":1,"length":30},"equals":"Fireball burns out harmlessly."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Spell targeting log","row":3,"column":1,"length":38},"equals":"Fireball hits 2 goblins for 12 damage."}
+{"command":"screenshot","path":"screenshots/spell-targeting/08-second-shot-after-load.png"}
+{"command":"time_real"}
+{"command":"quit"}

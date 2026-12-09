@@ -185,10 +185,13 @@ pub enum DemoScene {
     DialogueBox,
     /// A roguelike message log that keeps the last messages, newest at the bottom.
     MessageLog,
+    /// A fireball that the player aims: a tinted radius, a tooltip, a flying glyph, a burst, and a
+    /// result popup.
+    SpellTargeting,
 }
 
 impl DemoScene {
-    const ALL: [Self; 46] = [
+    const ALL: [Self; 47] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -235,6 +238,7 @@ impl DemoScene {
         Self::ChessBoard,
         Self::DialogueBox,
         Self::MessageLog,
+        Self::SpellTargeting,
     ];
 }
 
@@ -498,6 +502,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Camera framing", DemoScene::CameraFraming),
                 scene("Layer panels", DemoScene::LayerPanels),
                 scene("Fit to window", DemoScene::FitToWindow),
+                scene("Spell targeting", DemoScene::SpellTargeting),
             ],
         },
         MenuNode {
