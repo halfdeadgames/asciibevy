@@ -30,15 +30,27 @@
 {"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":4,"column":1,"length":29},"equals":"                             "}
 {"command":"key_tap","key":"Space"}
 {"command":"wait_frames","frames":3}
-{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":4,"column":1,"length":29},"equals":"Goblin hits you for 3 damage."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":34},"equals":"Goblin hits you for 3 damage. (x2)"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":4,"column":1,"length":29},"equals":"                             "}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":4,"column":1,"length":34},"equals":"Goblin hits you for 3 damage. (x2)"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":32},"equals":"You hit the Goblin for 5 damage."}
 {"command":"key_tap","key":"Space"}
 {"command":"wait_frames","frames":3}
 {"command":"key_tap","key":"Space"}
 {"command":"wait_frames","frames":3}
-{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":2,"column":1,"length":29},"equals":"Goblin hits you for 3 damage."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":2,"column":1,"length":34},"equals":"Goblin hits you for 3 damage. (x2)"}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":37},"equals":"Healing potion restores 8 hit points."}
 {"command":"screenshot","path":"screenshots/message-log/01-four-messages.png"}
+{"command":"save_state","path":"savestates/message-log-b.ron"}
+{"command":"key_tap","key":"KeyC"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":2,"column":1,"length":34},"equals":"                                  "}
+{"command":"load_state","path":"savestates/message-log-b.ron"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":2,"column":1,"length":34},"equals":"Goblin hits you for 3 damage. (x2)"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":5,"column":1,"length":37},"equals":"Healing potion restores 8 hit points."}
 {"command":"key_tap","key":"Space"}
 {"command":"wait_frames","frames":3}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Message log text","row":1,"column":1,"length":32},"equals":"You hit the Goblin for 5 damage."}

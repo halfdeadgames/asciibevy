@@ -4,11 +4,11 @@
 //! off the top.
 //!
 //! Mocks caller task R1 (the log part: the last few messages, newest at the bottom, colored names
-//! and numbers, long messages that wrap).
+//! and numbers, long messages that wrap, and equal messages in a row merged into "(x2)").
 //!
 //! Where this differs from the dream code, and why:
 //! - The messages come from a fixed list in order, not from combat, so the drive scripts repeat
-//!   exactly. A game would call `log.push(...)` from its combat systems.
+//!   exactly. A game would call `log.push_or_repeat(...)` from its combat systems.
 //! - The panel gets its rectangle from a constant of the 80 by 45 terminal, and no `GridFont` is
 //!   set on it because the `Terminal` gives its panels its own font.
 //! - `FitToWindow` scales and centers the terminal, because the demo app owns the camera.
@@ -33,9 +33,11 @@ const INSTRUCTIONS_TEXT: &str = "Space: add a message   C: clear the log   Escap
 const BASE_BACKGROUND: Color = Color::srgb(0.05, 0.05, 0.09);
 const BASE_FILL: Cell = Cell::new(' ', Color::WHITE, BASE_BACKGROUND);
 const INSTRUCTIONS_PAINT: CellPaint = CellPaint::new(Color::srgb(0.7, 0.7, 0.75), BASE_BACKGROUND);
-/// The combat messages that Space adds, in this order, then again from the first. The fifth is
-/// long enough to wrap in the 76 cells inside the frame.
-const MESSAGES: [&str; 8] = [
+/// The combat messages that Space adds, in this order, then again from the first. The first two
+/// are equal, so the log merges them into "(x2)". The sixth is long enough to wrap in the 76 cells
+/// inside the frame.
+const MESSAGES: [&str; 9] = [
+    "[red]Goblin[/] hits you for [yellow]3[/] damage.",
     "[red]Goblin[/] hits you for [yellow]3[/] damage.",
     "You hit the [red]Goblin[/] for [yellow]5[/] damage.",
     "The [red]Goblin[/] dies.",
@@ -97,7 +99,7 @@ fn spawn_message_log(mut commands: Commands) {
 
 /// Pushes the next message of the list, then moves on to the one after it.
 fn add_next_message(mut script: Single<&mut MessageScript>, mut log: Single<&mut TextLog>) {
-    log.push(MESSAGES[script.next % MESSAGES.len()]);
+    log.push_or_repeat(MESSAGES[script.next % MESSAGES.len()]);
     script.next = (script.next + 1) % MESSAGES.len();
 }
 
