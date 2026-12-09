@@ -3,7 +3,7 @@
 
 use bevy::{
     camera::{CameraUpdateSystems, RenderTarget},
-    ecs::entity::EntityHashSet,
+    ecs::{entity::EntityHashSet, system::SystemParam},
     prelude::*,
     transform::TransformSystems,
     window::{PrimaryWindow, WindowRef},
@@ -11,7 +11,7 @@ use bevy::{
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    Cell, GridStackCommands,
+    Cell, GridStackCommands, Panel, PanelPlacement,
     cell_layout::StackCellUnits,
     pixel_fit::{fractional_scale_below_one, largest_whole_scale},
 };
@@ -64,7 +64,29 @@ use super::{
 ///
 /// On a [`Terminal`](super::Terminal) the base grid is resized too: it counts as layer 0, so
 /// `fills[0]` is its fill and the child layers use the fills after it. Panels keep their
-/// rectangles; move them yourself when the stack grows (in a [`GridFitted`] observer).
+/// rectangles when the stack grows; give them a [`PanelPlacement`] so they follow it, or move them
+/// yourself (in a [`GridFitted`] observer).
+///
+/// [`around_panels`](Self::around_panels) takes the minimum from the panels instead of a constant:
+/// the union extent, from cell 0, 0, of the layers that have a [`Panel`] and either no
+/// [`PanelPlacement`] or one that is beside another panel (`right_of`, `left_of`, `below`, or
+/// `above`). Panels placed in the stack or inside another panel are left out, because they follow
+/// the stack's size and cannot also decide it. It combines with [`filling`](Self::filling), and a
+/// chess board with a side panel needs no minimum of its own:
+///
+/// ```ignore
+/// let mut stack = commands.spawn((
+///     GridStack,
+///     StackCellFont::new(DRAWING_FONT),
+///     FitToWindow::around_panels(),
+/// ));
+/// let board = stack.push_layer(Panel::new(CellRectangle::new(0, 0, 8, 8)));
+/// stack.push_layer(PanelPlacement::right_of(board, UVec2::new(10, 8)));
+///
+/// // The same, grown to fill the window, with a panel that follows the grown stack:
+/// commands.entity(stack_entity).insert(FitToWindow::around_panels().filling(&[]));
+/// stack.push_layer(PanelPlacement::in_stack().skip_top_rows(8));
+/// ```
 ///
 /// A [`GridFitted`] event is triggered on the stack whenever the result changes, the first fit
 /// included. A lone `TerminalGrid` that is not in a stack is not fitted.
@@ -76,6 +98,8 @@ pub struct FitToWindow {
     fills: Option<Vec<Cell>>,
     #[entities]
     camera: Option<Entity>,
+    #[reflect(default)]
+    around_panels: bool,
 }
 
 impl FitToWindow {
@@ -87,7 +111,34 @@ impl FitToWindow {
             minimum_cells,
             fills: None,
             camera: None,
+            around_panels: false,
         }
+    }
+
+    /// Fits the stack around its panels: the minimum is the extent, from cell 0, 0, of the layers
+    /// whose [`Panel`] has no [`PanelPlacement`] or one that is beside another panel. Panels placed
+    /// in the stack or inside another panel are left out. The minimum follows the panels when
+    /// their rectangles change, and [`filling`](Self::filling) still grows the stack past it.
+    #[must_use]
+    pub const fn around_panels() -> Self {
+        Self {
+            minimum_cells: UVec2::ZERO,
+            fills: None,
+            camera: None,
+            around_panels: true,
+        }
+    }
+
+    /// Switches fitting around the panels on or off (see [`around_panels`](Self::around_panels)).
+    /// The stack is fitted again. The minimum from [`new`](Self::new) still applies, and the
+    /// larger of the two wins.
+    pub const fn set_around_panels(&mut self, around_panels: bool) {
+        self.around_panels = around_panels;
+    }
+
+    /// Whether the minimum also comes from the panels (see [`around_panels`](Self::around_panels)).
+    pub const fn fits_around_panels(&self) -> bool {
+        self.around_panels
     }
 
     /// Also resizes the layers to cover the leftover room. New cells of layer `i` get `fills[i]`,
@@ -177,6 +228,49 @@ pub(super) struct FitState {
     plan: Option<FitPlan>,
 }
 
+impl FitState {
+    /// The stack cells the last fit gave the stack, or `None` before the first fit.
+    pub(super) fn fitted_cells(&self) -> Option<UVec2> {
+        self.plan.map(|plan| plan.cells)
+    }
+}
+
+/// A panel layer and its placement, if it has one.
+type PanelWithPlacement = (&'static Panel, Option<&'static PanelPlacement>);
+
+/// What a fit reads besides the cameras: the stack units and the panels.
+#[derive(SystemParam)]
+pub(super) struct FitLookups<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    panels: Query<'w, 's, PanelWithPlacement>,
+    units: StackCellUnits<'w, 's>,
+}
+
+/// The extent, from cell 0, 0, of the panels of `stack` that decide its size under
+/// `FitToWindow::around_panels`: those with no placement or a placement beside another panel.
+/// Empty panels have no extent.
+fn panel_extent(
+    stack: Entity,
+    children: &Query<&Children>,
+    panels: &Query<PanelWithPlacement>,
+) -> UVec2 {
+    let to_cells = |edge: i64| u32::try_from(edge.max(0)).unwrap_or(u32::MAX);
+    children
+        .get(stack)
+        .into_iter()
+        .flat_map(Children::iter)
+        .filter_map(|layer| panels.get(layer).ok())
+        .filter(|(_, placement)| !placement.is_some_and(PanelPlacement::is_stack_relative))
+        .map(|(panel, _)| panel.rectangle())
+        .filter(|rectangle| rectangle.width > 0 && rectangle.height > 0)
+        .fold(UVec2::ZERO, |extent, rectangle| {
+            extent.max(UVec2::new(
+                to_cells(i64::from(rectangle.x) + i64::from(rectangle.width)),
+                to_cells(i64::from(rectangle.y) + i64::from(rectangle.height)),
+            ))
+        })
+}
+
 /// The cells and scale for `available` physical pixels, or `None` when nothing can be drawn.
 fn plan_fit(available: UVec2, unit: UVec2, fitting: &FitToWindow) -> Option<FitPlan> {
     let minimum = fitting.minimum_cells.max(UVec2::ONE);
@@ -255,12 +349,12 @@ fn default_camera(
 }
 
 /// Fits every stack whose inputs changed since its last fit.
-fn fit_stacks_to_window(
+pub(super) fn fit_stacks_to_window(
     mut commands: Commands,
     mut stacks: Query<(Entity, &FitToWindow, &mut FitState, &mut Transform), Without<Camera>>,
     cameras: CameraQuery,
     primary_window: Query<Entity, With<PrimaryWindow>>,
-    units: StackCellUnits,
+    lookups: FitLookups,
     mut ambiguity_warned: Local<bool>,
     mut stacks_warned: Local<EntityHashSet>,
 ) {
@@ -300,13 +394,22 @@ fn fit_stacks_to_window(
         };
         stacks_warned.remove(&stack);
         // Both are normal while the camera or the font is still starting up.
-        let (Some(viewport), Some(unit)) =
-            (camera.physical_viewport_size(), units.stack_unit(stack))
-        else {
+        let (Some(viewport), Some(unit)) = (
+            camera.physical_viewport_size(),
+            lookups.units.stack_unit(stack),
+        ) else {
             continue;
         };
+        // The minimum that decides the fit, so a moved panel changes the inputs and refits.
+        let mut effective = fitting.clone();
+        if fitting.around_panels {
+            effective.minimum_cells =
+                fitting
+                    .minimum_cells
+                    .max(panel_extent(stack, &lookups.children, &lookups.panels));
+        }
         let inputs = FitInputs {
-            fitting: fitting.clone(),
+            fitting: effective,
             viewport,
             unit,
             visible_area: orthographic.area,
@@ -320,7 +423,7 @@ fn fit_stacks_to_window(
             .as_ref()
             .and_then(|previous| previous.fitting.fills.clone());
         state.inputs = Some(inputs.clone());
-        let Some(plan) = plan_fit(viewport, unit, fitting) else {
+        let Some(plan) = plan_fit(viewport, unit, &inputs.fitting) else {
             state.plan = None;
             continue;
         };
@@ -586,6 +689,65 @@ mod tests {
         assert_eq!(
             app.world().get::<Panel>(panel).unwrap().rectangle(),
             rectangle
+        );
+    }
+
+    #[test]
+    fn around_panels_measures_fixed_and_beside_panels_but_not_stack_relative_ones() {
+        let mut app = fit_app();
+        spawn_camera(app.world_mut(), UVec2::new(1280, 720));
+        let stack = app
+            .world_mut()
+            .spawn((
+                GridStack,
+                StackCellFont::new(GridFont::SAIKSISTT_16X16),
+                FitToWindow::around_panels(),
+            ))
+            .id();
+        let board = app
+            .world_mut()
+            .spawn((Panel::new(CellRectangle::new(0, 0, 8, 8)), ChildOf(stack)))
+            .id();
+        let side = app
+            .world_mut()
+            .spawn((
+                Panel::new(CellRectangle::new(8, 0, 10, 8)),
+                PanelPlacement::right_of(board, UVec2::new(10, 8)),
+                ChildOf(stack),
+            ))
+            .id();
+        for placement in [PanelPlacement::in_stack(), PanelPlacement::inside(board)] {
+            app.world_mut().spawn((
+                Panel::new(CellRectangle::new(0, 0, 60, 40)),
+                placement,
+                ChildOf(stack),
+            ));
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<FittedLog>().0[0].cells,
+            UVec2::new(18, 8)
+        );
+
+        app.world_mut()
+            .get_mut::<Panel>(side)
+            .unwrap()
+            .set_rectangle(CellRectangle::new(8, 0, 20, 8));
+        app.update();
+        assert_eq!(
+            app.world().resource::<FittedLog>().0.last().unwrap().cells,
+            UVec2::new(28, 8)
+        );
+
+        let mut fitting = FitToWindow::new(UVec2::new(40, 2));
+        assert!(!fitting.fits_around_panels());
+        fitting.set_around_panels(true);
+        assert!(fitting.fits_around_panels());
+        app.world_mut().entity_mut(stack).insert(fitting);
+        app.update();
+        assert_eq!(
+            app.world().resource::<FittedLog>().0.last().unwrap().cells,
+            UVec2::new(40, 8)
         );
     }
 

@@ -45,4 +45,9 @@
 {"command":"wait_frames","frames":20}
 {"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box choices","row":0,"column":0,"length":16},"equals":"                "}
 {"command":"screenshot","path":"screenshots/dialogue-box/06-replay.png"}
+{"command":"resize","width":1600,"height":900}
+{"command":"wait_frames","frames":120}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box text","row":1,"column":1,"length":4},"equals":"Mira"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Dialogue box choices","row":0,"column":0,"length":11},"equals":"press a key"}
+{"command":"screenshot","path":"screenshots/dialogue-box/07-resized-1600x900.png"}
 {"command":"quit"}

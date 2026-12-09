@@ -163,7 +163,10 @@
 //! [`InPanel`] on a layer keeps its bounds equal to one of them, so several layers share one
 //! window that `StackPanels::set` moves as one. A [`Panel`] does the same for one layer and also
 //! sizes the layer's grid to the rectangle, so `push_layer((Panel::new(rectangle), ..))` needs no
-//! hand-built grid.
+//! hand-built grid. A [`PanelPlacement`] on a panel layer writes its rectangle for you, from the
+//! stack (`PanelPlacement::in_stack().skip_top_rows(2).left_part(1, 2)`), from the inside of
+//! another panel, or beside one (`right_of`), so a layout needs no system, and
+//! `FitToWindow::around_panels()` sizes the stack from the panels.
 //!
 //! # Laying out in cells
 //!
@@ -354,6 +357,7 @@ pub mod prelude {
     };
 
     // Layout
+    pub use crate::PanelPlacement;
     pub use crate::{FitToWindow, GridFitted};
     pub use crate::{
         GridCellSize, GridStack, GridStackCommands, InPanel, LayerBounds, LayerOffset,

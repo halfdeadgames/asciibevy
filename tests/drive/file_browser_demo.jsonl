@@ -54,4 +54,9 @@
 {"command":"screenshot","path":"screenshots/file-browser/05-caret-on.png"}
 {"command":"wait_frames","frames":25}
 {"command":"screenshot","path":"screenshots/file-browser/06-caret-off.png"}
+{"command":"resize","width":1600,"height":960}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"File browser left","row":53,"column":0,"length":1},"equals":"└"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"File browser","row":57,"column":0,"length":28},"equals":"Right pane, selected: backup"}
+{"command":"screenshot","path":"screenshots/file-browser/07-resized-1600x960.png"}
 {"command":"quit"}

@@ -14,10 +14,16 @@
 //! `CellEffectZone`s; the caret sits on its own see-through panel, so hiding it never hides the
 //! character under it, and its zone moves with the caret and restarts on every key press.
 //!
-//! The layout is recomputed every frame from `area()` of the terminal with the `CellRectangle`
-//! split helpers, and written with `Mut::set_if_neq(Panel::new(..))`, so the browser follows the
-//! window: `FitToWindow` with `filling` grows the terminal to every whole cell of the window. The
-//! top two rows stay empty, because the demo header covers them.
+//! The panels have no layout system: the panes are `PanelPlacement::in_stack()` with the header and
+//! footer rows skipped and `left_part(1, 2)` or `right_part(1, 2)`, the status bar is the bottom
+//! row, and the caret layer is the rename field (`skip_left_columns` past the label), so the
+//! browser follows the window: `FitToWindow` with `filling` grows the terminal to every whole cell
+//! of the window. A small system only fits what is not a panel: each list's visible rows (from its
+//! pane's resolved rectangle) and the prompt's blink zone. The panels move in the same frame as the
+//! resize, but the list rows are set in `Update` from the previous frame's rectangle, so they trail
+//! a resize by one frame.
+//! Text on the terminal's own grid is placed with the `CellRectangle` split helpers. The top two
+//! rows stay empty, because the demo header covers them.
 //!
 //! Where this differs from the accepted dream code, and why:
 //! - `Terminal::new(size, font)` takes a size, and `FitToWindow::new(minimum).filling(..)`
@@ -31,7 +37,8 @@
 //! - Keys come from `KeyboardInput` messages, not `ButtonInput`, so held keys repeat and a
 //!   character typed right after F2 is not lost. Tab moves an `ActivePane` marker.
 //! - `ListView` gets its row count and window height with `set_row_count` and `set_visible_rows`
-//!   each frame, so its `select_next()` and the other moves take no length.
+//!   each frame (from the pane's placed rectangle), so its `select_next()` and the other moves
+//!   take no length.
 //! - `TextStyle::inverted()` is `TextPaint::default().inverted()`. `draw_window` keeps each
 //!   cell's colors, so the pane is filled with its colors first, and the pane that has the keys is
 //!   framed with double lines and the other with single lines.
@@ -284,36 +291,54 @@ impl RenameField {
     }
 }
 
-/// Where each part of the browser goes, in cells of the terminal.
+/// Where the parts of the browser that are not panels go, in cells of the terminal: text drawn on
+/// the terminal's own grid and the prompt's blink zone. The panels (the panes, the status bar, and
+/// the caret layer) have a `PanelPlacement` instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BrowserLayout {
-    left: CellRectangle,
-    right: CellRectangle,
     hint: CellRectangle,
     status: CellRectangle,
     prompt: CellRectangle,
     rename_label: CellRectangle,
     rename_field: CellRectangle,
-    status_bar: CellRectangle,
 }
 
-/// Splits the terminal's `area` into the two panes and the footer rows under them.
+/// Splits the terminal's `area` into the footer rows under the panes. The rename field is also the
+/// rectangle of the caret layer's `PanelPlacement`; the two must stay the same cells.
 fn browser_layout(area: CellRectangle) -> BrowserLayout {
     let body = area.split_rows(HEADER_ROWS).1;
-    let (panes, footer) = body.split_rows(body.height.saturating_sub(FOOTER_ROWS));
-    let (left, right) = panes.split_columns(panes.width / 2);
+    let footer = body.split_rows(body.height.saturating_sub(FOOTER_ROWS)).1;
     let (status, prompt_room) = footer.row(1).split_columns(STATUS_COLUMNS);
     let (rename_label, field_room) = footer.row(2).split_columns(RENAME_LABEL_COLUMNS);
     BrowserLayout {
-        left,
-        right,
         hint: footer.row(0),
         status,
         prompt: prompt_room.split_columns(PROMPT_COLUMNS).0,
         rename_label,
         rename_field: field_room.split_columns(RENAME_WIDTH).0,
-        status_bar: footer.row(3),
     }
+}
+
+/// The two panes sit side by side between the header and the footer rows.
+fn pane_placement(side: PaneSide) -> PanelPlacement {
+    let panes = PanelPlacement::in_stack()
+        .skip_top_rows(HEADER_ROWS)
+        .skip_bottom_rows(FOOTER_ROWS);
+    match side {
+        PaneSide::Left => panes.left_part(1, 2),
+        PaneSide::Right => panes.right_part(1, 2),
+    }
+}
+
+/// The caret layer covers the rename field: the third footer row, after the label.
+fn caret_placement() -> PanelPlacement {
+    PanelPlacement::in_stack()
+        .skip_top_rows(HEADER_ROWS)
+        .bottom_rows(FOOTER_ROWS)
+        .skip_top_rows(2)
+        .top_rows(1)
+        .skip_left_columns(RENAME_LABEL_COLUMNS)
+        .left_columns(RENAME_WIDTH)
 }
 
 /// Registers the file browser scene.
@@ -335,7 +360,7 @@ pub fn register(app: &mut App) {
             (
                 handle_input,
                 switch_input_method,
-                layout_panels,
+                fit_lists_and_prompt,
                 draw_panes,
                 draw_status_bar,
                 draw_screen,
@@ -362,18 +387,18 @@ fn spawn_file_browser(mut commands: Commands) {
                 Pane::new(PaneSide::Left),
                 ActivePane,
                 PickEmptyCells,
-                Panel::default(),
+                pane_placement(PaneSide::Left),
             ),
             (
                 Name::new(format!("{NAME} right")),
                 Pane::new(PaneSide::Right),
                 PickEmptyCells,
-                Panel::default(),
+                pane_placement(PaneSide::Right),
             ),
             (
                 Name::new(format!("{NAME} status")),
                 StatusBar,
-                Panel::default(),
+                PanelPlacement::in_stack().bottom_rows(1),
             ),
             // A see-through panel above the rest that holds only the caret, so hiding the caret
             // never hides the character under it. `OverlayLayer` lets clicks reach the terminal.
@@ -381,7 +406,7 @@ fn spawn_file_browser(mut commands: Commands) {
                 Name::new(format!("{NAME} caret")),
                 CaretLayer,
                 OverlayLayer,
-                Panel::default(),
+                caret_placement(),
                 children![(
                     Name::new(format!("{NAME} caret blink")),
                     // Empty until the rename starts; `place_caret_zone` moves it.
@@ -555,41 +580,26 @@ fn click_rename_field(
     }
 }
 
-/// The pane panels with their lists, kept apart from the status bar and caret panels.
-type PanePanels<'world, 'state> = Query<
-    'world,
-    'state,
-    (&'static Pane, &'static mut Panel, &'static mut ListView),
-    (Without<StatusBar>, Without<CaretLayer>),
->;
-
-/// Lays the panels out for the terminal's size this frame, and tells each list how many rows it
-/// has and how many fit inside its frame.
-fn layout_panels(
+/// Tells each list how many rows it has and how many fit inside its frame, and moves the prompt's
+/// blink zone. The panels place themselves, so this reads each pane's `Panel::rectangle()` as the
+/// last `PostUpdate` resolved it. The panels follow a resize in that same `PostUpdate`, but this runs
+/// in `Update`, so after a resize the lists' visible rows follow one frame later.
+fn fit_lists_and_prompt(
     screen: Single<GridWriter, With<Screen>>,
-    mut panes: PanePanels,
-    mut status_bar: Single<&mut Panel, (With<StatusBar>, Without<CaretLayer>)>,
-    mut caret_layer: Single<&mut Panel, (With<CaretLayer>, Without<StatusBar>)>,
+    mut panes: Query<(&Pane, &Panel, &mut ListView)>,
     mut prompt_zone: Single<&mut CellEffectZone, With<PromptZone>>,
 ) {
     let layout = browser_layout(screen.area());
-    for (pane, mut panel, mut list) in &mut panes {
-        let rectangle = match pane.side {
-            PaneSide::Left => layout.left,
-            PaneSide::Right => layout.right,
-        };
-        panel.set_if_neq(Panel::new(rectangle));
+    for (pane, panel, mut list) in &mut panes {
         if list.row_count() != pane.entries.len() {
             list.set_row_count(pane.entries.len());
         }
         let visible_rows =
-            usize::try_from(rectangle.height.saturating_sub(2)).unwrap_or(usize::MAX);
+            usize::try_from(panel.rectangle().height.saturating_sub(2)).unwrap_or(usize::MAX);
         if list.visible_rows() != visible_rows {
             list.set_visible_rows(visible_rows);
         }
     }
-    status_bar.set_if_neq(Panel::new(layout.status_bar));
-    caret_layer.set_if_neq(Panel::new(layout.rename_field));
     if prompt_zone.shape() != layout.prompt.into() {
         prompt_zone.set_shape(layout.prompt);
     }
@@ -615,7 +625,7 @@ fn draw_pane(target: &mut impl DrawTarget, pane: &Pane, list: &ListView, has_key
             (true, false) => TextPaint::from(INACTIVE_SELECTION_PAINT),
             (false, _) => TextPaint::default(),
         };
-        // `layout_panels` keeps the list as long as the entries, so the index is in range.
+        // `fit_lists_and_prompt` keeps the list as long as the entries, so the index is in range.
         let text = format!("{marker} {}", pane.entries[index]);
         target.write_row(inner, row, &text, paint);
     }
@@ -746,23 +756,19 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_splits_the_terminal_into_panes_and_footer_rows() {
+    fn the_layout_splits_the_footer_rows() {
         let layout = browser_layout(CellRectangle::new(0, 0, 160, 45));
-        assert_eq!(layout.left, CellRectangle::new(0, 2, 80, 39));
-        assert_eq!(layout.right, CellRectangle::new(80, 2, 80, 39));
         assert_eq!(layout.hint, CellRectangle::new(0, 41, 160, 1));
         assert_eq!(layout.status, CellRectangle::new(0, 42, 70, 1));
         assert_eq!(layout.prompt, CellRectangle::new(70, 42, 19, 1));
         assert_eq!(layout.rename_label, CellRectangle::new(0, 43, 8, 1));
         assert_eq!(layout.rename_field, CellRectangle::new(8, 43, 40, 1));
-        assert_eq!(layout.status_bar, CellRectangle::new(0, 44, 160, 1));
     }
 
     #[test]
-    fn a_terminal_too_small_for_the_footer_leaves_no_pane_and_does_not_panic() {
+    fn a_terminal_too_small_for_the_footer_does_not_panic() {
         let layout = browser_layout(CellRectangle::new(0, 0, 10, 3));
-        assert_eq!(layout.left.height, 0);
-        assert_eq!(layout.right.height, 0);
+        assert_eq!(layout.rename_field.height, 0);
     }
 
     #[test]

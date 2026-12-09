@@ -5,7 +5,8 @@
 //! can be clicked), a highlight layer over the same cells (a `HighlightLayer` over the board, so
 //! it matches the board and clicks go through to it), and a captured-pieces panel with `WrappedText` in the 8 by 16 font. The stack has
 //! a `FitToWindow`, so it is scaled and centered on any window. Every piece is a `GridGlyph` that
-//! is a child of the board layer.
+//! is a child of the board layer. The captured panel has no rectangle of its own: a
+//! `PanelPlacement::right_of(board, ..)` puts it against the board's right edge.
 //!
 //! Click one of your pieces (white moves first, then the sides take turns) to select it: its cell
 //! and its legal moves are tinted green on the highlight layer. Click a tinted cell and the piece
@@ -17,8 +18,9 @@
 //! captures). It differs from the accepted dream code in these places:
 //! - There is no `GridRow` and no `GridLayerOf`. The board, the highlights, and the captured panel
 //!   are three layers of one stack (two `Panel` layers and a `HighlightLayer` over the board).
-//!   `FitToWindow` sits on the stack, not on the camera, and its size is the
-//!   18 by 8 stack cells that the dream code passed (the board plus the 10 cell wide panel).
+//!   `FitToWindow` sits on the stack, not on the camera, and `FitToWindow::around_panels()` works
+//!   out the 18 by 8 stack cells that the dream code passed (the board plus the 10 cell wide
+//!   panel) from the panels themselves.
 //! - The highlight layer is drawn through a `GridWriter` query, because a spawned `TerminalGrid`
 //!   is read-only; `Cell::TRANSPARENT`, `set_background`, and `tint_cells` are the dream code's
 //!   calls.
@@ -46,13 +48,8 @@ use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent};
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::ChessBoard);
 const NAME: &str = "Chess board";
 const BOARD_SIDE: i32 = 8;
-const BOARD_RECTANGLE: CellRectangle =
-    CellRectangle::new(0, 0, BOARD_SIDE.cast_unsigned(), BOARD_SIDE.cast_unsigned());
-/// The captured panel: 10 by 8 stack cells, right of the board.
-const CAPTURED_RECTANGLE: CellRectangle =
-    CellRectangle::new(BOARD_SIDE, 0, 10, BOARD_SIDE.cast_unsigned());
-/// The smallest stack that `FitToWindow` keeps on screen: the board and the captured panel.
-const MINIMUM_CELLS: UVec2 = UVec2::new(18, 8);
+/// The captured panel: 10 columns wide and as tall as the board, placed right of it.
+const CAPTURED_SIZE: UVec2 = UVec2::new(10, BOARD_SIDE.cast_unsigned());
 const CAPTURED_TITLE: &str = "Captured";
 const SLIDE_SECONDS: f32 = 0.25;
 const LIGHT_SQUARE: Color = Color::srgb(0.18, 0.2, 0.28);
@@ -230,14 +227,19 @@ fn spawn_chess_board(mut commands: Commands) {
         Name::new(format!("{NAME} stack")),
         GridStack,
         StackCellFont::new(DRAWING_FONT),
-        FitToWindow::new(MINIMUM_CELLS),
+        FitToWindow::around_panels(),
         DemoScreenContent,
         Saved,
     ));
     let board = stack.push_layer((
         Name::new(format!("{NAME} board")),
         ChessBoardLayer,
-        Panel::new(BOARD_RECTANGLE),
+        Panel::new(CellRectangle::new(
+            0,
+            0,
+            BOARD_SIDE.cast_unsigned(),
+            BOARD_SIDE.cast_unsigned(),
+        )),
         TerminalGrid::from(build_board()),
         DRAWING_FONT,
         PickEmptyCells,
@@ -250,7 +252,7 @@ fn spawn_chess_board(mut commands: Commands) {
     stack.push_layer((
         Name::new(format!("{NAME} captured")),
         CapturedPanel,
-        Panel::new(CAPTURED_RECTANGLE),
+        PanelPlacement::right_of(board, CAPTURED_SIZE),
         GridFont::SAIKSISTT_8X16,
         captured_text(&[]),
     ));
@@ -580,17 +582,5 @@ mod tests {
             captured_text(&['P', 'N']).markup(),
             Some("Captured\nx P\nx N")
         );
-    }
-
-    #[test]
-    fn the_scene_fits_the_minimum_size() {
-        const { assert!(BOARD_SIDE <= CAPTURED_RECTANGLE.x) };
-        const { assert!(BOARD_RECTANGLE.width <= MINIMUM_CELLS.x) };
-        const {
-            assert!(
-                CAPTURED_RECTANGLE.x.cast_unsigned() + CAPTURED_RECTANGLE.width <= MINIMUM_CELLS.x
-            )
-        };
-        const { assert!(CAPTURED_RECTANGLE.height <= MINIMUM_CELLS.y) };
     }
 }

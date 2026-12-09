@@ -36,6 +36,7 @@ mod map_view;
 mod paged_text;
 mod paint;
 mod panel;
+mod panel_placement;
 mod picking;
 mod pixel_fit;
 mod shadow;
@@ -108,6 +109,7 @@ pub use map_view::{
 pub use paged_text::{PagedText, PagedTextSystems};
 pub use paint::CellPaint;
 pub use panel::{Panel, PanelSystems};
+pub use panel_placement::PanelPlacement;
 pub use picking::{
     GridPointer, LayerHit, OverlayLayer, PickEmptyCells, cell_at_layer_point,
     layer_point_from_world,
@@ -214,6 +216,7 @@ fn add_headless_parts(app: &mut App) {
     layer_placement::add_layer_placement_systems(app);
     layer_bounds::add_layer_bounds_systems(app);
     panel::add_panel_systems(app);
+    panel_placement::add_panel_placement_systems(app);
     highlight::add_highlight_systems(app);
     cell_layout::add_cell_layout_systems(app);
     picking::add_picking_systems(app);

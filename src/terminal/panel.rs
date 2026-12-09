@@ -21,7 +21,9 @@ use super::{
 /// Ordering labels for the `PostUpdate` systems that keep panels current. Order your own system
 /// against them when it must see a panel's final size, or change a panel before it is applied.
 ///
-/// Within a frame `Bounds` runs before `Sizing`, and both run before the stack places its layers.
+/// Within a frame `Placement` runs before `Bounds`, `Bounds` before `Sizing`, and all of them run
+/// before the stack places its layers. A system that changes a [`PanelPlacement`](super::PanelPlacement)
+/// and wants it applied this frame runs `.before(PanelSystems::Placement)`.
 /// A system that needs the new size of a [`Panel`] layer this frame runs
 /// `.after(PanelSystems::Sizing)`; a system that changes a panel's rectangle and wants it applied
 /// this frame runs `.after(PanelSystems::Bounds).before(PanelSystems::Sizing)`:
@@ -39,6 +41,11 @@ use super::{
 /// ```
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PanelSystems {
+    /// Every [`PanelPlacement`](super::PanelPlacement) writes the rectangle of its [`Panel`], from
+    /// the stack's size or from the panels it is placed against. It runs in two passes, one before
+    /// and one after the window fit (`FitToWindow`), so a panel follows a stack that was resized in
+    /// the same frame.
+    Placement,
     /// Cell sizes are refreshed from the fonts, and the bounds of every layer in an
     /// [`InPanel`](super::InPanel) are synced to its panel's rectangle.
     Bounds,
@@ -342,12 +349,16 @@ pub(super) fn size_panel_layers(
 
 /// Saves [`Panel`] with savestates and registers the systems that follow and size panels. They run
 /// before the stack places its layers, so the bounds are current when the layers are moved. It also
-/// puts [`PanelSystems::Bounds`] before [`PanelSystems::Sizing`].
+/// puts [`PanelSystems::Placement`] before [`PanelSystems::Bounds`], and that before
+/// [`PanelSystems::Sizing`].
 pub(super) fn add_panel_systems(app: &mut App) {
     app.register_saved_component::<Panel>()
         .configure_sets(
             PostUpdate,
-            PanelSystems::Bounds.before(PanelSystems::Sizing),
+            (
+                PanelSystems::Placement.before(PanelSystems::Bounds),
+                PanelSystems::Bounds.before(PanelSystems::Sizing),
+            ),
         )
         .add_systems(
             PostUpdate,

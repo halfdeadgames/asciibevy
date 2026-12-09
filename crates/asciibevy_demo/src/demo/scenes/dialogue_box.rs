@@ -10,9 +10,10 @@
 //! move, Enter or a click on a row chooses, and the result line replaces the choices. Space or R
 //! plays the dialogue again.
 //!
-//! The panels are laid out every frame from `area()` of the terminal with the `CellRectangle`
-//! split helpers, and the prompt panel sits on `Panel::content_area` of the framed dialogue panel,
-//! so it follows the frame. The top two rows stay empty, because the demo header covers them.
+//! The panels have no layout system: each one is a `PanelPlacement`. The portrait and the dialogue
+//! panel are cut from the terminal with `in_stack()` and row and column steps, and the choices
+//! panel is `inside` the framed dialogue panel, so it follows the frame. The top two rows stay
+//! empty, because the demo header covers them.
 //!
 //! Where this differs from the accepted dream code (`todo-344`), and why:
 //! - `Terminal::new(size, font)` takes a `UVec2` and no `Camera2d` sits on the terminal entity,
@@ -35,8 +36,8 @@
 //! - The portrait is the journal map from `assets/art`, because the repository has no portrait
 //!   image, and it is not saved: `GlyphArt` holds an asset handle.
 //! - The dream code puts fixed rectangles on the panels (`CellRectangle::new(18, 30, 60, 12)`).
-//!   Here `layout_panels` sets every rectangle each frame from `area()`, so the scene follows the
-//!   terminal and the prompt panel follows the frame; the panels spawn with `Panel::default()`.
+//!   Here each panel has a `PanelPlacement`, so the scene follows the terminal and the choices
+//!   panel follows the frame.
 //! - The dream code spawns a `StyledText` component. Here the text is a `WrappedText` with
 //!   `.with_rules(WrapRules::hyphenated())`, which is the library's one text component.
 //! - The scene adds what the dream code left out: a `FitToWindow` on the terminal, `GlyphArtFit`
@@ -83,7 +84,7 @@ const LABEL_PAINT: CellPaint = CellPaint::new(Color::srgb(0.7, 0.7, 0.75), BASE_
 const CHOICES_PAINT: CellPaint = CellPaint::new(Color::WHITE, BASE_BACKGROUND);
 const PROMPT_PAINT: CellPaint = CellPaint::new(Color::srgb(1.0, 0.85, 0.3), BASE_BACKGROUND);
 const FRAME_PAINT: CellPaint = CellPaint::foreground(Color::srgb(1.0, 0.84, 0.0));
-/// The dialogue panel without a rectangle: the layout system gives it one every frame.
+/// The dialogue panel without a rectangle: its `PanelPlacement` gives it one every frame.
 const DIALOGUE_PANEL: Panel = Panel::new(CellRectangle::new(0, 0, 0, 0))
     .with_frame(LineStyle::Double)
     .with_frame_paint(FRAME_PAINT);
@@ -173,30 +174,10 @@ impl DialogueState {
     }
 }
 
-/// Where each part of the scene goes, in cells of the terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DialogueLayout {
-    portrait: CellRectangle,
-    dialogue: CellRectangle,
-    choices: CellRectangle,
-    hint: CellRectangle,
-}
-
-/// Splits the terminal's `area` into the portrait, the framed dialogue panel, the hint row, and
-/// the choices panel over the bottom rows inside the dialogue frame (`frame` is the dialogue panel
-/// that says how thick its frame is).
-fn dialogue_layout(area: CellRectangle, frame: &Panel) -> DialogueLayout {
+/// The hint row: the last row under the header, which no panel covers, in cells of the terminal.
+fn hint_rectangle(area: CellRectangle) -> CellRectangle {
     let body = area.split_rows(HEADER_ROWS).1;
-    let (scene, hint) = body.split_rows(body.height.saturating_sub(HINT_ROWS));
-    let (art_room, dialogue_room) = scene.split_rows(scene.height.saturating_sub(DIALOGUE_ROWS));
-    let dialogue = dialogue_room.inset(1);
-    let inner = frame.content_area(dialogue);
-    DialogueLayout {
-        portrait: art_room.split_columns(PORTRAIT_COLUMNS).0.inset(1),
-        dialogue,
-        choices: inner.split_rows(inner.height.saturating_sub(CHOICE_ROWS)).1,
-        hint,
-    }
+    body.split_rows(body.height.saturating_sub(HINT_ROWS)).1
 }
 
 /// Registers the dialogue box scene.
@@ -214,7 +195,6 @@ pub fn register(app: &mut App) {
             Update,
             (
                 handle_keys,
-                layout_panels,
                 draw_choices_panel,
                 draw_screen,
                 place_prompt_zone,
@@ -226,7 +206,7 @@ pub fn register(app: &mut App) {
 
 fn spawn_dialogue_box(mut commands: Commands) -> Result {
     let typewriter = TypewriterRun::per_second(TYPEWRITER_RATE)?;
-    commands.spawn((
+    let mut terminal = commands.spawn((
         Name::new(NAME),
         Screen,
         DialogueState::default(),
@@ -234,40 +214,48 @@ fn spawn_dialogue_box(mut commands: Commands) -> Result {
         FitToWindow::new(TERMINAL_CELLS),
         DemoScreenContent,
         Saved,
-        children![
-            (
-                Name::new(format!("{NAME} portrait")),
-                PortraitPanel,
-                Panel::default(),
-                GlyphArt::from_image(PORTRAIT_PATH)
-                    .with_fit(GlyphArtFit::Fit)
-                    .with_anchor(GlyphArtAnchor::Center),
+    ));
+    terminal.push_layer((
+        Name::new(format!("{NAME} portrait")),
+        PortraitPanel,
+        PanelPlacement::in_stack()
+            .skip_top_rows(HEADER_ROWS)
+            .skip_bottom_rows(HINT_ROWS)
+            .skip_bottom_rows(DIALOGUE_ROWS)
+            .left_columns(PORTRAIT_COLUMNS)
+            .inset(1),
+        GlyphArt::from_image(PORTRAIT_PATH)
+            .with_fit(GlyphArtFit::Fit)
+            .with_anchor(GlyphArtAnchor::Center),
+    ));
+    let dialogue = terminal.push_layer((
+        Name::new(format!("{NAME} text")),
+        DialogueBox,
+        DIALOGUE_PANEL,
+        PanelPlacement::in_stack()
+            .skip_top_rows(HEADER_ROWS)
+            .skip_bottom_rows(HINT_ROWS)
+            .bottom_rows(DIALOGUE_ROWS)
+            .inset(1),
+        WrappedText::new(DIALOGUE).with_rules(WrapRules::hyphenated()),
+        typewriter,
+    ));
+    terminal.push_layer((
+        Name::new(format!("{NAME} choices")),
+        ChoicesPanel,
+        ListView::new(CHOICES.len(), CHOICES.len()),
+        PanelPlacement::inside(dialogue).bottom_rows(CHOICE_ROWS),
+        PickEmptyCells,
+        children![(
+            Name::new(format!("{NAME} prompt blink")),
+            // Empty until the prompt shows; `place_prompt_zone` moves it.
+            CellEffectZone::new(
+                CellRectangle::new(0, 0, 0, 0),
+                [CellEffect::blink(PROMPT_BLINK_SECONDS)]
             ),
-            (
-                Name::new(format!("{NAME} text")),
-                DialogueBox,
-                DIALOGUE_PANEL,
-                WrappedText::new(DIALOGUE).with_rules(WrapRules::hyphenated()),
-                typewriter,
-            ),
-            (
-                Name::new(format!("{NAME} choices")),
-                ChoicesPanel,
-                ListView::new(CHOICES.len(), CHOICES.len()),
-                Panel::default(),
-                PickEmptyCells,
-                children![(
-                    Name::new(format!("{NAME} prompt blink")),
-                    // Empty until the prompt shows; `place_prompt_zone` moves it.
-                    CellEffectZone::new(
-                        CellRectangle::new(0, 0, 0, 0),
-                        [CellEffect::blink(PROMPT_BLINK_SECONDS)]
-                    ),
-                    PromptZone,
-                    Saved,
-                )],
-            ),
-        ],
+            PromptZone,
+            Saved,
+        )],
     ));
     Ok(())
 }
@@ -310,43 +298,6 @@ fn choose_clicked_row(
         return;
     };
     state.choose(list.row_at_cell(grid.area(), on.cell));
-}
-
-/// The portrait panel only, kept apart from the other two panels so their `&mut Panel` borrows
-/// do not overlap.
-type PortraitOnly = (
-    With<PortraitPanel>,
-    Without<DialogueBox>,
-    Without<ChoicesPanel>,
-);
-
-/// The dialogue panel only, kept apart from the other two panels.
-type DialogueOnly = (
-    With<DialogueBox>,
-    Without<PortraitPanel>,
-    Without<ChoicesPanel>,
-);
-
-/// The choices panel only, kept apart from the other two panels.
-type ChoicesOnly = (
-    With<ChoicesPanel>,
-    Without<PortraitPanel>,
-    Without<DialogueBox>,
-);
-
-/// Lays the panels out for the terminal's size this frame. The frame of the dialogue panel stays.
-fn layout_panels(
-    screen: Single<GridWriter, With<Screen>>,
-    mut portrait: Single<&mut Panel, PortraitOnly>,
-    mut dialogue: Single<&mut Panel, DialogueOnly>,
-    mut choices: Single<&mut Panel, ChoicesOnly>,
-) {
-    let layout = dialogue_layout(screen.area(), &dialogue);
-    let mut framed = **dialogue;
-    framed.set_rectangle(layout.dialogue);
-    dialogue.set_if_neq(framed);
-    portrait.set_if_neq(Panel::new(layout.portrait));
-    choices.set_if_neq(Panel::new(layout.choices));
 }
 
 /// Draws the prompt, the choices, or the result onto the choices panel. The panel has the colors
@@ -395,13 +346,10 @@ fn draw_choices_panel(
 }
 
 /// Draws what is on the terminal itself, under the panels: the background and the hint.
-fn draw_screen(
-    mut screen: Single<GridWriter, With<Screen>>,
-    dialogue: Single<&Panel, With<DialogueBox>>,
-) {
-    let layout = dialogue_layout(screen.area(), &dialogue);
+fn draw_screen(mut screen: Single<GridWriter, With<Screen>>) {
+    let hint = hint_rectangle(screen.area());
     screen.clear(BASE_FILL);
-    screen.write_row(layout.hint, 0, HINT, LABEL_PAINT);
+    screen.write_row(hint, 0, HINT, LABEL_PAINT);
 }
 
 /// Moves the blink zone onto the prompt while it shows, and restarts the blink when it appears.
@@ -469,21 +417,16 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_puts_the_choices_inside_the_dialogue_frame() {
-        let layout = dialogue_layout(CellRectangle::new(0, 0, 80, 45), &DIALOGUE_PANEL);
-        assert_eq!(layout.hint, CellRectangle::new(0, 44, 80, 1));
-        assert_eq!(layout.dialogue, CellRectangle::new(1, 31, 78, 12));
-        assert_eq!(layout.portrait, CellRectangle::new(1, 3, 28, 26));
-        assert_eq!(layout.choices, CellRectangle::new(2, 38, 76, 4));
-        let inner = DIALOGUE_PANEL.content_area(layout.dialogue);
-        assert!(inner.contains(layout.choices.position()));
-        assert_eq!(layout.choices.bottom(), inner.bottom());
+    fn the_hint_is_the_last_row_of_the_terminal() {
+        assert_eq!(
+            hint_rectangle(CellRectangle::new(0, 0, 80, 45)),
+            CellRectangle::new(0, 44, 80, 1)
+        );
     }
 
     #[test]
     fn a_terminal_too_small_for_the_scene_does_not_panic() {
-        let layout = dialogue_layout(CellRectangle::new(0, 0, 10, 3), &DIALOGUE_PANEL);
-        assert_eq!(layout.choices.height, 0);
+        assert_eq!(hint_rectangle(CellRectangle::new(0, 0, 10, 1)).height, 0);
     }
 
     #[test]
