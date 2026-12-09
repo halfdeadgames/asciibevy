@@ -329,7 +329,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 97 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 98 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// move glyphs between cells, pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -342,7 +342,7 @@ pub mod prelude {
     // Setup
     pub use crate::{
         FontSettled, FontStatus, GlyphFontRegistry, GlyphFonts, GlyphSheetAppExt, GridFont,
-        TerminalPlugin, fonts_settled,
+        HeadlessTerminalPlugin, TerminalPlugin, fonts_settled,
     };
     pub use bevy_save_state::Saved;
 
@@ -410,16 +410,9 @@ pub mod dev {
 
     use crate::{GlyphFonts, GridFont, LayerOffset};
 
-    /// Adds the systems and resources that run without a window or a renderer, so tests of code
-    /// built on the terminal can run an `App` with only the library's layout work: stack placement,
-    /// cell sizes, panels, and wrapped text. Not public API: only for this repository's tests.
-    pub fn add_headless_terminal_systems(app: &mut App) {
-        crate::terminal::dev_support::add_headless_terminal_systems(app);
-    }
-
     /// Registers `font` with only a cell size, for tests that need a loaded font without loading
-    /// files. Call [`add_headless_terminal_systems`] first. Not public API: only for this
-    /// repository's tests.
+    /// files. Add `HeadlessTerminalPlugin` first. Not public API: only for this repository's
+    /// tests.
     ///
     /// # Panics
     /// Panics when the app has no `GlyphFonts` resource.

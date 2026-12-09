@@ -16,6 +16,17 @@ App::new().add_plugins((DefaultPlugins, TerminalPlugin, AsciibevyUiPlugin));
 
 A program that needs no widgets depends on `asciibevy` alone and writes `use asciibevy::prelude::*;`.
 
+## Testing without a window
+
+To unit test game logic or widgets, add `HeadlessTerminalPlugin` with `MinimalPlugins` instead of `TerminalPlugin`. It runs the layout and text work (stack placement, cell sizes, panels, and wrapped text) without a window, a GPU, or an asset server. Grids keep their cells but never draw, and cell effects run their clocks without changing how cells look. Mouse and touch input never reach the grids, but a test can trigger `Pointer` events itself. The four built-in fonts load in the first update, while fonts that come from files stay pending. Adding both plugins, or `TerminalPlugin` without `AssetPlugin`, panics with a message that says what to change.
+
+```rust
+let mut app = App::new();
+app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
+app.world_mut().spawn(Terminal::new(UVec2::new(20, 5), GridFont::SAIKSISTT_8X16));
+app.update();
+```
+
 ## Demo menu
 
 The game opens on a menu of demo categories, drawn with the grid itself. Use Up and Down to move, Enter or a click to open, and Escape to go back to the menu you came from. On the top menu, Escape does nothing. Each demo is a scene that has the whole window to itself.

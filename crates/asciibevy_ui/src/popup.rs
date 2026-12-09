@@ -757,10 +757,7 @@ pub(super) fn add_popup_support(app: &mut App) {
 mod tests {
     use std::time::Duration;
 
-    use asciibevy::{
-        dev::{add_headless_terminal_systems, insert_test_font},
-        save_state::{SaveStatePlugin, load_from_string, save_to_string},
-    };
+    use asciibevy::save_state::{SaveStatePlugin, load_from_string, save_to_string};
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
 
     use super::*;
@@ -1009,11 +1006,15 @@ mod tests {
 
     fn popup_app() -> App {
         let mut app = App::new();
-        app.init_resource::<Time>();
-        add_headless_terminal_systems(&mut app);
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
+        // `tick` sets the step of each update; no other update moves time.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(Duration::MAX);
         add_popup_support(&mut app);
-        insert_test_font(&mut app, WIDE, UVec2::new(16, 16));
-        insert_test_font(&mut app, HALF, UVec2::new(8, 16));
+        // The built-in fonts load in the first update.
+        app.update();
         app
     }
 
@@ -1354,10 +1355,11 @@ mod tests {
     }
 
     fn tick(app: &mut App, seconds: f32) {
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_secs_f32(seconds));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            seconds,
+        )));
         app.update();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
     }
 
     #[test]

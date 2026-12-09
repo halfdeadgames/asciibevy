@@ -366,10 +366,10 @@ fn update_clip_uniforms(
 }
 
 /// Saves the bounds and panel components with savestates and registers the systems that follow
-/// the panels, place the layers, and write the clips.
+/// the panels and place the layers. The drawing part, [`add_clip_uniform_systems`], writes the
+/// clips.
 ///
-/// Panels are followed before the placement systems read the bounds; the clip is written after
-/// transforms propagate, because it reads the stack's world transform.
+/// Panels are followed before the placement systems read the bounds.
 pub(super) fn add_layer_bounds_systems(app: &mut App) {
     app.register_saved_component::<LayerBounds>()
         .register_saved_component::<StackPanels>()
@@ -388,11 +388,20 @@ pub(super) fn add_layer_bounds_systems(app: &mut App) {
                     .after(place_stack_layers)
                     .after(apply_layer_placements)
                     .before(TransformSystems::Propagate),
-                update_clip_uniforms
-                    .after(TransformSystems::Propagate)
-                    .before(AssetEventSystems),
             ),
         );
+}
+
+/// Registers the system that writes the clips into the grid materials. It needs `Assets` of the
+/// grid material, so only the drawing plugin adds it; the clip is written after transforms
+/// propagate, because it reads the stack's world transform.
+pub(super) fn add_clip_uniform_systems(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        update_clip_uniforms
+            .after(TransformSystems::Propagate)
+            .before(AssetEventSystems),
+    );
 }
 
 #[cfg(test)]

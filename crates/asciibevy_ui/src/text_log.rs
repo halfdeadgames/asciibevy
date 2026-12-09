@@ -153,13 +153,11 @@ pub(super) fn add_text_log_support(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use asciibevy::dev::add_headless_terminal_systems;
-
     use super::*;
 
     fn app_with_log(columns: u32, rows: u32, log: TextLog) -> (App, Entity) {
         let mut app = App::new();
-        add_headless_terminal_systems(&mut app);
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
         add_text_log_support(&mut app);
         let canvas = GridCanvas::new(columns, rows, Cell::default());
         let layer = app
@@ -276,7 +274,7 @@ mod tests {
     fn it_works_inside_a_frame() {
         let panel = Panel::new(CellRectangle::new(0, 0, 7, 4)).with_frame(LineStyle::Single);
         let mut app = App::new();
-        add_headless_terminal_systems(&mut app);
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
         add_text_log_support(&mut app);
         let canvas = GridCanvas::new(7, 4, Cell::default());
         let layer = app

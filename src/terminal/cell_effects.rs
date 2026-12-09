@@ -1372,7 +1372,8 @@ fn apply_cell_effects(
 }
 
 /// Registers the zone, its clock, and the effect store for savestates and adds the systems that
-/// run the effects.
+/// run the effect clocks and end finished zones. The drawing part,
+/// [`add_cell_effect_drawing_systems`], draws the effected cells.
 pub(super) fn add_cell_effect_systems(app: &mut App) {
     app.init_resource::<CellEffectRegistry>()
         .init_resource::<CellEffects>()
@@ -1386,15 +1387,21 @@ pub(super) fn add_cell_effect_systems(app: &mut App) {
         )
         .add_systems(
             Update,
-            (
-                // Judged on the clock that is about to be drawn, so a burst ends on the frame its
-                // clock reaches the end, not on the next fixed step.
-                end_finished_zones.before(apply_cell_effects),
-                apply_cell_effects
-                    .after(layers::sync_changed_grids)
-                    .run_if(effects_are_active),
-            ),
+            // Judged on the clock that is about to be drawn, so a burst ends on the frame its
+            // clock reaches the end, not on the next fixed step.
+            end_finished_zones.before(apply_cell_effects),
         );
+}
+
+/// Registers the system that draws the effected cells into the grid drawings. It needs `Assets`
+/// of images and of the grid material, so only the drawing plugin adds it.
+pub(super) fn add_cell_effect_drawing_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        apply_cell_effects
+            .after(layers::sync_changed_grids)
+            .run_if(effects_are_active),
+    );
 }
 
 /// What kind of value an effect parameter takes in text.

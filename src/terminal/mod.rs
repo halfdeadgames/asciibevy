@@ -145,26 +145,11 @@ pub use wrapped_text::{TextSource, WrappedText, WrappedTextSystems};
 /// Items that this repository's drive checks and its atlas stress demo read. The crate root
 /// re-exports them in the hidden `dev` module only.
 pub(crate) mod dev_support {
-    use bevy::app::App;
-
-    use super::font::GlyphFonts;
-
     #[cfg(feature = "input_driver")]
     pub use super::atlas_upload::{RenderedAtlasState, RenderedAtlasStates, TextureSize};
     #[cfg(feature = "input_driver")]
     pub use super::cell_effects::{CellEffectZoneData, drawn_cells};
     pub use super::font_atlas::{FontAtlas, FontAtlases};
-
-    /// Registers the systems that run without a window or a renderer, for tests of code built on
-    /// the terminal: stack placement, cell sizes, panels, and wrapped text. It also adds the
-    /// resources those systems read.
-    pub fn add_headless_terminal_systems(app: &mut App) {
-        app.init_resource::<GlyphFonts>();
-        super::stack::add_stack_systems(app);
-        super::cell_layout::add_cell_layout_systems(app);
-        super::panel::add_panel_systems(app);
-        super::wrapped_text::add_wrapped_text_systems(app);
-    }
 }
 
 /// A startup schedule that runs once, before every other startup schedule and before the first
@@ -183,42 +168,89 @@ pub enum TerminalSystems {
     LoadFonts,
 }
 
+/// Everything the terminal does without a window, a renderer, or an asset server, shared by
+/// [`TerminalPlugin`] and [`HeadlessTerminalPlugin`] so the two cannot drift apart.
+fn add_headless_parts(app: &mut App) {
+    // Bevy runs the initial state transition before PreStartup, so only the front of the
+    // startup order is early enough, whichever plugin was added first.
+    app.init_schedule(TerminalStartup);
+    app.world_mut()
+        .resource_mut::<MainScheduleOrder>()
+        .startup_labels
+        .insert(0, TerminalStartup.intern());
+    app.init_resource::<GlyphFonts>()
+        .init_resource::<font_atlas::FontAtlases>()
+        .init_resource::<font::GlyphAtlasSettings>()
+        .init_resource::<font::AtlasPlan>()
+        .init_resource::<font::FontLoadQueue>()
+        .add_message::<FontSettled>()
+        .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
+        .init_resource::<glyph_generator::GeneratedFontRegistrations>()
+        .init_resource::<TextStyles>()
+        .register_saved_component::<TerminalGrid>()
+        .register_rebuilt_component::<DirtyCells>()
+        .register_saved_component::<GridFont>()
+        .register_saved_component::<GridStack>()
+        .register_saved_component::<Transform>()
+        .register_saved_component::<Visibility>()
+        .register_rebuilt_component::<InheritedVisibility>()
+        .register_rebuilt_component::<ViewVisibility>()
+        .register_rebuilt_component::<layers::GridDrawing>()
+        .register_rebuilt_component::<layers::CellDataImage>()
+        .register_rebuilt_component::<layers::DrawnDepth>()
+        .register_rebuilt_component::<Mesh2d>()
+        .register_rebuilt_component::<MeshMaterial2d<grid_material::GridMaterial>>()
+        .add_systems(
+            TerminalStartup,
+            font::load_glyph_fonts.in_set(TerminalSystems::LoadFonts),
+        )
+        .add_systems(
+            Update,
+            font::announce_settled_fonts
+                .after(font::finish_font_loads)
+                .run_if(font::fonts_await_announcement),
+        );
+    stack::add_stack_systems(app);
+    layer_placement::add_layer_placement_systems(app);
+    layer_bounds::add_layer_bounds_systems(app);
+    panel::add_panel_systems(app);
+    highlight::add_highlight_systems(app);
+    cell_layout::add_cell_layout_systems(app);
+    picking::add_picking_systems(app);
+    cell_effects::add_cell_effect_systems(app);
+    wrapped_text::add_wrapped_text_systems(app);
+    paged_text::add_paged_text_systems(app);
+    typewriter::add_typewriter_systems(app);
+    map_view::add_map_view_support(app);
+    shadow::add_shadow_systems(app);
+    window_fit::add_window_fit_systems(app);
+    terminal::add_terminal_support(app);
+}
+
 /// Registers the terminal grid types, loads the fonts, and draws grids.
+///
+/// It needs the asset server and the renderer, so add it with `DefaultPlugins`. For tests and
+/// tools that run without a window, add [`HeadlessTerminalPlugin`] with `MinimalPlugins` instead.
+///
+/// # Panics
+/// Panics when the app has no `AssetServer` (add `AssetPlugin`, which `DefaultPlugins` includes),
+/// or when [`HeadlessTerminalPlugin`] was added already.
 pub struct TerminalPlugin;
 
 impl Plugin for TerminalPlugin {
     fn build(&self, app: &mut App) {
-        // Bevy runs the initial state transition before PreStartup, so only the front of the
-        // startup order is early enough, whichever plugin was added first.
-        app.init_schedule(TerminalStartup);
-        app.world_mut()
-            .resource_mut::<MainScheduleOrder>()
-            .startup_labels
-            .insert(0, TerminalStartup.intern());
-        app.init_resource::<GlyphFonts>()
-            .init_resource::<font_atlas::FontAtlases>()
-            .init_resource::<font::GlyphAtlasSettings>()
-            .init_resource::<font::AtlasPlan>()
-            .init_resource::<font::FontLoadQueue>()
-            .add_message::<FontSettled>()
-            .init_asset::<font::FontFile>()
+        assert!(
+            !app.is_plugin_added::<HeadlessTerminalPlugin>(),
+            "add either TerminalPlugin or HeadlessTerminalPlugin, not both"
+        );
+        assert!(
+            app.world().contains_resource::<AssetServer>(),
+            "TerminalPlugin needs AssetPlugin (part of DefaultPlugins). For tests without a \
+             window, add HeadlessTerminalPlugin with MinimalPlugins instead."
+        );
+        add_headless_parts(app);
+        app.init_asset::<font::FontFile>()
             .init_asset_loader::<font::FontFileLoader>()
-            .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
-            .init_resource::<glyph_generator::GeneratedFontRegistrations>()
-            .init_resource::<TextStyles>()
-            .register_saved_component::<TerminalGrid>()
-            .register_rebuilt_component::<DirtyCells>()
-            .register_saved_component::<GridFont>()
-            .register_saved_component::<GridStack>()
-            .register_saved_component::<Transform>()
-            .register_saved_component::<Visibility>()
-            .register_rebuilt_component::<InheritedVisibility>()
-            .register_rebuilt_component::<ViewVisibility>()
-            .register_rebuilt_component::<layers::GridDrawing>()
-            .register_rebuilt_component::<layers::CellDataImage>()
-            .register_rebuilt_component::<layers::DrawnDepth>()
-            .register_rebuilt_component::<Mesh2d>()
-            .register_rebuilt_component::<MeshMaterial2d<grid_material::GridMaterial>>()
             .add_plugins((
                 grid_material::GridMaterialPlugin,
                 atlas_upload::GlyphUploadPlugin,
@@ -227,8 +259,8 @@ impl Plugin for TerminalPlugin {
             .add_observer(layers::queue_drawing_rebuild)
             .add_systems(
                 TerminalStartup,
-                (font::load_glyph_fonts, font::start_font_loads)
-                    .chain()
+                font::start_font_loads
+                    .after(font::load_glyph_fonts)
                     .in_set(TerminalSystems::LoadFonts),
             )
             .add_systems(
@@ -237,12 +269,6 @@ impl Plugin for TerminalPlugin {
                     .chain()
                     .run_if(font::fonts_are_loading)
                     .before(layers::sync_changed_grids),
-            )
-            .add_systems(
-                Update,
-                font::announce_settled_fonts
-                    .after(font::finish_font_loads)
-                    .run_if(font::fonts_await_announcement),
             )
             .add_systems(Update, layers::sync_changed_grids)
             .add_systems(
@@ -254,23 +280,10 @@ impl Plugin for TerminalPlugin {
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(AssetEventSystems),
             );
-        stack::add_stack_systems(app);
-        layer_placement::add_layer_placement_systems(app);
-        layer_bounds::add_layer_bounds_systems(app);
-        panel::add_panel_systems(app);
-        highlight::add_highlight_systems(app);
-        cell_layout::add_cell_layout_systems(app);
-        picking::add_picking_systems(app);
+        layer_bounds::add_clip_uniform_systems(app);
+        cell_effects::add_cell_effect_drawing_systems(app);
         effects::add_effect_systems(app);
-        cell_effects::add_cell_effect_systems(app);
-        wrapped_text::add_wrapped_text_systems(app);
-        paged_text::add_paged_text_systems(app);
-        typewriter::add_typewriter_systems(app);
         glyph_art::add_glyph_art_systems(app);
-        map_view::add_map_view_support(app);
-        shadow::add_shadow_systems(app);
-        window_fit::add_window_fit_systems(app);
-        terminal::add_terminal_support(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.
@@ -280,5 +293,105 @@ impl Plugin for TerminalPlugin {
                     .run_if(font_atlas::any_atlas_grew)
                     .before(AssetEventSystems),
             );
+    }
+}
+
+/// The terminal without a window, a renderer, or an asset server, for unit tests of game logic
+/// and of widgets built on the terminal.
+///
+/// Add it with `MinimalPlugins` instead of [`TerminalPlugin`]. It runs everything that works on
+/// the cells and the layout: the font table, stack placement, cell sizes, panels and their
+/// bounds, highlights, drop shadows, wrapped, paged, and typewriter text, map views, and the
+/// clocks and lifetimes of cell effect zones. The built-in fonts and generated fonts load in the
+/// first update. The cell pointer observers answer `Pointer` events that a test triggers itself,
+/// but nothing turns mouse or touch input into them.
+///
+/// It leaves out everything that draws: grids keep their cells but never draw, cell effects
+/// never change how cells look, glyph art and screen effects do nothing, and the files of fonts
+/// (glyph sheets and TrueType) never load, so those fonts stay pending. Use a built-in font or a
+/// generated font in headless tests.
+///
+/// It adds an empty `Assets<Image>` for the fonts when the app has none, so an app that also
+/// wants `ImagePlugin` adds it before this plugin.
+///
+/// ```rust
+/// use asciibevy::prelude::*;
+/// use bevy::prelude::*;
+///
+/// let mut app = App::new();
+/// app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
+/// app.world_mut()
+///     .spawn(Terminal::new(UVec2::new(20, 5), GridFont::SAIKSISTT_8X16));
+/// app.update();
+/// ```
+///
+/// # Panics
+/// Panics when [`TerminalPlugin`] was added already.
+pub struct HeadlessTerminalPlugin;
+
+impl Plugin for HeadlessTerminalPlugin {
+    fn build(&self, app: &mut App) {
+        assert!(
+            !app.is_plugin_added::<TerminalPlugin>(),
+            "add either TerminalPlugin or HeadlessTerminalPlugin, not both"
+        );
+        // The fonts are packed into images at load, and `MinimalPlugins` has no `ImagePlugin`.
+        app.init_resource::<Assets<Image>>();
+        add_headless_parts(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_headless_plugin_places_cells_and_wraps_text_without_a_window() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
+        let terminal = app
+            .world_mut()
+            .spawn((
+                Terminal::new(UVec2::new(20, 5), GridFont::SAIKSISTT_8X16),
+                WrappedText::new("hello world"),
+            ))
+            .id();
+        // A running zone makes every effect system run, so a system that needs drawing
+        // resources fails here instead of in a caller's test.
+        app.world_mut().spawn((
+            CellEffectZone::new(CellRectangle::new(0, 0, 5, 1), [CellEffect::blink(0.5)]),
+            ChildOf(terminal),
+        ));
+        for _ in 0..3 {
+            app.update();
+        }
+        let cell_size = app
+            .world()
+            .resource::<GlyphFonts>()
+            .cell_size(&GridFont::SAIKSISTT_8X16)
+            .unwrap();
+        assert_eq!(cell_size, UVec2::new(8, 16));
+        let grid = app.world().get::<TerminalGrid>(terminal).unwrap();
+        let first_row: String = (0..5)
+            .map(|x| grid.get(IVec2::new(x, 0)).unwrap().glyph())
+            .collect();
+        assert_eq!(first_row, "hello");
+        let placed = app.world().get::<GridCellSize>(terminal).unwrap();
+        assert_eq!(placed.get(), Some(UVec2::new(8, 16)));
+    }
+
+    #[test]
+    #[should_panic(expected = "TerminalPlugin needs AssetPlugin")]
+    fn the_terminal_plugin_without_an_asset_server_panics_with_advice() {
+        let mut app = App::new();
+        app.add_plugins(TerminalPlugin);
+    }
+
+    #[test]
+    #[should_panic(expected = "not both")]
+    fn adding_both_plugins_panics() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
+        app.add_plugins(TerminalPlugin);
     }
 }
