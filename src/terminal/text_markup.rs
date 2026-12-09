@@ -39,7 +39,7 @@ const STRIKETHROUGH_TAG: &str = "strikethrough";
 const HIGHLIGHT_TAG: &str = "highlight";
 
 /// What was wrong with a tag that stayed in the text as written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkupProblemKind {
     /// A `[name=value]` tag whose name is not `color`, `background`, `gradient`, `wait`, or (with a
     /// [`StyledTextParser`]) `effect`, or an empty `[]`.
@@ -70,7 +70,7 @@ pub enum MarkupProblemKind {
 /// One tag that was not understood, and where it is.
 ///
 /// The tag's text stays in the plain text as written.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Reflect, Clone, Debug, PartialEq, Eq)]
 pub struct MarkupProblem {
     kind: MarkupProblemKind,
     position: usize,
@@ -172,7 +172,7 @@ impl MarkupProblem {
 /// ```ignore
 /// let line = StyledText::new(&format!("[red]{}[/red] hits you", StyledText::escape(&name)));
 /// ```
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Reflect, Clone, Debug, Default, PartialEq)]
 pub struct StyledText {
     plain_text: String,
     highlights: Vec<TextHighlight>,

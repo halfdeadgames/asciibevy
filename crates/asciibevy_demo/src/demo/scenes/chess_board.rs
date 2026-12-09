@@ -28,7 +28,8 @@
 //! - The click observer is global and checks the layer of the `CellClicked`, so it keeps working
 //!   after a savestate load (observers on an entity are not saved). The `Selection` resource is
 //!   one field of `ChessGame`, which also holds whose turn it is and the captured letters, so a
-//!   savestate keeps them. `WrappedText` is not saved, so a system builds it again from them.
+//!   savestate keeps them. `WrappedText` is saved too, so the captured panel needs no rebuild
+//!   system.
 //! - The squares are cells of the board layer and the pieces are letters (white ones in cream and
 //!   black ones in red, because dark glyphs vanish on the dark squares), not chess symbols.
 
@@ -220,8 +221,7 @@ pub fn register(app: &mut App) {
         .register_saved_component::<CapturedPanel>()
         .add_observer(on_board_clicked)
         .add_observer(list_captured)
-        .add_systems(OnEnter(SCREEN), spawn_chess_board)
-        .add_systems(Update, restore_captured_text.run_if(in_state(SCREEN)));
+        .add_systems(OnEnter(SCREEN), spawn_chess_board);
 }
 
 fn spawn_chess_board(mut commands: Commands) {
@@ -471,18 +471,6 @@ fn captured_text(glyphs: &[char]) -> WrappedText {
         text.push_line(format!("x {glyph}"));
     }
     text
-}
-
-/// Gives the captured panel its text again after a savestate load, which does not keep
-/// `WrappedText`.
-fn restore_captured_text(
-    game: Res<ChessGame>,
-    panels: Query<Entity, (With<CapturedPanel>, Without<WrappedText>)>,
-    mut commands: Commands,
-) {
-    for panel in &panels {
-        commands.entity(panel).insert(captured_text(&game.captured));
-    }
 }
 
 #[cfg(test)]

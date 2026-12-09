@@ -28,8 +28,8 @@ use bevy::{ecs::reflect::ReflectComponent, prelude::*};
 /// entity: the anchor ignores the first line, and the other two set the text or the first line
 /// themselves.
 ///
-/// The component keeps only markup strings, so it is saved by savestates, and the `WrappedText`
-/// is rebuilt from it after a load.
+/// The component keeps only markup strings, so it is saved by savestates. The `WrappedText` beside
+/// it is saved too, and is filled from the log again right after a load.
 ///
 /// ```ignore
 /// commands.spawn((
@@ -259,13 +259,10 @@ fn fill_wrapped_text_from_logs(
 
 /// Registers the savestate data and the system of [`TextLog`].
 pub(super) fn add_text_log_support(app: &mut App) {
-    app.register_saved_component::<TextLog>()
-        // Filled from the log, so a savestate never holds it.
-        .register_rebuilt_component::<WrappedText>()
-        .add_systems(
-            Update,
-            fill_wrapped_text_from_logs.before(WrappedTextSystems::Layout),
-        );
+    app.register_saved_component::<TextLog>().add_systems(
+        Update,
+        fill_wrapped_text_from_logs.before(WrappedTextSystems::Layout),
+    );
 }
 
 #[cfg(test)]

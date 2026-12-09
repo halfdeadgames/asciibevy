@@ -4,22 +4,31 @@
 //! the caller never holds a layout in a `Local`. A layout system and a draw system, both in
 //! [`WrappedTextSystems`], redraw the layer only when something changed.
 
-use bevy::{ecs::entity::EntityHashSet, prelude::*};
+use std::ops::Range;
+
+use bevy::{
+    ecs::{entity::EntityHashSet, reflect::ReflectComponent},
+    prelude::*,
+    reflect::{ReflectDeserialize, ReflectSerialize},
+};
+use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, Panel,
-    StyledText, StyledTextParser, TerminalGrid, TextPaint, TextStyles, WrapLayout, WrapRules,
+    CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, Hyphenators,
+    Panel, StyledText, StyledTextParser, TerminalGrid, TextPaint, TextStyles, WrapLayout,
+    WrapRules,
     panel::{content_area, draw_panel_frame},
+    text_layout::HyphenatorLookup,
 };
 
 /// The text given to [`WrappedText::new`] and [`WrappedText::set_text`]: markup that the game's
 /// [`TextStyles`] parse, or a [`StyledText`] that is used exactly as given.
 ///
 /// You rarely name this type: pass a `&str` or `String` of markup, or a [`StyledText`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Reflect, Clone, Debug, PartialEq)]
 pub struct TextSource(SourceKind);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Reflect, Clone, Debug, PartialEq)]
 enum SourceKind {
     Markup(String),
     Styled(StyledText),
@@ -127,15 +136,23 @@ pub enum WrappedTextSystems {
 /// # fn main() {}
 /// ```
 ///
-/// This component is not saved by savestates, because its paint and rules are not reflectable. A
+/// Savestates keep the text (markup as the string, which is parsed again with the game's
+/// [`TextStyles`] after a load; a [`StyledText`] as it is), the rules, the paint, the first line,
+/// the visible-character count, and the bottom anchor. The layout is wrapped and drawn again after
+/// a load. Rules with a hyphenator are saved by the hyphenator's name; see [`Hyphenators`]. A
 /// `WrappedText` on an entity without a [`TerminalGrid`] draws nothing and logs one warning.
-#[derive(Component, Clone, Debug)]
+#[derive(Component, Reflect, Clone, Debug)]
+#[reflect(Component)]
 pub struct WrappedText {
     text: StyledText,
     /// The markup `text` is parsed from, `None` when a `StyledText` was given.
     markup: Option<String>,
+    /// Starts true after a load, so saved markup is parsed again with the game's styles.
+    #[reflect(ignore)]
+    #[reflect(default = "starts_true")]
     needs_parse: bool,
     /// Whether `text` holds a parse of `markup` (not the empty placeholder).
+    #[reflect(ignore)]
     markup_parsed: bool,
     /// Lines from `push_line` that wait to be joined with `text` in the parse pass, because one
     /// side is a `StyledText`.
@@ -146,11 +163,18 @@ pub struct WrappedText {
     visible_characters: Option<usize>,
     /// Counts the text replacements, so the typewriter can tell a new text from an edit of
     /// something else.
+    #[reflect(ignore)]
     text_revision: u64,
+    #[reflect(ignore)]
     layout: WrapLayout,
     /// The layer size (columns, rows) of the last layout pass, `ZERO` before the first.
+    #[reflect(ignore)]
     layer_size: UVec2,
+    #[reflect(ignore)]
+    #[reflect(default = "starts_true")]
     needs_layout: bool,
+    #[reflect(ignore)]
+    #[reflect(default = "starts_true")]
     needs_draw: bool,
     /// Whether the last wrapped line sits on the content's bottom row (a message log), ignoring
     /// `first_line`. Lines that do not fit are hidden off the top.
@@ -615,12 +639,51 @@ fn warn_about_missing_grids(
     }
 }
 
-/// Registers the layout and draw systems of [`WrappedText`].
+/// Puts back the hyphenators of rules that came from a savestate, which keeps only their names.
+/// A name that no registry knows gives no hyphenation and one warning.
+fn restore_wrapped_text_hyphenators(
+    hyphenators: Res<Hyphenators>,
+    mut texts: Query<(Entity, &mut WrappedText)>,
+) {
+    for (entity, mut wrapped) in &mut texts {
+        let wrapped = wrapped.bypass_change_detection();
+        let lookup = wrapped.rules.restore_hyphenator(&hyphenators);
+        match lookup {
+            HyphenatorLookup::NotNeeded => continue,
+            HyphenatorLookup::Found => {}
+            HyphenatorLookup::Unknown(name) => {
+                warn!(
+                    "The WrappedText {entity} was saved with the hyphenator \"{name}\", which is not in Hyphenators, so it hyphenates nothing"
+                );
+            }
+            HyphenatorLookup::Unnamed => {
+                warn!(
+                    "The WrappedText {entity} was saved with a hyphenator that had no name, so it hyphenates nothing; add it to Hyphenators with a name so it survives savestates"
+                );
+            }
+        }
+        wrapped.needs_layout = true;
+        wrapped.needs_draw = true;
+    }
+}
+
+/// The value of a flag that is true on a fresh or loaded text, for the fields savestates skip.
+const fn starts_true() -> bool {
+    true
+}
+
+/// Registers the layout and draw systems of [`WrappedText`], and saves it.
 pub(super) fn add_wrapped_text_systems(app: &mut App) {
+    // Highlights keep their characters in a range, which has no reflected form of its own.
+    app.register_type::<Range<usize>>()
+        .register_type_data::<Range<usize>, ReflectSerialize>()
+        .register_type_data::<Range<usize>, ReflectDeserialize>()
+        .register_saved_component::<WrappedText>();
     // The parse pass reads the same resources as `StyledTextParser`; the plugin adds them too.
     app.init_resource::<TextStyles>()
         .init_resource::<CellEffectRegistry>()
         .init_resource::<CellEffects>()
+        .init_resource::<Hyphenators>()
         .configure_sets(
             Update,
             (WrappedTextSystems::Layout, WrappedTextSystems::Draw).chain(),
@@ -628,13 +691,36 @@ pub(super) fn add_wrapped_text_systems(app: &mut App) {
         .add_systems(
             Update,
             (
-                (parse_wrapped_text_markup, lay_out_wrapped_text)
+                (
+                    restore_wrapped_text_hyphenators,
+                    parse_wrapped_text_markup,
+                    lay_out_wrapped_text,
+                )
                     .chain()
                     .in_set(WrappedTextSystems::Layout),
                 draw_wrapped_text.in_set(WrappedTextSystems::Draw),
                 warn_about_missing_grids,
             ),
         );
+}
+
+/// Saves `value` to text and loads it back through the type registry of `app`, as a savestate does.
+#[cfg(test)]
+pub(super) fn reflect_round_trip<T: FromReflect + Reflect>(app: &App, value: &T) -> T {
+    use bevy::reflect::serde::{TypedReflectDeserializer, TypedReflectSerializer};
+    use serde::de::DeserializeSeed;
+
+    let registry = app.world().resource::<AppTypeRegistry>().read();
+    let text = ron::ser::to_string(&TypedReflectSerializer::new(value, &registry))
+        .expect("the value serializes");
+    let registration = registry
+        .get(std::any::TypeId::of::<T>())
+        .expect("the type is registered");
+    let mut deserializer = ron::de::Deserializer::from_str(&text).expect("the text parses");
+    let reflected = TypedReflectDeserializer::new(registration, &registry)
+        .deserialize(&mut deserializer)
+        .expect("the value deserializes");
+    T::from_reflect(&*reflected).expect("the value rebuilds")
 }
 
 #[cfg(test)]
@@ -1218,5 +1304,163 @@ mod tests {
         app.update();
         // Four lines, two rows.
         assert_eq!(wrapped(&app, layer).max_first_line(), 2);
+    }
+
+    fn saving_app() -> App {
+        let mut app = App::new();
+        add_wrapped_text_systems(&mut app);
+        app
+    }
+
+    fn spawn_layer(app: &mut App, columns: u32, rows: u32, text: WrappedText) -> Entity {
+        let canvas = GridCanvas::new(columns, rows, Cell::default());
+        app.world_mut()
+            .spawn((TerminalGrid::from(canvas), text))
+            .id()
+    }
+
+    fn simple_hyphenator() -> crate::terminal::Hyphenator {
+        crate::terminal::Hyphenator::from_tex_patterns("\\patterns{a1b}")
+            .expect("the patterns are valid")
+    }
+
+    #[test]
+    fn markup_text_comes_back_parsed_again_with_its_settings() {
+        let mut app = saving_app();
+        let saved = WrappedText::new("[red]hi[/] there")
+            .with_rules(WrapRules::width(5))
+            .with_paint(Color::BLACK)
+            .with_first_line(1)
+            .with_visible_characters(3)
+            .with_anchored_to_bottom(true);
+        let loaded = reflect_round_trip(&app, &saved);
+        assert_eq!(loaded.markup(), Some("[red]hi[/] there"));
+        assert_eq!(loaded.rules(), saved.rules());
+        assert_eq!(loaded.first_line(), 1);
+        assert_eq!(loaded.visible_characters(), Some(3));
+        assert!(loaded.anchored_to_bottom());
+        assert!(!loaded.is_parsed());
+        let layer = spawn_layer(&mut app, 8, 4, loaded);
+        app.update();
+        let text = wrapped(&app, layer);
+        assert!(text.is_parsed());
+        assert_eq!(text.text().plain_text(), "hi there");
+        assert_eq!(text.text().highlights().len(), 1);
+        assert_eq!(text.layout().line_count(), 2);
+    }
+
+    #[test]
+    fn a_styled_source_comes_back_as_it_was() {
+        let app = saving_app();
+        let styled = StyledText::new("[red]ab[/red][wait=0.5]c [blue]d[/]");
+        let saved = WrappedText::new(styled.clone());
+        let loaded = reflect_round_trip(&app, &saved);
+        assert_eq!(loaded.markup(), None);
+        assert_eq!(loaded.text(), &styled);
+        assert!(loaded.is_parsed());
+    }
+
+    #[test]
+    fn a_gradient_paint_and_a_pushed_line_survive_a_round_trip() {
+        let app = saving_app();
+        let gradient = crate::terminal::OklabGradient::evenly_spaced([Color::BLACK, Color::WHITE]);
+        let mut saved = WrappedText::new(StyledText::plain("a")).with_paint(TextPaint::gradient(
+            gradient,
+            crate::terminal::GradientSpan::EachLine,
+        ));
+        saved.push_line("[red]b[/]");
+        let loaded = reflect_round_trip(&app, &saved);
+        assert_eq!(loaded.paint, saved.paint);
+        assert_eq!(loaded.pending_lines, saved.pending_lines);
+    }
+
+    #[test]
+    fn a_named_hyphenator_is_found_again_after_a_load() {
+        let mut app = saving_app();
+        let named = app
+            .world_mut()
+            .resource_mut::<crate::terminal::Hyphenators>()
+            .add("test", simple_hyphenator());
+        let rules = WrapRules::hyphenated().with_hyphenator(named);
+        let saved = WrappedText::new("abababab").with_rules(rules.clone());
+        let loaded = reflect_round_trip(&app, &saved);
+        assert!(loaded.rules.hyphenator().is_none());
+        let layer = spawn_layer(&mut app, 5, 4, loaded);
+        app.update();
+        assert_eq!(wrapped(&app, layer).rules(), &rules);
+        assert!(wrapped(&app, layer).layout().line_count() > 1);
+    }
+
+    #[test]
+    fn rules_with_a_hyphenator_look_it_up_once_by_name() {
+        let mut registry = crate::terminal::Hyphenators::default();
+        let named = registry.add("test", simple_hyphenator());
+        let app = saving_app();
+        let saved =
+            WrappedText::new("a").with_rules(WrapRules::hyphenated().with_hyphenator(named));
+        let mut rules = reflect_round_trip(&app, &saved).rules().clone();
+        assert_eq!(rules.restore_hyphenator(&registry), HyphenatorLookup::Found);
+        assert_eq!(
+            rules.restore_hyphenator(&registry),
+            HyphenatorLookup::NotNeeded
+        );
+        assert!(
+            rules
+                .hyphenator()
+                .is_some_and(|found| found.name() == Some("test"))
+        );
+    }
+
+    #[test]
+    fn an_unknown_hyphenator_name_hyphenates_nothing_and_is_reported_once() {
+        let mut other_registry = crate::terminal::Hyphenators::default();
+        let ghost = other_registry.add("ghost", simple_hyphenator());
+        let app = saving_app();
+        let saved =
+            WrappedText::new("a").with_rules(WrapRules::hyphenated().with_hyphenator(ghost));
+        let mut rules = reflect_round_trip(&app, &saved).rules().clone();
+        let registry = crate::terminal::Hyphenators::default();
+        assert_eq!(
+            rules.restore_hyphenator(&registry),
+            HyphenatorLookup::Unknown("ghost".to_owned())
+        );
+        assert_eq!(
+            rules.restore_hyphenator(&registry),
+            HyphenatorLookup::NotNeeded
+        );
+        let english = crate::terminal::Hyphenator::english_us();
+        assert!(rules.hyphenator().is_some_and(|found| *found != english));
+    }
+
+    #[test]
+    fn a_hyphenator_without_a_name_is_reported_and_hyphenates_nothing() {
+        let app = saving_app();
+        let rules = WrapRules::hyphenated().with_hyphenator(simple_hyphenator());
+        let saved = WrappedText::new("a").with_rules(rules);
+        let mut rules = reflect_round_trip(&app, &saved).rules().clone();
+        let registry = crate::terminal::Hyphenators::default();
+        assert_eq!(
+            rules.restore_hyphenator(&registry),
+            HyphenatorLookup::Unnamed
+        );
+        let english = crate::terminal::Hyphenator::english_us();
+        assert!(
+            rules
+                .hyphenator()
+                .is_some_and(|found| found.name().is_none() && *found != english)
+        );
+        assert_eq!(
+            rules.restore_hyphenator(&registry),
+            HyphenatorLookup::NotNeeded
+        );
+    }
+
+    #[test]
+    fn the_built_in_english_hyphenator_is_named_and_registered() {
+        let registry = crate::terminal::Hyphenators::default();
+        let english = crate::terminal::Hyphenator::english_us();
+        assert_eq!(english.name(), Some("en-US"));
+        assert_eq!(registry.get("en-US"), Some(english));
+        assert_eq!(registry.get("missing"), None);
     }
 }

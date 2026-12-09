@@ -96,7 +96,7 @@ pub use grid_glyph_effects::{
     GridShake, GridSpin,
 };
 pub use highlight::HighlightLayer;
-pub use hyphenation::{HyphenationError, Hyphenator};
+pub use hyphenation::{HyphenationError, Hyphenator, Hyphenators};
 pub use layer_bounds::{InPanel, LayerBounds, StackPanels};
 pub use layer_placement::{LayerPlacement, ParallaxCamera};
 pub use layers::LayerOffset;

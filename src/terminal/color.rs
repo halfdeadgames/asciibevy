@@ -90,7 +90,7 @@ pub fn oklch_in_srgb_gamut(lightness: f32, chroma: f32, hue_degrees: f32) -> Col
     Color::Oklcha(wanted.with_chroma(inside))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Reflect, Clone, Copy, Debug, PartialEq)]
 struct GradientStop {
     position: f32,
     oklab: Oklaba,
@@ -104,7 +104,7 @@ struct GradientStop {
 /// Between two stops that are inside the sRGB gamut, the Oklab blend can leave the gamut
 /// slightly. Cell colors are clamped per channel when they reach the GPU, so such a color shifts
 /// a little from the one sampled.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Reflect, Clone, Debug, PartialEq)]
 pub struct OklabGradient {
     stops: Vec<GradientStop>,
 }

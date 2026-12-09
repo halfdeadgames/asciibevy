@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use super::{
     cell_style::WideCharacters,
     draw::{CellRectangle, HasWideCharacters},
-    hyphenation::Hyphenator,
+    hyphenation::{Hyphenator, Hyphenators},
 };
 
 /// The character drawn where text is cut off, unless the rules or the line name another one.
@@ -39,7 +39,7 @@ const MINIMUM_HYPHENATED_WIDTH: usize = 3;
 /// Where a wrapped line may break.
 ///
 /// More modes may be added later, so match on it with a wildcard arm.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BreakMode {
     /// Take as many whole words as fit. A word longer than the line is split at a character.
@@ -82,7 +82,7 @@ pub enum WrapAffinity {
 /// layout.lay_out(text, &rules);
 /// grid.write_wrapped_text(IVec2::new(2, 5), &layout, CellPaint::new(WHITE, BLACK));
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Reflect, Clone, Debug, PartialEq, Eq)]
 pub struct WrapRules {
     /// `None` for fill rules, whose width comes from the container.
     width_cells: Option<u32>,
@@ -91,8 +91,26 @@ pub struct WrapRules {
     maximum_lines: usize,
     break_mode: BreakMode,
     ellipsis: char,
+    /// Not reflected: savestates keep `hyphenator_name`, and the registry gives the patterns back.
+    #[reflect(ignore)]
     hyphenator: Option<Hyphenator>,
+    /// The name of `hyphenator` for savestates. An empty name stands for a hyphenator that has
+    /// no name, which a load cannot bring back.
+    hyphenator_name: Option<String>,
     wide_characters: WideCharacters,
+}
+
+/// What looking up the hyphenator of loaded rules found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum HyphenatorLookup {
+    /// The rules need nothing: no hyphenator was saved, or it is already in place.
+    NotNeeded,
+    /// The saved name was found and its patterns are in place.
+    Found,
+    /// The saved name is in no registry; the rules now hyphenate nothing.
+    Unknown(String),
+    /// The saved rules had a hyphenator without a name; the rules now hyphenate nothing.
+    Unnamed,
 }
 
 impl WrapRules {
@@ -116,6 +134,7 @@ impl WrapRules {
             break_mode: BreakMode::Word,
             ellipsis: DEFAULT_ELLIPSIS,
             hyphenator: None,
+            hyphenator_name: None,
             wide_characters: WideCharacters::OneCell,
         }
     }
@@ -239,12 +258,48 @@ impl WrapRules {
     /// A copy that finds hyphenation points with `hyphenator` in [`BreakMode::Hyphenate`], instead
     /// of [`Hyphenator::english_us`]. Other break modes ignore it. A hyphenator is cheap to clone,
     /// so one loaded set of patterns can serve many rules.
+    ///
+    /// Savestates keep only the hyphenator's [name](Hyphenator::name), so pass the value that
+    /// [`Hyphenators::add`](super::Hyphenators::add) returns: a hyphenator you did not add has no
+    /// name and cannot be brought back.
     #[must_use]
     pub fn with_hyphenator(self, hyphenator: Hyphenator) -> Self {
         Self {
+            hyphenator_name: Some(hyphenator.name().unwrap_or_default().to_owned()),
             hyphenator: Some(hyphenator),
             ..self
         }
+    }
+
+    /// The hyphenator these rules use, or `None` for the built-in English default when none was
+    /// given. [`Hyphenator::name`] tells whether it survives a savestate: only a named one does.
+    #[must_use]
+    pub const fn hyphenator(&self) -> Option<&Hyphenator> {
+        self.hyphenator.as_ref()
+    }
+
+    /// Puts back the hyphenator of rules that were loaded from a savestate, which keeps only its
+    /// name. Rules that were built in code are left alone.
+    pub(super) fn restore_hyphenator(&mut self, registry: &Hyphenators) -> HyphenatorLookup {
+        if self.hyphenator.is_some() {
+            return HyphenatorLookup::NotNeeded;
+        }
+        let Some(name) = self.hyphenator_name.as_deref() else {
+            return HyphenatorLookup::NotNeeded;
+        };
+        if name.is_empty() {
+            // The empty name stays, so a save made after this load still says "no name".
+            self.hyphenator = Some(Hyphenator::empty());
+            return HyphenatorLookup::Unnamed;
+        }
+        if let Some(found) = registry.get(name) {
+            self.hyphenator = Some(found);
+            return HyphenatorLookup::Found;
+        }
+        let missing = name.to_owned();
+        // An empty hyphenator keeps the layout from falling back to English patterns.
+        self.hyphenator = Some(Hyphenator::empty());
+        HyphenatorLookup::Unknown(missing)
     }
 
     pub(super) fn ellipsis(&self) -> char {

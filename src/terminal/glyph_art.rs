@@ -8,9 +8,11 @@ use std::collections::HashSet;
 
 use bevy::{
     asset::{AssetId, LoadState, RenderAssetUsages},
+    ecs::reflect::ReflectComponent,
     image::ImageLoaderSettings,
     prelude::*,
 };
+use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, CellPaint, DrawTarget, FontStatus, GlyphFonts, GridFont, GridWriter, Panel,
@@ -37,7 +39,7 @@ pub enum GlyphArtSystems {
 /// A half-block pixel is one cell wide and half a cell tall, so its shape follows the layer's
 /// font: in an 8 by 16 font pixels are square, in an 8 by 8 font they are twice as wide as tall.
 /// [`Clip`](Self::Clip) and [`Scale`](Self::Scale) ignore that; [`Fit`](Self::Fit) respects it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GlyphArtFit {
     /// One pixel per half cell: the layer shows the image's top-left corner at full detail, and
     /// what lies past the layer's columns or rows is cut off. A smaller image leaves the rest of
@@ -56,7 +58,7 @@ pub enum GlyphArtFit {
 
 /// Where [`GlyphArtFit::Clip`] and [`GlyphArtFit::Fit`] place the image in the layer.
 /// [`GlyphArtFit::Scale`] fills the layer, so the anchor does not matter there.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GlyphArtAnchor {
     /// The image's top-left corner at the layer's top-left corner.
     #[default]
@@ -66,15 +68,31 @@ pub enum GlyphArtAnchor {
     Center,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 enum ArtSource {
+    /// A component that came from a savestate: the load system starts the image from
+    /// `image_path`.
+    #[default]
+    Unset,
     Path(String),
     Handle(Handle<Image>),
+}
+
+impl ArtSource {
+    /// The asset path that a savestate keeps for this source, `None` for a handle without one.
+    fn image_path(&self) -> Option<String> {
+        match self {
+            Self::Unset => None,
+            Self::Path(path) => Some(path.clone()),
+            Self::Handle(handle) => handle.path().map(ToString::to_string),
+        }
+    }
 }
 
 /// One flag for each cause of a warning, so each is logged once.
 #[derive(Clone, Copy, Debug, Default)]
 struct Warned {
+    no_image_path: bool,
     load_failed: bool,
     no_pixel_data: bool,
     unreadable_format: bool,
@@ -114,26 +132,47 @@ struct Warned {
 /// # fn main() {}
 /// ```
 ///
-/// This component is not saved by savestates, because it holds an asset handle. The image must
-/// keep its pixels in main memory: images that [`from_image`](Self::from_image) loads do. A handle
-/// given to [`from_handle`](Self::from_handle) must come from an image loaded or built with
-/// `RenderAssetUsages::MAIN_WORLD`, or nothing is drawn and one warning is logged.
-#[derive(Component, Clone, Debug)]
+/// The image must keep its pixels in main memory: images that [`from_image`](Self::from_image)
+/// loads do. A handle given to [`from_handle`](Self::from_handle) must come from an image loaded or
+/// built with `RenderAssetUsages::MAIN_WORLD`, or nothing is drawn and one warning is logged.
+///
+/// Savestates keep the asset path of the image (from the path given to
+/// [`from_image`](Self::from_image), or the path of the handle given to
+/// [`from_handle`](Self::from_handle)), the fit, the anchor, and the alpha threshold. After a load
+/// the image is loaded again through the asset server. Art whose handle has no path (an image
+/// built in memory) comes back empty, with one warning.
+#[derive(Component, Reflect, Clone, Debug)]
+#[reflect(Component)]
 pub struct GlyphArt {
+    /// Not reflected: it holds a handle. `image_path` is what a savestate keeps.
+    #[reflect(ignore)]
     source: ArtSource,
+    /// The asset path of `source`, `None` for a handle that has none.
+    image_path: Option<String>,
     fit: GlyphArtFit,
     anchor: GlyphArtAnchor,
     alpha_threshold: u8,
+    #[reflect(ignore)]
+    #[reflect(default = "starts_true")]
     needs_draw: bool,
     /// The layer size of the last draw, `ZERO` before the first.
+    #[reflect(ignore)]
     drawn_size: UVec2,
+    #[reflect(ignore)]
     drawn_with_font: Option<LayerFont>,
+    #[reflect(ignore)]
     warned: Warned,
+}
+
+/// The value of a flag that is true on a fresh or loaded art, for the fields savestates skip.
+const fn starts_true() -> bool {
+    true
 }
 
 impl GlyphArt {
     fn new(source: ArtSource) -> Self {
         Self {
+            image_path: source.image_path(),
             source,
             fit: GlyphArtFit::default(),
             anchor: GlyphArtAnchor::default(),
@@ -233,6 +272,7 @@ impl GlyphArt {
     /// Replaces the image with the one at `path`; the layer redraws once it loads.
     pub fn set_image(&mut self, path: impl Into<String>) {
         self.source = ArtSource::Path(path.into());
+        self.image_path = self.source.image_path();
         self.needs_draw = true;
         self.warned = Warned::default();
     }
@@ -240,6 +280,7 @@ impl GlyphArt {
     /// Replaces the image with `image`; the layer redraws.
     pub fn set_handle(&mut self, image: Handle<Image>) {
         self.source = ArtSource::Handle(image);
+        self.image_path = self.source.image_path();
         self.needs_draw = true;
         self.warned = Warned::default();
     }
@@ -249,7 +290,7 @@ impl GlyphArt {
     pub const fn handle(&self) -> Option<&Handle<Image>> {
         match &self.source {
             ArtSource::Handle(handle) => Some(handle),
-            ArtSource::Path(_) => None,
+            ArtSource::Path(_) | ArtSource::Unset => None,
         }
     }
 }
@@ -411,15 +452,26 @@ fn read_layer_font(
 /// are chosen on the CPU.
 fn load_glyph_art_images(mut arts: Query<&mut GlyphArt>, asset_server: Res<AssetServer>) {
     for mut art in &mut arts {
-        let ArtSource::Path(path) = &art.source else {
-            continue;
+        let path = match art.source.clone() {
+            ArtSource::Path(path) => path,
+            ArtSource::Unset => match art.image_path.clone() {
+                Some(path) => path,
+                None => {
+                    warn_once(
+                        &mut art.bypass_change_detection().warned.no_image_path,
+                        "a GlyphArt came from a savestate without an image path, so it draws nothing; give the image a path with GlyphArt::from_image",
+                    );
+                    continue;
+                }
+            },
+            ArtSource::Handle(_) => continue,
         };
         let handle = asset_server
             .load_builder()
             .with_settings(|settings: &mut ImageLoaderSettings| {
                 settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
             })
-            .load(path.clone());
+            .load(path);
         art.source = ArtSource::Handle(handle);
         art.needs_draw = true;
     }
@@ -560,17 +612,18 @@ fn draw_glyph_art(
 
 /// Registers the load and draw systems of [`GlyphArt`].
 pub(super) fn add_glyph_art_systems(app: &mut App) {
-    app.configure_sets(
-        Update,
-        (GlyphArtSystems::Load, GlyphArtSystems::Draw).chain(),
-    )
-    .add_systems(
-        Update,
-        (
-            load_glyph_art_images.in_set(GlyphArtSystems::Load),
-            draw_glyph_art.in_set(GlyphArtSystems::Draw),
-        ),
-    );
+    app.register_saved_component::<GlyphArt>()
+        .configure_sets(
+            Update,
+            (GlyphArtSystems::Load, GlyphArtSystems::Draw).chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                load_glyph_art_images.in_set(GlyphArtSystems::Load),
+                draw_glyph_art.in_set(GlyphArtSystems::Draw),
+            ),
+        );
 }
 
 #[cfg(test)]
@@ -596,6 +649,46 @@ mod tests {
 
     fn blue() -> Color {
         Color::srgb(0.0, 0.0, 1.0)
+    }
+
+    fn saving_app() -> App {
+        let mut app = App::new();
+        add_glyph_art_systems(&mut app);
+        app
+    }
+
+    #[test]
+    fn art_from_a_path_keeps_its_path_and_settings_through_a_save() {
+        let app = saving_app();
+        let saved = GlyphArt::from_image("art/journal-map.png")
+            .with_fit(GlyphArtFit::Fit)
+            .with_anchor(GlyphArtAnchor::Center)
+            .with_alpha_threshold(7);
+        let loaded = crate::terminal::wrapped_text::reflect_round_trip(&app, &saved);
+        assert_eq!(loaded.image_path.as_deref(), Some("art/journal-map.png"));
+        assert_eq!(loaded.fit(), GlyphArtFit::Fit);
+        assert_eq!(loaded.anchor(), GlyphArtAnchor::Center);
+        assert_eq!(loaded.alpha_threshold(), 7);
+        assert!(loaded.handle().is_none());
+        assert!(matches!(loaded.source, ArtSource::Unset));
+        assert!(loaded.needs_draw);
+    }
+
+    #[test]
+    fn art_from_a_handle_without_a_path_saves_no_path() {
+        let app = saving_app();
+        let saved = GlyphArt::from_handle(Handle::default());
+        let loaded = crate::terminal::wrapped_text::reflect_round_trip(&app, &saved);
+        assert_eq!(loaded.image_path, None);
+    }
+
+    #[test]
+    fn replacing_the_image_updates_the_saved_path() {
+        let mut art = GlyphArt::from_image("a.png");
+        art.set_image("b.png");
+        assert_eq!(art.image_path.as_deref(), Some("b.png"));
+        art.set_handle(Handle::default());
+        assert_eq!(art.image_path, None);
     }
 
     #[test]

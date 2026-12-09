@@ -95,6 +95,12 @@ impl Error for HyphenationError {}
 /// into a `Resource`) and clone from there: rules rebuilt from a fresh load every frame compare
 /// unequal and look changed every frame.
 ///
+/// A hyphenator may have a [`name`](Self::name), given by [`Hyphenators::add`]. Savestates keep
+/// only that name, so a [`WrappedText`](super::WrappedText) whose rules use a named hyphenator
+/// comes back with the same patterns, as long as the game adds them to [`Hyphenators`] again at
+/// startup. A hyphenator without a name is not saved: after a load its rules hyphenate
+/// nothing, and one warning is logged.
+///
 /// ```ignore
 /// let patterns = Hyphenator::from_tex_patterns(&source)?;
 /// let rules = WrapRules::hyphenated().with_hyphenator(patterns.clone());
@@ -102,6 +108,67 @@ impl Error for HyphenationError {}
 #[derive(Clone)]
 pub struct Hyphenator {
     data: Arc<HyphenatorData>,
+    name: Option<Arc<str>>,
+}
+
+/// The name of the built-in American English hyphenator in [`Hyphenators`].
+const ENGLISH_US_NAME: &str = "en-US";
+
+/// The named hyphenators of a game, so savestates can refer to patterns by name.
+///
+/// The built-in American English patterns are in it from the start, as `"en-US"`. Add your own
+/// in a startup system; a savestate stores only the name, so every game start must add the same
+/// names again before a save is loaded. The registry itself is not saved.
+///
+/// ```ignore
+/// fn setup(mut hyphenators: ResMut<Hyphenators>, mut commands: Commands) -> Result {
+///     let german = hyphenators.add("de", Hyphenator::from_tex_patterns(GERMAN)?);
+///     commands.spawn(WrappedText::new(story).with_rules(WrapRules::hyphenated().with_hyphenator(german)));
+///     Ok(())
+/// }
+/// ```
+#[derive(Resource, Clone, Debug)]
+pub struct Hyphenators {
+    by_name: HashMap<String, Hyphenator>,
+}
+
+impl Default for Hyphenators {
+    /// A registry with the built-in English hyphenator named `"en-US"`.
+    fn default() -> Self {
+        let english = Hyphenator::english_us();
+        let mut by_name = HashMap::new();
+        by_name.insert(ENGLISH_US_NAME.to_owned(), english);
+        Self { by_name }
+    }
+}
+
+impl Hyphenators {
+    /// Adds `hyphenator` under `name` and returns a clone that carries the name, to put in
+    /// [`WrapRules::with_hyphenator`](super::WrapRules::with_hyphenator). The clone shares the
+    /// patterns, so it equals `hyphenator`. Adding a name that is already there replaces the
+    /// earlier hyphenator for rules that are loaded later; rules that already hold it keep it.
+    ///
+    /// Use the value `add` returns: the hyphenator you passed in has no name, so savestates cannot
+    /// bring it back.
+    ///
+    /// ```ignore
+    /// let german = hyphenators.add("de", Hyphenator::from_tex_patterns(GERMAN)?);
+    /// let rules = WrapRules::hyphenated().with_hyphenator(german);
+    /// ```
+    pub fn add(&mut self, name: impl Into<String>, hyphenator: Hyphenator) -> Hyphenator {
+        let name = name.into();
+        let named = Hyphenator {
+            data: hyphenator.data,
+            name: Some(Arc::from(name.as_str())),
+        };
+        self.by_name.insert(name, named.clone());
+        named
+    }
+
+    /// The hyphenator added under `name`, or `None` when there is none.
+    pub fn get(&self, name: &str) -> Option<Hyphenator> {
+        self.by_name.get(name).cloned()
+    }
 }
 
 /// The patterns and exception words behind a [`Hyphenator`], shared by its clones.
@@ -123,6 +190,7 @@ impl fmt::Debug for Hyphenator {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Hyphenator")
+            .field("name", &self.name)
             .field("pattern_nodes", &self.data.trie.nodes.len())
             .field("exceptions", &self.data.exceptions.len())
             .finish()
@@ -144,19 +212,29 @@ impl Hyphenator {
     pub(super) fn shared_english_us() -> &'static Self {
         static ENGLISH_US: OnceLock<Hyphenator> = OnceLock::new();
         ENGLISH_US.get_or_init(|| {
-            Self::from_tex_patterns(ENGLISH_US_SOURCE).unwrap_or_else(|error| {
+            let mut english = Self::from_tex_patterns(ENGLISH_US_SOURCE).unwrap_or_else(|error| {
                 error!("the embedded English hyphenation patterns are not valid: {error}");
                 Self::empty()
-            })
+            });
+            english.name = Some(Arc::from(ENGLISH_US_NAME));
+            english
         })
     }
 
-    /// A hyphenator without patterns, which finds no breaks. Private on purpose: callers who
-    /// want no hyphenation leave the hyphenator out of their rules instead.
-    fn empty() -> Self {
+    /// A hyphenator without patterns, which finds no breaks. Crate-private: callers who want no
+    /// hyphenation leave the hyphenator out of their rules, but a loaded name that no registry
+    /// knows must not fall back to English.
+    pub(super) fn empty() -> Self {
         Self {
             data: Arc::default(),
+            name: None,
         }
+    }
+
+    /// The name given by [`Hyphenators::add`], or `None` for a hyphenator that has none. The
+    /// built-in English one is named `"en-US"`.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// Builds a hyphenator from text in the TeX pattern file format: a required
@@ -188,6 +266,7 @@ impl Hyphenator {
         }
         Ok(Self {
             data: Arc::new(HyphenatorData { trie, exceptions }),
+            name: None,
         })
     }
 

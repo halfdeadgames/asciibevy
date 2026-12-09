@@ -161,7 +161,11 @@ commands.spawn((
 
 Pixels with an alpha below 128 (change it with `with_alpha_threshold`) are transparent, so layers below show through. The art redraws when the image loads or changes, when the layer resizes, and when its font finishes loading. With a font that lacks the half blocks, or one that failed to load, each cell is one solid color (the average of its two pixels) and one warning is logged. An image that fails to load, has no pixel data, or uses a format that cannot be read also logs one warning.
 
-Use `GlyphArt::from_handle` for an image you already hold; it must keep its pixels in main memory (`RenderAssetUsages::MAIN_WORLD`). `with_image` and `with_handle` swap the source of existing art. `GlyphArt::handle()` is `None` for art made with a path until the first run of `GlyphArtSystems::Load` after spawning. `GlyphArt` is not saved by savestates, so re-add it from a saved marker, as the demo does.
+Use `GlyphArt::from_handle` for an image you already hold. It must keep its pixels in main memory (`RenderAssetUsages::MAIN_WORLD`). `with_image` and `with_handle` swap the source of existing art. `GlyphArt::handle()` is `None` for art made with a path until the first run of `GlyphArtSystems::Load` after spawning. Savestates keep four things of a `GlyphArt`: the asset path of the image, the fit, the anchor, and the alpha threshold. A load reloads the image from that path. Art made from a handle with no path (an image built in memory) comes back empty and logs one warning.
+
+Savestates also save `WrappedText` and `PagedText`. They keep the text, the rules, the paint, the first line, and the current page. Markup is saved as its string and parsed again with your `TextStyles`.
+
+Rules that use a custom hyphenator save only its name. Add the hyphenator under that name at every start with `Hyphenators::add`, and pass the value it returns to `with_hyphenator`. The built-in English patterns are named `"en-US"`. An unknown name hyphenates nothing and logs one warning. A custom hyphenator that was never added with a name is not saved, so after a load it also hyphenates nothing and logs one warning.
 
 ## Glyphs the drawing helpers rely on
 

@@ -2,7 +2,8 @@
 
 use std::ops::Range;
 
-use bevy::prelude::*;
+use bevy::{ecs::reflect::ReflectComponent, prelude::*};
+use bevy_save_state::SaveStateAppExt;
 
 use super::{WrappedText, WrappedTextSystems};
 
@@ -39,15 +40,20 @@ pub struct PagedTextSystems;
 /// Scrolling with `scroll_by` while a page is still typing is not supported, because the reveal
 /// counts from the page start.
 ///
-/// This component is not saved by savestates, like [`WrappedText`] (saving them is planned).
-#[derive(Component, Clone, Debug, Default)]
+/// Savestates keep the current page. The page size and count come from the layout pass again
+/// after a load, and the page is shown at the same place as before.
+#[derive(Component, Reflect, Clone, Debug, Default)]
+#[reflect(Component)]
 #[require(WrappedText)]
 pub struct PagedText {
     page: usize,
+    #[reflect(ignore)]
     lines_per_page: usize,
+    #[reflect(ignore)]
     page_count: usize,
     /// The (page, page size, line count, text revision) last written to the text's first line,
     /// `None` to write again.
+    #[reflect(ignore)]
     applied: Option<(usize, usize, usize, u64)>,
 }
 
@@ -167,9 +173,9 @@ fn apply_paging(mut pages: Query<(&mut PagedText, &mut WrappedText)>) {
     }
 }
 
-/// Registers the paging system of [`PagedText`].
+/// Registers the paging system of [`PagedText`], and saves it.
 pub(super) fn add_paged_text_systems(app: &mut App) {
-    app.add_systems(
+    app.register_saved_component::<PagedText>().add_systems(
         Update,
         apply_paging
             .in_set(PagedTextSystems)
@@ -183,7 +189,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::terminal::wrapped_text::add_wrapped_text_systems;
+    use crate::terminal::wrapped_text::{add_wrapped_text_systems, reflect_round_trip};
     use crate::terminal::{Cell, GridCanvas, TerminalGrid};
 
     fn app_with_page(columns: u32, rows: u32, text: &str) -> (App, Entity) {
@@ -234,6 +240,32 @@ mod tests {
         assert_eq!(paged(&app, layer).page_count(), 3);
         assert_eq!(paged(&app, layer).lines_per_page(), 2);
         assert!(!paged(&app, layer).is_last_page());
+    }
+
+    #[test]
+    fn the_current_page_comes_back_after_a_save_and_load() {
+        let (mut app, layer) = app_with_page(3, 2, FIVE_LINES);
+        app.update();
+        turn(&mut app, layer, |paged| paged.set_page(2));
+        app.update();
+        let saved_paging = reflect_round_trip(&app, paged(&app, layer));
+        let saved_text = reflect_round_trip(
+            &app,
+            app.world()
+                .get::<WrappedText>(layer)
+                .expect("the layer has wrapped text"),
+        );
+        assert_eq!(saved_paging.page(), 2);
+        assert_eq!(saved_paging.page_count(), 0);
+
+        let (mut loaded_app, loaded_layer) = app_with_page(3, 2, "unrelated text");
+        loaded_app
+            .world_mut()
+            .entity_mut(loaded_layer)
+            .insert((saved_text, saved_paging));
+        loaded_app.update();
+        assert_eq!(paged(&loaded_app, loaded_layer).page(), 2);
+        assert_eq!(first_line(&loaded_app, loaded_layer), 4);
     }
 
     #[test]

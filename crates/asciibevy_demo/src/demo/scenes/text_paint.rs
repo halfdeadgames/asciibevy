@@ -2,11 +2,17 @@
 //! keeps or overwrites the colors behind it, and a typewriter reveal.
 //!
 //! One saved clock drives the typewriter. Left and Right seek by half a second (backward too), and
-//! R restarts. All words go on the text layer, which has twice as many columns as the art layer
-//! under it; the art layer only holds a band of colors for the keep-background lines.
+//! R restarts. The art layer only holds a band of colors for the keep-background lines. The two
+//! gradient paragraphs and the typewriter paragraph are `Panel` layers with a `WrappedText`, in
+//! the 8 by 16 text font, which has twice as many columns as the art layer under it; the
+//! typewriter layer shows the characters that the clock says, through `set_visible_characters`.
+//! The labels and the single painted lines go on a last text layer that is redrawn every frame.
+//!
+//! Mocks the painted-text part of caller task S1 (typewriter text with a highlighted word).
 
 use asciibevy::{
-    CellColorPart, GradientDirection, OklabGradient, prelude::*, save_state::SaveStateAppExt,
+    CellColorPart, GradientDirection, OklabGradient, WrappedTextSystems, prelude::*,
+    save_state::SaveStateAppExt,
 };
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
 
@@ -15,6 +21,8 @@ use crate::demo::{DRAWING_FONT, DemoScene, DemoScreen, DemoScreenContent, SCENE_
 const SCREEN: DemoScreen = DemoScreen::Scene(DemoScene::TextPaint);
 const NAME: &str = "Text paint";
 const TEXT_NAME: &str = "Text paint text";
+/// The stack counts cells of the text font, so the paragraph rectangles are in text cells.
+const TEXT_FONT: GridFont = GridFont::SAIKSISTT_8X16;
 const ART_COLUMNS: u32 = 40;
 const ROWS: u32 = 16;
 const ART_FILL: Cell = Cell::new(' ', Color::WHITE, Color::srgb(0.07, 0.07, 0.12));
@@ -65,10 +73,15 @@ const HIGHLIGHT_FOREGROUND: Color = Color::srgb(1.0, 0.9, 0.2);
 const HIGHLIGHT_BACKGROUND: Color = Color::srgb(0.1, 0.25, 0.8);
 const OVERWRITE_BACKGROUND: Color = Color::BLACK;
 
-/// Marks the text layer that holds every painted line.
+/// Marks the text layer that holds the labels and the single painted lines.
 #[derive(Component, Reflect, Default, Debug)]
 #[reflect(Component, Default)]
 struct TextPaintText;
+
+/// Marks the paragraph layer that the clock reveals like a typewriter.
+#[derive(Component, Reflect, Default, Debug)]
+#[reflect(Component, Default)]
+struct TypewriterParagraph;
 
 /// The time of the typewriter line, in seconds. Saved, so a load shows the same characters.
 #[derive(Component, Reflect, Default, Debug, PartialEq)]
@@ -77,17 +90,11 @@ struct TextPaintClock {
     seconds: f32,
 }
 
-/// The two layouts of the scene, kept between frames so that laying out again reuses their memory.
-#[derive(Default)]
-struct SceneLayouts {
-    paragraph: WrapLayout,
-    typewriter: WrapLayout,
-}
-
 /// Registers the text paint scene.
 pub fn register(app: &mut App) {
     app.register_saved_component::<TextPaintClock>()
         .register_saved_component::<TextPaintText>()
+        .register_saved_component::<TypewriterParagraph>()
         .add_systems(OnEnter(SCREEN), spawn_text_paint)
         .add_systems(FixedUpdate, advance_clock.run_if(in_state(SCREEN)))
         .add_systems(
@@ -96,6 +103,7 @@ pub fn register(app: &mut App) {
                 restart.run_if(input_just_pressed(KeyCode::KeyR)),
                 seek_backward.run_if(input_just_pressed(KeyCode::ArrowLeft)),
                 seek_forward.run_if(input_just_pressed(KeyCode::ArrowRight)),
+                reveal_typewriter.before(WrappedTextSystems::Draw),
                 draw_text,
             )
                 .chain()
@@ -103,8 +111,57 @@ pub fn register(app: &mut App) {
         );
 }
 
+fn rainbow() -> OklabGradient {
+    OklabGradient::new([
+        (0.0, Color::srgb(0.3, 0.9, 1.0)),
+        (0.5, Color::srgb(1.0, 0.4, 0.9)),
+        (1.0, Color::srgb(1.0, 0.9, 0.3)),
+    ])
+}
+
+fn column_rules() -> WrapRules {
+    WrapRules::width(COLUMN_WIDTH)
+}
+
+/// One wrapped, painted paragraph of the scene: a panel layer over `rectangle` of the text font's
+/// cells.
+fn paragraph(
+    name: &'static str,
+    text: &'static str,
+    rectangle: CellRectangle,
+    paint: TextPaint,
+) -> impl Bundle {
+    (
+        Name::new(format!("{NAME} {name}")),
+        Panel::new(rectangle),
+        WrappedText::new(text)
+            .with_rules(column_rules())
+            .with_paint(paint),
+        OverlayLayer,
+    )
+}
+
 fn spawn_text_paint(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
     let text = TextOverlay::new(&fonts, &DRAWING_FONT, ART_COLUMNS, ROWS)?;
+    let block = |column, row, rows| CellRectangle::new(column, row, COLUMN_WIDTH, rows);
+    let whole = paragraph(
+        "whole",
+        PARAGRAPH,
+        block(LEFT_START, WHOLE_ROW, PARAGRAPH_ROWS),
+        TextPaint::gradient(rainbow(), GradientSpan::WholeText),
+    );
+    let each = paragraph(
+        "each",
+        PARAGRAPH,
+        block(LEFT_START, EACH_ROW, PARAGRAPH_ROWS),
+        TextPaint::gradient(rainbow(), GradientSpan::EachLine),
+    );
+    let typewriter = paragraph(
+        "typewriter",
+        TYPEWRITER_TEXT,
+        block(RIGHT_START, TYPEWRITER_ROW, TYPEWRITER_ROWS),
+        TextPaint::gradient(rainbow(), GradientSpan::EachLine),
+    );
     let mut art = GridCanvas::new(ART_COLUMNS, ROWS, ART_FILL);
     let band = OklabGradient::new([
         (0.0, Color::srgb(0.1, 0.2, 0.6)),
@@ -122,17 +179,19 @@ fn spawn_text_paint(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
         DemoScreenContent,
         Saved,
     ));
-    commands.spawn((
+    let mut stack = commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
+        StackCellFont::new(TEXT_FONT),
         Transform::from_translation(SCENE_TOP_LEFT),
         DemoScreenContent,
         Saved,
-        children![
-            (Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT),
-            (Name::new(TEXT_NAME), TextPaintText, text.into_layer()),
-        ],
     ));
+    stack.push_layer((Name::new(NAME), TerminalGrid::from(art), DRAWING_FONT));
+    stack.push_layer(whole);
+    stack.push_layer(each);
+    stack.push_layer((TypewriterParagraph, typewriter));
+    stack.push_layer((Name::new(TEXT_NAME), TextPaintText, text.into_layer()));
     Ok(())
 }
 
@@ -161,14 +220,33 @@ fn seek_forward(mut clocks: Query<&mut TextPaintClock>) -> Result {
     Ok(())
 }
 
+/// The characters of the typewriter text that the clock shows at `seconds`.
+fn visible_characters_at(seconds: f32) -> Result<usize> {
+    let reveal = TypewriterReveal::new(CHARACTERS_PER_SECOND)?
+        .with_pause_after(PAUSE_CHARACTERS, PAUSE_SECONDS)?;
+    Ok(reveal.visible_characters_at(TYPEWRITER_TEXT, seconds))
+}
+
+/// Shows the characters that the saved clock says, which a `TypewriterRun` could not do after a
+/// seek backward.
+fn reveal_typewriter(
+    clocks: Query<&TextPaintClock>,
+    mut paragraphs: Query<&mut WrappedText, With<TypewriterParagraph>>,
+) -> Result {
+    let visible = visible_characters_at(clocks.single()?.seconds)?;
+    paragraphs.single_mut()?.set_visible_characters(visible);
+    Ok(())
+}
+
 fn draw_text(
     clocks: Query<&TextPaintClock>,
-    mut layouts: Local<SceneLayouts>,
     mut text_layers: Query<GridWriter, With<TextPaintText>>,
 ) -> Result {
     let clock = clocks.single()?;
     let mut writer = text_layers.single_mut()?;
-    draw_scene(&mut writer, &mut layouts, clock.seconds)?;
+    let area = writer.area();
+    writer.fill_rectangle(area, ' ', CellPaint::new(Color::WHITE, Color::NONE));
+    draw_labels(&mut writer, clock.seconds)?;
     Ok(())
 }
 
@@ -177,49 +255,11 @@ fn label(target: &mut impl DrawTarget, position: IVec2, text: &str) {
     target.write_truncated_text(line, text, LABEL_PAINT);
 }
 
-fn rainbow() -> OklabGradient {
-    OklabGradient::new([
-        (0.0, Color::srgb(0.3, 0.9, 1.0)),
-        (0.5, Color::srgb(1.0, 0.4, 0.9)),
-        (1.0, Color::srgb(1.0, 0.9, 0.3)),
-    ])
-}
-
-fn column_rules() -> WrapRules {
-    WrapRules::width(COLUMN_WIDTH)
-}
-
-fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, seconds: f32) -> Result {
-    // Both texts are constants and never empty, so no lines means not laid out yet. Doing it here
-    // also rebuilds them after a savestate load, which does not restore this local.
-    if layouts.paragraph.line_count() == 0 {
-        layouts.paragraph.lay_out(PARAGRAPH, &column_rules());
-    }
-    if layouts.typewriter.line_count() == 0 {
-        layouts.typewriter.lay_out(TYPEWRITER_TEXT, &column_rules());
-    }
-    let empty = CellPaint::new(Color::WHITE, Color::NONE);
-    let grid_width = target.width();
-    for (first_row, rows) in [
-        (WHOLE_ROW, PARAGRAPH_ROWS),
-        (EACH_ROW, PARAGRAPH_ROWS),
-        (TYPEWRITER_ROW, TYPEWRITER_ROWS),
-    ] {
-        target.fill_rectangle(
-            CellRectangle::new(0, first_row, grid_width, rows),
-            ' ',
-            empty,
-        );
-    }
-
+fn draw_labels(target: &mut impl DrawTarget, seconds: f32) -> Result {
     let left = |row| IVec2::new(LEFT_START, row);
     let right = |row| IVec2::new(RIGHT_START, row);
     label(target, left(WHOLE_LABEL_ROW), "Whole-text gradient");
-    let whole = TextPaint::gradient(rainbow(), GradientSpan::WholeText);
-    target.write_wrapped_text(left(WHOLE_ROW), &layouts.paragraph, &whole);
     label(target, left(EACH_LABEL_ROW), "Each-line gradient");
-    let each = TextPaint::gradient(rainbow(), GradientSpan::EachLine);
-    target.write_wrapped_text(left(EACH_ROW), &layouts.paragraph, &each);
 
     label(target, right(HIGHLIGHT_LABEL_ROW), "Highlights");
     let highlights = TextPaint::solid(Color::WHITE)
@@ -242,16 +282,7 @@ fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, seconds:
     target.write_truncated_text(overwrite_line, OVERWRITE_TEXT, overwrite);
 
     label(target, right(TYPEWRITER_LABEL_ROW), "Typewriter");
-    let reveal = TypewriterReveal::new(CHARACTERS_PER_SECOND)?
-        .with_pause_after(PAUSE_CHARACTERS, PAUSE_SECONDS)?;
-    let visible = reveal.visible_characters_at(TYPEWRITER_TEXT, seconds);
-    let typewriter = TextPaint::gradient(rainbow(), GradientSpan::EachLine);
-    target.write_revealed_wrapped_text(
-        right(TYPEWRITER_ROW),
-        &layouts.typewriter,
-        &typewriter,
-        visible,
-    );
+    let visible = visible_characters_at(seconds)?;
     let total = TYPEWRITER_TEXT.chars().count();
     let status = format!("Time {seconds:.1} s, {visible} of {total} characters");
     label(target, right(STATUS_ROW), &status);
@@ -263,10 +294,14 @@ fn draw_scene(target: &mut impl DrawTarget, layouts: &mut SceneLayouts, seconds:
 mod tests {
     use super::*;
 
-    fn drawn(seconds: f32) -> Result<GridCanvas> {
-        let mut canvas = GridCanvas::new(80, ROWS, Cell::new(' ', Color::WHITE, Color::NONE));
-        draw_scene(&mut canvas, &mut SceneLayouts::default(), seconds)?;
-        Ok(canvas)
+    /// What a paragraph layer shows: the paragraph wrapped with the column rules, from the
+    /// layer's top left.
+    fn paragraph_canvas() -> GridCanvas {
+        let mut canvas = GridCanvas::new(COLUMN_WIDTH, PARAGRAPH_ROWS, Cell::default());
+        let mut layout = WrapLayout::default();
+        layout.lay_out(PARAGRAPH, &column_rules());
+        canvas.write_wrapped_text(IVec2::ZERO, &layout, TextPaint::solid(Color::WHITE));
+        canvas
     }
 
     fn text_at(canvas: &GridCanvas, x: i32, y: i32, length: i32) -> String {
@@ -280,25 +315,34 @@ mod tests {
     }
 
     #[test]
-    fn the_wrapped_paragraph_fills_both_gradient_blocks() -> Result {
-        let canvas = drawn(0.0)?;
+    fn the_wrapped_paragraph_wraps_at_the_column_width() {
+        let canvas = paragraph_canvas();
         assert_eq!(
-            text_at(&canvas, 1, 1, 38),
+            text_at(&canvas, 0, 0, 38),
             "Painted text spreads one gradient over"
         );
-        assert_eq!(text_at(&canvas, 1, 3, 28), "first character to the last.");
+        assert_eq!(text_at(&canvas, 0, 2, 28), "first character to the last.");
+    }
+
+    #[test]
+    fn the_typewriter_reveals_with_time() -> Result {
+        assert_eq!(visible_characters_at(0.0)?, 0);
+        assert_eq!(visible_characters_at(0.45)?, 5);
         assert_eq!(
-            text_at(&canvas, 1, 8, 38),
-            "Painted text spreads one gradient over"
+            visible_characters_at(100.0)?,
+            TYPEWRITER_TEXT.chars().count()
         );
         Ok(())
     }
 
     #[test]
-    fn the_typewriter_reveals_with_time() -> Result {
-        assert_eq!(text_at(&drawn(0.0)?, 41, 10, 5), "     ");
-        assert_eq!(text_at(&drawn(0.45)?, 41, 10, 7), "Hello  ");
-        assert_eq!(text_at(&drawn(100.0)?, 41, 10, 6), "Hello,");
+    fn the_status_line_names_the_time_and_the_characters() -> Result {
+        let mut canvas = GridCanvas::new(80, ROWS, Cell::default());
+        draw_labels(&mut canvas, 0.0)?;
+        assert_eq!(
+            text_at(&canvas, 41, STATUS_ROW, 30),
+            "Time 0.0 s, 0 of 53 characters"
+        );
         Ok(())
     }
 }

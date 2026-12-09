@@ -22,7 +22,7 @@ use super::{
 };
 
 /// How a gradient spreads over the lines of a text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GradientSpan {
     /// One gradient from the first written character to the last, in reading order across all
     /// lines.
@@ -32,7 +32,7 @@ pub enum GradientSpan {
 }
 
 /// The color of the glyphs of a painted text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Reflect, Clone, Debug, PartialEq)]
 pub enum TextForeground {
     /// Every character has this color.
     Solid(Color),
@@ -51,7 +51,7 @@ pub enum TextForeground {
 /// Characters are counted in `char`s of the text given to the writer: not cells, not bytes. For
 /// wrapped text they are indices into the text given to `WrapLayout::lay_out`, so a hyphen that
 /// the layout inserted or an ellipsis belongs to no highlight.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Reflect, Clone, Debug, PartialEq)]
 pub struct TextHighlight {
     characters: Range<usize>,
     foreground: Option<Color>,
@@ -219,7 +219,7 @@ impl TextHighlight {
 /// let title = TextPaint::gradient(sunset, GradientSpan::WholeText);
 /// grid.write_text(IVec2::new(2, 3), "Title", &title);
 /// ```
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Reflect, Clone, Debug, Default, PartialEq)]
 pub struct TextPaint {
     foreground: Option<TextForeground>,
     background: Option<Color>,

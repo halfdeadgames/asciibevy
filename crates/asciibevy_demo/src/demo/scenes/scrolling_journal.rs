@@ -7,6 +7,8 @@
 //! turn the pages. A third panel layer holds the key hints and the page number.
 //!
 //! Mocks caller task S2 (a story page: styled, hyphenated text that pages, beside an art panel).
+//! The scene has no save code of its own: `WrappedText`, `PagedText`, and `GlyphArt` are saved by
+//! the engine, so a load brings back the same page with its map.
 
 use asciibevy::{PagedTextSystems, WrappedTextSystems, prelude::*, save_state::SaveStateAppExt};
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
