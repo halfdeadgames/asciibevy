@@ -334,7 +334,7 @@ fn apply_stack_resize(stack: &mut EntityWorldMut, request: PendingStackResize) {
                         }
                         loaded.map(LoadedFont::cell_size)
                     }
-                    // Same bottom layer as `CellUnits`: the first child layer, not the own grid.
+                    // Same bottom layer as `StackCellUnits`: the first child layer, not the own grid.
                     None => sizes.get(own_grid_count).and_then(|(_, size)| *size),
                 };
                 (pixel_size_of_stack_cells(unit, *size_in_cells), fills)

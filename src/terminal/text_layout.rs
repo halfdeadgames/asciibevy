@@ -20,7 +20,6 @@
 //! offset that is out of range or inside a character.
 
 use bevy::prelude::*;
-use unicode_width::UnicodeWidthChar;
 
 use super::{
     cell_style::WideCharacters,
@@ -36,27 +35,6 @@ pub(super) const HYPHEN: char = '-';
 
 /// Two letters and the hyphen: the narrowest line that can hold a hyphenated piece.
 const MINIMUM_HYPHENATED_WIDTH: usize = 3;
-
-/// How many cells `glyph` takes on a grid with `wide_characters`: 2 for a character that Unicode
-/// lists as two columns wide on a [`WideCharacters::TwoCells`] grid, otherwise 1. Zero-width and
-/// unknown characters count as one, the same rule the grid uses when it stores a wide pair.
-pub(super) fn character_cells(glyph: char, wide_characters: WideCharacters) -> usize {
-    match wide_characters {
-        WideCharacters::TwoCells if glyph.width() == Some(2) => 2,
-        _ => 1,
-    }
-}
-
-/// How many cells `text` takes on a grid with `wide_characters`.
-pub(super) fn text_cells(text: &str, wide_characters: WideCharacters) -> usize {
-    match wide_characters {
-        WideCharacters::TwoCells => text
-            .chars()
-            .map(|glyph| character_cells(glyph, wide_characters))
-            .sum(),
-        _ => text.chars().count(),
-    }
-}
 
 /// Where a wrapped line may break.
 ///
@@ -466,7 +444,7 @@ impl WrapLayout {
             let mut total = 0;
             self.cells_before.push(total);
             for &(_, glyph) in &self.glyphs {
-                total += character_cells(glyph, rules.wide_characters);
+                total += rules.wide_characters.character_cells(glyph);
                 self.cells_before.push(total);
             }
         }
@@ -576,7 +554,9 @@ impl WrapLayout {
         }
         let line = self.lines.get(self.line_for(index, affinity))?;
         let clamped = index.clamp(line.start, line.end);
-        let cells = text_cells(self.text.get(line.start..clamped)?, rules.wide_characters);
+        let cells = rules
+            .wide_characters
+            .text_cells(self.text.get(line.start..clamped)?);
         Some(column_after(line.start_column, cells))
     }
 
@@ -604,7 +584,7 @@ impl WrapLayout {
             .and_then(|_| self.text.get(index..))
             .and_then(|rest| rest.chars().next());
         let cells = match character {
-            Some(glyph) if character_cells(glyph, wide_characters) == 2 => 2,
+            Some(glyph) if wide_characters.character_cells(glyph) == 2 => 2,
             _ => 1,
         };
         Some((column, cells))
@@ -630,7 +610,7 @@ impl WrapLayout {
         let content = self.text.get(line.start..line.end)?;
         let mut covered = 0usize;
         for (offset, glyph) in content.char_indices() {
-            covered = covered.saturating_add(character_cells(glyph, rules.wide_characters));
+            covered = covered.saturating_add(rules.wide_characters.character_cells(glyph));
             // A column on the second cell of a wide character maps to that character.
             if skip < covered {
                 return Some(line.start + offset);
@@ -996,7 +976,7 @@ impl WrapLayout {
         let mut used = 0usize;
         let mut kept = content.len();
         for (offset, glyph) in content.char_indices() {
-            used = used.saturating_add(character_cells(glyph, wide_characters));
+            used = used.saturating_add(wide_characters.character_cells(glyph));
             if used > room {
                 kept = offset;
                 break;
@@ -1593,7 +1573,7 @@ mod tests {
     fn a_wide_word_is_not_hyphenated_past_the_line() {
         let rules = two_cells(4).with_break_mode(BreakMode::Hyphenate);
         for line in wrap("abc中文 defghij", &rules) {
-            assert!(text_cells(&line, WideCharacters::TwoCells) <= 4, "{line}");
+            assert!(WideCharacters::TwoCells.text_cells(&line) <= 4, "{line}");
         }
     }
 

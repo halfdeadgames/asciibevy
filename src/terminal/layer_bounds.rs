@@ -23,10 +23,11 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     CellRectangle, LayerPlacement, TerminalGrid,
-    cell_layout::CellUnits,
+    cell_layout::StackCellUnits,
     grid_material::{GridMaterial, GridMaterialClip},
     layer_placement::apply_layer_placements,
     layers::GridDrawing,
+    panel::PanelSystems,
     stack::place_stack_layers,
 };
 
@@ -215,7 +216,7 @@ impl LayerClip {
 /// Finds the clip of a layer from its bounds, its stack's unit, and its parent's transform.
 #[derive(SystemParam)]
 pub(super) struct LayerClips<'w, 's> {
-    units: CellUnits<'w, 's>,
+    units: StackCellUnits<'w, 's>,
     parents: Query<'w, 's, &'static ChildOf>,
     transforms: Query<'w, 's, &'static GlobalTransform>,
 }
@@ -304,7 +305,7 @@ fn reset_removed_bounds(
 /// offset to its own.
 fn apply_layer_bounds(
     mut layers: Query<(Entity, &LayerBounds, &mut Transform), Without<LayerPlacement>>,
-    units: CellUnits,
+    units: StackCellUnits,
     mut warned: Local<EntityHashSet>,
 ) {
     warned.retain(|&layer| layers.contains(layer));
@@ -377,6 +378,7 @@ pub(super) fn add_layer_bounds_systems(app: &mut App) {
             PostUpdate,
             (
                 sync_panel_bounds
+                    .in_set(PanelSystems::Bounds)
                     .before(apply_layer_placements)
                     .before(apply_layer_bounds),
                 reset_removed_bounds

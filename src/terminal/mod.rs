@@ -72,7 +72,7 @@ pub use cell_effects::{
     EffectContext, EffectParameters, EffectSpecification, ParameterKind, ParameterSpecification,
     ParameterValue, ZoneShape,
 };
-pub use cell_layout::{GridCellSize, PlacedAtCell, StackCellFont};
+pub use cell_layout::{GridCellSize, PlacedAtCell, StackCellFont, StackCellUnits};
 pub use cell_pointer::{
     CellClicked, CellDragCancelled, CellDragEnd, CellPressed, CellScrolled, HoveredCell,
 };
@@ -112,7 +112,7 @@ pub use map_view::{
 };
 pub use paged_text::{PagedText, PagedTextSystems};
 pub use paint::CellPaint;
-pub use panel::Panel;
+pub use panel::{Panel, PanelSystems};
 pub use picking::{
     GridPointer, LayerHit, OverlayLayer, PickEmptyCells, cell_at_layer_point,
     layer_point_from_world,

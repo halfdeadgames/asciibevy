@@ -14,7 +14,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, CellPaint, CellRectangle, DrawTarget, GridCellSize, GridStack, GridWriter,
-    cell_layout::{CellUnits, refresh_grid_cell_sizes},
+    cell_layout::StackCellUnits, panel::PanelSystems,
 };
 
 /// The glyph a shadow cell holds: a space, so only the background shows.
@@ -303,11 +303,29 @@ impl DropShadowStyle {
     }
 }
 
+impl DropShadowStyle {
+    /// The rectangles that make up this style's shadow ring around `rectangle`, in the same
+    /// cells as `rectangle`, never covering `rectangle` itself. Use it to find what a shadow
+    /// covers, for example to size a popup so its shadow stays on screen.
+    ///
+    /// `rectangle` counts cells of the shadow layer, which are the stack's cells only when the
+    /// layer uses the stack's font. On a finer layer, convert a rectangle in stack cells first
+    /// with [`CellRectangle::in_finer_cells`]; [`DropShadowWriterItem::drop_shadow`] does that for
+    /// you.
+    /// The result is empty for a thickness of 0, no sides, or a rectangle without area. Parts may
+    /// lie outside the grid (negative coordinates), and the walls and corners do not overlap.
+    ///
+    /// ```ignore
+    /// let ring = DropShadowStyle::new().shadow_rectangles(CellRectangle::new(10, 5, 20, 8));
+    /// ```
+    #[must_use]
+    pub fn shadow_rectangles(&self, rectangle: CellRectangle) -> Vec<CellRectangle> {
+        ring_rectangles(rectangle, self)
+    }
+}
+
 /// The rectangles of fine cells that make up the shadow ring of `fine_rectangle`.
-pub(super) fn ring_rectangles(
-    fine_rectangle: CellRectangle,
-    style: DropShadowStyle,
-) -> Vec<CellRectangle> {
+fn ring_rectangles(fine_rectangle: CellRectangle, style: &DropShadowStyle) -> Vec<CellRectangle> {
     let thickness = i64::from(style.thickness);
     if thickness == 0 || fine_rectangle.width == 0 || fine_rectangle.height == 0 {
         return Vec::new();
@@ -466,7 +484,7 @@ fn paint_shadow(
     let Ok(fine_rectangle) = rectangle.in_finer_cells(ratio, UVec2::ONE) else {
         return;
     };
-    for part in ring_rectangles(fine_rectangle, style) {
+    for part in style.shadow_rectangles(fine_rectangle) {
         grid.fill_rectangle(part, style.glyph, style.paint);
     }
 }
@@ -493,7 +511,7 @@ fn draw_queued_shadows(mut layers: Query<(GridWriter, &DropShadowRatio, &mut Dro
 /// the ratio stays unknown.
 fn update_shadow_ratios(
     mut layers: Query<(Entity, &GridCellSize, &mut DropShadowRatio), With<DropShadowLayer>>,
-    units: CellUnits,
+    units: StackCellUnits,
     parents: Query<&ChildOf>,
     stacks: Query<(), With<GridStack>>,
     mut warned: Local<EntityHashSet>,
@@ -546,7 +564,7 @@ pub(super) fn add_shadow_systems(app: &mut App) {
             PostUpdate,
             (update_shadow_ratios, draw_queued_shadows)
                 .chain()
-                .after(refresh_grid_cell_sizes),
+                .after(PanelSystems::Bounds),
         );
 }
 
@@ -558,6 +576,42 @@ mod tests {
     use crate::terminal::{GlyphFonts, GridCanvas, GridFont, StackCellFont, TerminalGrid};
 
     const STACK_UNIT: UVec2 = UVec2::new(16, 16);
+
+    #[test]
+    fn the_default_shadow_is_a_notched_ring_on_the_right_and_below() {
+        let ring = DropShadowStyle::new().shadow_rectangles(CellRectangle::new(2, 1, 6, 4));
+        assert_eq!(
+            ring,
+            vec![
+                CellRectangle::new(8, 2, 1, 3),
+                CellRectangle::new(3, 5, 5, 1),
+                CellRectangle::new(8, 5, 1, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_shadow_without_thickness_sides_or_area_is_empty() {
+        let rectangle = CellRectangle::new(2, 1, 6, 4);
+        let style = DropShadowStyle::new();
+        assert!(
+            style
+                .with_thickness(0)
+                .shadow_rectangles(rectangle)
+                .is_empty()
+        );
+        assert!(
+            style
+                .with_sides(DropShadowSides::NONE)
+                .shadow_rectangles(rectangle)
+                .is_empty()
+        );
+        assert!(
+            style
+                .shadow_rectangles(CellRectangle::new(2, 1, 0, 4))
+                .is_empty()
+        );
+    }
     const FINE_CELL: UVec2 = UVec2::new(8, 8);
 
     fn transparent() -> Cell {

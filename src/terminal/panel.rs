@@ -13,10 +13,38 @@ use bevy_save_state::SaveStateAppExt;
 use super::{
     Cell, CellPaint, CellRectangle, DirtyCells, DrawTarget, FontStatus, GlyphFonts, GridCanvas,
     GridFont, LayerBounds, LineStyle, StackCellFont, TerminalGrid,
-    cell_layout::{CellUnits, refresh_grid_cell_sizes},
+    cell_layout::StackCellUnits,
     font::LoadedFont,
     stack::{cells_for_pixel_size, place_stack_layers},
 };
+
+/// Ordering labels for the `PostUpdate` systems that keep panels current. Order your own system
+/// against them when it must see a panel's final size, or change a panel before it is applied.
+///
+/// Within a frame `Bounds` runs before `Sizing`, and both run before the stack places its layers.
+/// A system that needs the new size of a [`Panel`] layer this frame runs
+/// `.after(PanelSystems::Sizing)`; a system that changes a panel's rectangle and wants it applied
+/// this frame runs `.after(PanelSystems::Bounds).before(PanelSystems::Sizing)`:
+///
+/// ```ignore
+/// app.add_systems(
+///     PostUpdate,
+///     (
+///         move_panel
+///             .after(PanelSystems::Bounds)
+///             .before(PanelSystems::Sizing),
+///         draw_into_panel.after(PanelSystems::Sizing),
+///     ),
+/// );
+/// ```
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PanelSystems {
+    /// Cell sizes are refreshed from the fonts, and the bounds of every layer in an
+    /// [`InPanel`](super::InPanel) are synced to its panel's rectangle.
+    Bounds,
+    /// Panel layers follow their rectangles and their grids are sized to cover them.
+    Sizing,
+}
 
 /// A rectangle of a [`GridStack`](super::GridStack) that one layer fills: the layer's grid is sized
 /// to cover it, the layer sits at its top-left corner, and everything the layer draws outside it is
@@ -244,7 +272,7 @@ type PanelLayerData = (
 pub(super) fn size_panel_layers(
     mut layers: Query<PanelLayerData>,
     stack_fonts: Query<&StackCellFont>,
-    units: CellUnits,
+    units: StackCellUnits,
     fonts: Res<GlyphFonts>,
     mut commands: Commands,
     mut warned: Local<EntityHashSet>,
@@ -302,22 +330,28 @@ pub(super) fn size_panel_layers(
 }
 
 /// Saves [`Panel`] with savestates and registers the systems that follow and size panels. They run
-/// before the stack places its layers, so the bounds are current when the layers are moved.
+/// before the stack places its layers, so the bounds are current when the layers are moved. It also
+/// puts [`PanelSystems::Bounds`] before [`PanelSystems::Sizing`].
 pub(super) fn add_panel_systems(app: &mut App) {
-    app.register_saved_component::<Panel>().add_systems(
-        PostUpdate,
-        (
-            follow_panel_rectangles,
-            size_panel_layers.after(refresh_grid_cell_sizes),
+    app.register_saved_component::<Panel>()
+        .configure_sets(
+            PostUpdate,
+            PanelSystems::Bounds.before(PanelSystems::Sizing),
         )
-            .before(place_stack_layers),
-    );
+        .add_systems(
+            PostUpdate,
+            (follow_panel_rectangles, size_panel_layers)
+                .in_set(PanelSystems::Sizing)
+                .before(place_stack_layers),
+        );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::{GridStack, layer_bounds::bounds_offset_pixels};
+    use crate::terminal::{
+        GridStack, cell_layout::refresh_grid_cell_sizes, layer_bounds::bounds_offset_pixels,
+    };
 
     const WIDE: GridFont = GridFont::SAIKSISTT_16X16;
     const HALF: GridFont = GridFont::SAIKSISTT_8X16;

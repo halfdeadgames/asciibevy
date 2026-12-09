@@ -26,7 +26,6 @@ use super::{
     cell_style::{CellEffectId, CellStyle, CellWidth, WideCharacters},
     draw::CellRectangle,
     paint::CellPaint,
-    text_layout::character_cells,
     text_paint::{PlacedCharacter, TextPaint},
 };
 
@@ -927,7 +926,7 @@ fn write_text_with(
     let mut next_column = i64::from(position.x);
     for (index, glyph) in text.chars().enumerate() {
         let column = next_column;
-        let glyph_cells = character_cells(glyph, wide_characters);
+        let glyph_cells = wide_characters.character_cells(glyph);
         next_column = next_column.saturating_add(i64::try_from(glyph_cells).unwrap_or(1));
         if column < 0 {
             continue;

@@ -21,7 +21,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     GlyphFonts, GridFont, GridStack, LayerPlacement, TerminalGrid,
-    layer_placement::apply_layer_placements, stack::place_stack_layers,
+    layer_placement::apply_layer_placements, panel::PanelSystems, stack::place_stack_layers,
 };
 
 /// Fixes the cell unit of a [`GridStack`] to the cell size of one font.
@@ -113,9 +113,19 @@ pub(super) fn refresh_grid_cell_sizes(
     }
 }
 
-/// Looks up the cell unit of grids and stacks by the "stack cells" rule.
+/// Looks up the cell unit of a [`GridStack`]: the size in pixels that its cell offsets, panels,
+/// and [`PlacedAtCell`] targets count in.
+///
+/// Take it as a system parameter when code has to turn cells of a stack into pixels, for example
+/// to position a world-space sprite over a stack cell or to size a window around a panel:
+///
+/// ```ignore
+/// fn pixels_per_stack_cell(units: StackCellUnits, stack: Single<Entity, With<GridStack>>) {
+///     let unit: Option<UVec2> = units.stack_unit(*stack);
+/// }
+/// ```
 #[derive(SystemParam)]
-pub(super) struct CellUnits<'w, 's> {
+pub struct StackCellUnits<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     stacks: Query<'w, 's, &'static Children, With<GridStack>>,
     stack_fonts: Query<'w, 's, &'static StackCellFont>,
@@ -124,7 +134,7 @@ pub(super) struct CellUnits<'w, 's> {
     fonts: Option<Res<'w, GlyphFonts>>,
 }
 
-impl CellUnits<'_, '_> {
+impl StackCellUnits<'_, '_> {
     /// Whether `layer`'s parent is a [`GridStack`].
     fn in_stack(&self, layer: Entity) -> bool {
         self.parents
@@ -132,9 +142,13 @@ impl CellUnits<'_, '_> {
             .is_ok_and(|child_of| self.stacks.contains(child_of.parent()))
     }
 
-    /// The stack's unit: the cell size of its [`StackCellFont`], else of the bottom layer, the
-    /// first child with a grid.
-    pub(super) fn stack_unit(&self, stack: Entity) -> Option<UVec2> {
+    /// The size of one cell of `stack` in pixels (x is the width, y the height): the cell size of
+    /// its [`StackCellFont`], else of its bottom layer, the first child with a grid.
+    ///
+    /// It is `None` when `stack` is not a [`GridStack`], has no layer with a grid yet, or the
+    /// font that decides the unit is not loaded. Try again next frame in the last case.
+    #[must_use]
+    pub fn stack_unit(&self, stack: Entity) -> Option<UVec2> {
         if let Ok(stack_font) = self.stack_fonts.get(stack) {
             let loaded = self.fonts.as_ref()?.get(stack_font.font())?;
             return Some(loaded.cell_size());
@@ -267,7 +281,7 @@ fn placed_translation(
     placed: &PlacedAtCell,
     parents: &Query<&ChildOf>,
     transforms: &Query<&mut Transform>,
-    units: &CellUnits,
+    units: &StackCellUnits,
 ) -> Result<Vec2, PlacementProblem> {
     let target = transforms
         .get(placed.relative_to)
@@ -293,7 +307,7 @@ fn place_entities_at_cells(
     parents: Query<&ChildOf>,
     mut transforms: Query<&mut Transform>,
     layer_placements: Query<(), With<LayerPlacement>>,
-    units: CellUnits,
+    units: StackCellUnits,
     mut warned: Local<EntityHashSet>,
     mut misuse_warned: Local<EntityHashSet>,
 ) {
@@ -379,6 +393,7 @@ pub(super) fn add_cell_layout_systems(app: &mut App) {
             PostUpdate,
             (
                 refresh_grid_cell_sizes
+                    .in_set(PanelSystems::Bounds)
                     .before(apply_layer_placements)
                     .before(place_entities_at_cells),
                 place_entities_at_cells
@@ -483,7 +498,7 @@ mod tests {
         let standalone = app.world_mut().spawn(grid(HALF)).id();
         let units = app
             .world_mut()
-            .run_system_once(move |units: CellUnits| {
+            .run_system_once(move |units: StackCellUnits| {
                 (
                     units.layer_unit(bottom),
                     units.layer_unit(text),
@@ -507,7 +522,7 @@ mod tests {
         let text = app.world_mut().spawn((grid(HALF), ChildOf(stack))).id();
         app.world_mut().spawn((grid(WIDE), ChildOf(stack)));
         app.world_mut()
-            .run_system_once(move |units: CellUnits| units.layer_unit(text))
+            .run_system_once(move |units: StackCellUnits| units.layer_unit(text))
             .unwrap()
     }
 
@@ -538,7 +553,7 @@ mod tests {
         app.world_mut().entity_mut(stack).insert(GridStack);
         let unit = app
             .world_mut()
-            .run_system_once(move |units: CellUnits| units.layer_unit(layer))
+            .run_system_once(move |units: StackCellUnits| units.layer_unit(layer))
             .unwrap();
         assert_eq!(unit, None);
         assert_eq!(StackCellFont::new(WIDE).font(), &GridFont::SAIKSISTT_16X16);
@@ -571,7 +586,9 @@ mod tests {
         let free = app.world_mut().spawn(grid(WIDE)).id();
         let flags = app
             .world_mut()
-            .run_system_once(move |units: CellUnits| (units.in_stack(layer), units.in_stack(free)))
+            .run_system_once(move |units: StackCellUnits| {
+                (units.in_stack(layer), units.in_stack(free))
+            })
             .unwrap();
         assert_eq!(flags, (true, false));
     }

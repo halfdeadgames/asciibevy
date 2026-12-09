@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 
-use super::{cell_style::WideCharacters, draw::HasWideCharacters, text_layout::character_cells};
+use super::{cell_style::WideCharacters, draw::HasWideCharacters};
 
 /// Where the caret is in a one-line text field, and which part of the text the field shows.
 ///
@@ -151,7 +151,7 @@ impl TextCaret {
         let mut used = 0usize;
         let mut index = text.len();
         for (offset, character) in text[start..].char_indices() {
-            let cells = character_cells(character, self.wide_characters);
+            let cells = self.wide_characters.character_cells(character);
             if target < used + cells {
                 index = start + offset;
                 break;
@@ -183,7 +183,7 @@ impl TextCaret {
         let mut used = 0usize;
         let mut end = start;
         for character in text[start..].chars() {
-            used += character_cells(character, self.wide_characters);
+            used += self.wide_characters.character_cells(character);
             if used > width {
                 break;
             }
@@ -194,7 +194,7 @@ impl TextCaret {
 
     fn cells(&self, part: &str) -> usize {
         part.chars()
-            .map(|character| character_cells(character, self.wide_characters))
+            .map(|character| self.wide_characters.character_cells(character))
             .sum()
     }
 
@@ -228,7 +228,7 @@ impl TextCaret {
             .chars()
             .next()
             .map_or(1, |character| {
-                character_cells(character, self.wide_characters)
+                self.wide_characters.character_cells(character)
             })
             .min(self.field_width_cells as usize);
         let width = self.field_width_cells as usize;

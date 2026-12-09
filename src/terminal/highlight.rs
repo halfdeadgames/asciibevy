@@ -5,10 +5,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, DirtyCells, GridCanvas, GridFont, LayerBounds, LayerPlacement, OverlayLayer,
-    TerminalGrid,
-    layer_bounds::sync_panel_bounds,
-    panel::{follow_panel_rectangles, size_panel_layers},
-    stack::place_stack_layers,
+    TerminalGrid, panel::PanelSystems, stack::place_stack_layers,
 };
 #[cfg(debug_assertions)]
 use bevy::ecs::entity::EntityHashSet;
@@ -176,9 +173,8 @@ pub(super) fn add_highlight_systems(app: &mut App) {
         .add_systems(
             PostUpdate,
             follow_highlight_targets
-                .after(follow_panel_rectangles)
-                .after(size_panel_layers)
-                .after(sync_panel_bounds)
+                .after(PanelSystems::Bounds)
+                .after(PanelSystems::Sizing)
                 .before(place_stack_layers),
         );
     #[cfg(debug_assertions)]
@@ -192,8 +188,9 @@ mod tests {
     use super::*;
     use crate::terminal::{
         CellRectangle, DrawTarget, GlyphFonts, GridStack, InPanel, Panel, StackCellFont,
-        StackPanels, Terminal, cell_layout::add_cell_layout_systems, panel::add_panel_systems,
-        shape::CenteredShape, stack::add_stack_systems,
+        StackPanels, Terminal, cell_layout::add_cell_layout_systems,
+        layer_bounds::sync_panel_bounds, panel::add_panel_systems, shape::CenteredShape,
+        stack::add_stack_systems,
     };
 
     const WIDE: GridFont = GridFont::SAIKSISTT_16X16;
@@ -207,7 +204,7 @@ mod tests {
         add_cell_layout_systems(&mut app);
         add_panel_systems(&mut app);
         add_highlight_systems(&mut app);
-        app.add_systems(PostUpdate, sync_panel_bounds);
+        app.add_systems(PostUpdate, sync_panel_bounds.in_set(PanelSystems::Bounds));
         let mut fonts = app.world_mut().resource_mut::<GlyphFonts>();
         fonts.insert_for_test(WIDE, UVec2::new(16, 16));
         fonts.insert_for_test(HALF, UVec2::new(8, 16));

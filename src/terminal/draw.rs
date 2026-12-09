@@ -30,10 +30,7 @@ use super::{
     paint::CellPaint,
     shadow::CellSizeMismatch,
     shape::{CellShape, ShapeFill, shape_cells_within},
-    text_layout::{
-        DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules, character_cells,
-        text_cells,
-    },
+    text_layout::{DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules},
     text_markup::StyledText,
     text_paint::{PlacedCharacter, TextPaint, number_placements},
 };
@@ -528,7 +525,7 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
     /// grid.write_text(IVec2::new(x, 0), title, paint);
     /// ```
     fn text_width_cells(&self, text: &str) -> u32 {
-        u32::try_from(text_cells(text, self.wide_characters())).unwrap_or(u32::MAX)
+        u32::try_from(self.wide_characters().text_cells(text)).unwrap_or(u32::MAX)
     }
 
     /// Like [`set`](Self::set), but reports a position outside the grid as an error, for callers
@@ -952,7 +949,7 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
     ) {
         let paint = paint.into();
         let wide_characters = self.wide_characters();
-        let text_length = text_cells(text, wide_characters);
+        let text_length = wide_characters.text_cells(text);
         let width = line.width_cells() as usize;
         if text_length <= width {
             write_one_line(self, line, text, &paint, None);
@@ -1225,7 +1222,7 @@ enum StripCell {
 fn text_strip_cells(text: &str, wide_characters: WideCharacters) -> Vec<StripCell> {
     let mut cells = Vec::with_capacity(text.len());
     for (source_index, glyph) in text.chars().enumerate() {
-        if character_cells(glyph, wide_characters) == 2 {
+        if wide_characters.character_cells(glyph) == 2 {
             cells.push(StripCell::WideLead {
                 glyph,
                 source_index,
@@ -1320,7 +1317,7 @@ fn write_one_line<T: DrawTarget + ?Sized>(
     let mut used = 0usize;
     let mut is_truncated = false;
     for glyph in text.chars() {
-        let glyph_cells = character_cells(glyph, wide_characters);
+        let glyph_cells = wide_characters.character_cells(glyph);
         if used.saturating_add(glyph_cells) > width {
             is_truncated = true;
             break;
@@ -1422,7 +1419,7 @@ fn write_laid_out_text<T: DrawTarget + ?Sized>(
         let mut column = left + i64::from(line.start_column);
         let mut next_index = first;
         for glyph in content.chars() {
-            let glyph_cells = character_cells(glyph, wide_characters);
+            let glyph_cells = wide_characters.character_cells(glyph);
             placements.push(
                 PlacedCharacter::from_source(glyph, column, row, line_number, next_index)
                     .with_width_cells(glyph_cells),

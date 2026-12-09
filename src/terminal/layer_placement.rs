@@ -12,7 +12,7 @@ use bevy::{
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    LayerBounds, cell_layout::CellUnits, layer_bounds::bounds_offset_pixels,
+    LayerBounds, cell_layout::StackCellUnits, layer_bounds::bounds_offset_pixels,
     stack::place_stack_layers,
 };
 
@@ -360,7 +360,7 @@ pub(super) fn apply_layer_placements(
         &mut Transform,
     )>,
     cameras: Query<&Transform, ParallaxCameraFilter>,
-    units: CellUnits,
+    units: StackCellUnits,
     mut camera_warned: Local<bool>,
     mut units_warned: Local<EntityHashSet>,
 ) {

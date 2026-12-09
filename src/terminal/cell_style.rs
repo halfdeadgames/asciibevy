@@ -7,6 +7,7 @@ use std::{
 };
 
 use bevy::prelude::*;
+use unicode_width::UnicodeWidthChar;
 
 /// Text decoration flags drawn over a cell's glyph in its foreground color.
 ///
@@ -111,6 +112,45 @@ pub enum WideCharacters {
     TwoCells,
 }
 
+impl WideCharacters {
+    /// How many cells `character` takes on a grid with this setting: 2 for a character that
+    /// Unicode lists as two columns wide on a [`TwoCells`](Self::TwoCells) grid, otherwise 1.
+    /// Zero-width and unknown characters count as one, the same rule the grid uses when it stores
+    /// a wide pair.
+    ///
+    /// ```
+    /// # use asciibevy::WideCharacters;
+    /// assert_eq!(WideCharacters::TwoCells.character_cells('中'), 2);
+    /// assert_eq!(WideCharacters::OneCell.character_cells('中'), 1);
+    /// ```
+    #[must_use]
+    pub fn character_cells(self, character: char) -> usize {
+        match self {
+            Self::TwoCells if character.width() == Some(2) => 2,
+            _ => 1,
+        }
+    }
+
+    /// How many cells `text` takes on a grid with this setting. Use it to size a window or panel
+    /// to its title, for example `grid.wide_characters().text_cells(" Inventory ")`.
+    ///
+    /// ```
+    /// # use asciibevy::WideCharacters;
+    /// assert_eq!(WideCharacters::TwoCells.text_cells("a中b"), 4);
+    /// assert_eq!(WideCharacters::OneCell.text_cells("a中b"), 3);
+    /// ```
+    #[must_use]
+    pub fn text_cells(self, text: &str) -> usize {
+        match self {
+            Self::TwoCells => text
+                .chars()
+                .map(|character| self.character_cells(character))
+                .sum(),
+            _ => text.chars().count(),
+        }
+    }
+}
+
 /// Names one registered per-cell effect. Ids come from
 /// [`CellEffects::add`](super::CellEffects::add), and a cell carries one with
 /// [`Cell::with_effect`](super::Cell::with_effect).
@@ -180,6 +220,16 @@ mod tests {
         assert_eq!(last.index(), usize::from(u16::MAX - 1));
         assert!(CellEffectId::from_index(u16::MAX).is_none());
         assert_eq!(size_of::<Option<CellEffectId>>(), 2);
+    }
+
+    #[test]
+    fn wide_characters_take_two_cells_only_on_a_two_cell_grid() {
+        assert_eq!(WideCharacters::TwoCells.character_cells('中'), 2);
+        assert_eq!(WideCharacters::TwoCells.character_cells('a'), 1);
+        assert_eq!(WideCharacters::OneCell.character_cells('中'), 1);
+        assert_eq!(WideCharacters::TwoCells.text_cells("a中b"), 4);
+        assert_eq!(WideCharacters::OneCell.text_cells("a中b"), 3);
+        assert_eq!(WideCharacters::TwoCells.text_cells(""), 0);
     }
 
     #[test]

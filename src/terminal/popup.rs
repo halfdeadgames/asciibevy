@@ -17,11 +17,7 @@ use super::{
     CellPaint, CellRectangle, DrawTarget, DropShadowSides, DropShadowStyle, GridCellSize,
     GridStack, GridWriter, LayerBounds, LineStyle, OverlayLayer, Panel, StyledText,
     StyledTextParser, TerminalGrid, WideCharacters, WrapLayout, WrapRules,
-    cell_layout::{CellUnits, refresh_grid_cell_sizes},
-    layer_bounds::sync_panel_bounds,
-    panel::{follow_panel_rectangles, size_panel_layers},
-    shadow::ring_rectangles,
-    text_layout::text_cells,
+    cell_layout::StackCellUnits, panel::PanelSystems,
 };
 
 /// The width a popup wraps at when the caller gives none, in columns of the popup's own font.
@@ -376,7 +372,7 @@ fn measure(layout: &WrapLayout) -> UVec2 {
         .map(|line| {
             // The layout made these offsets from this text, so they are always valid.
             let content = text.get(line.start..line.end).unwrap_or_default();
-            let cells = text_cells(content, wide_characters) + usize::from(line.hyphenated);
+            let cells = wide_characters.text_cells(content) + usize::from(line.hyphenated);
             let indent = u32::try_from(line.start_column).unwrap_or(0);
             u32::try_from(cells)
                 .unwrap_or(u32::MAX)
@@ -512,7 +508,7 @@ fn paint_popup(
     let content =
         CellRectangle::from_position_and_size(geometry.content_origin, geometry.content_size);
     if let Some(style) = geometry.shadow {
-        for part in ring_rectangles(content, style) {
+        for part in style.shadow_rectangles(content) {
             target.fill_rectangle(part, style.glyph(), style.paint());
         }
     }
@@ -593,7 +589,7 @@ type AnchorLayers<'world, 'state> = Query<
 fn plan_popups(
     mut popups: Query<PopupPlanData>,
     mut parser: StyledTextParser,
-    units: CellUnits,
+    units: StackCellUnits,
     areas: StackAreas,
     anchors: AnchorLayers,
     mut missing_anchor_warned: Local<EntityHashSet>,
@@ -742,11 +738,9 @@ pub(super) fn add_popup_support(app: &mut App) {
             (
                 apply_popup_visibility.before(VisibilitySystems::VisibilityPropagate),
                 plan_popups
-                    .after(refresh_grid_cell_sizes)
-                    .after(sync_panel_bounds)
-                    .before(follow_panel_rectangles)
-                    .before(size_panel_layers),
-                draw_popups.after(plan_popups).after(size_panel_layers),
+                    .after(PanelSystems::Bounds)
+                    .before(PanelSystems::Sizing),
+                draw_popups.after(plan_popups).after(PanelSystems::Sizing),
             ),
         );
 }

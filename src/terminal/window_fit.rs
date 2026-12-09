@@ -12,7 +12,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, GridStackCommands,
-    cell_layout::CellUnits,
+    cell_layout::StackCellUnits,
     pixel_fit::{fractional_scale_below_one, largest_whole_scale},
 };
 
@@ -260,7 +260,7 @@ fn fit_stacks_to_window(
     mut stacks: Query<(Entity, &FitToWindow, &mut FitState, &mut Transform), Without<Camera>>,
     cameras: CameraQuery,
     primary_window: Query<Entity, With<PrimaryWindow>>,
-    units: CellUnits,
+    units: StackCellUnits,
     mut ambiguity_warned: Local<bool>,
     mut stacks_warned: Local<EntityHashSet>,
 ) {
