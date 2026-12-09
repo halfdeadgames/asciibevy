@@ -4,9 +4,15 @@
 # (Claude-driven input, screenshots, seed, and time control). The driver stays idle
 # unless a script or port is given: live driving needs `cargo dev -- --drive-port 15702`,
 # and script runs use `cargo dev -- --drive-script tests/drive/<name>.jsonl`.
-# Plain `cargo build --release` never includes it.
+# Plain `cargo build --release` never includes it. The demo app is the
+# asciibevy_demo crate of this workspace.
 [alias]
-dev = "run --features bevy/dynamic_linking,dev_tools,input_driver"
+dev = "run -p asciibevy_demo --features bevy/dynamic_linking,dev_tools,input_driver"
+
+# Cargo runs of the demo read the assets folder at the repository root, not one
+# next to the demo crate.
+[env]
+BEVY_ASSET_ROOT = { value = "", relative = true }
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"

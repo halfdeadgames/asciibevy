@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/asciibevy_demo"]
+# Plain cargo commands in the repository root build, check, and test every crate.
+default-members = [".", "crates/asciibevy_demo"]
+
 [package]
 name = "asciibevy"
 version = "0.1.0"
@@ -5,7 +10,6 @@ edition = "2024"
 
 [dependencies]
 bevy = "0.20.1"
-rand = { version = "0.10.4", features = ["chacha"] }
 # Glyph sheet layout files. Already compiled for Bevy, so no extra build time.
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
@@ -13,20 +17,9 @@ serde = { version = "1", features = ["derive"] }
 swash = "0.2"
 # Terminal column width of a character (wide CJK and emoji take two cells).
 unicode-width = "0.2.3"
-bevy-inspector-egui ={ version = "0.38.0", optional = true }
-# Shared crates (see their READMEs). Cargo.lock pins each commit; run
-# `cargo update -p bevy_save_state -p bevy_input_driver` to take newer pushes.
+# Shared crate (see its README). Cargo.lock pins the commit; run
+# `cargo update -p bevy_save_state` to take newer pushes.
 bevy_save_state = { git = "https://github.com/halfdeadgames/bevy_save_state" }
-bevy_input_driver = { git = "https://github.com/halfdeadgames/bevy_input_driver", optional = true }
-# JSON values for the driver checks and game BRP methods; already built for the driver.
-serde_json = { version = "1", optional = true }
-# Only for the `opengl` feature: Bevy's main crate has no switch for the OpenGL
-# backend, so it is turned on through Bevy's own render crate. Keep this
-# version equal to bevy's, or Cargo builds a second copy of the renderer.
-# Renamed on purpose: Bevy's derive macros (ShaderType, AsBindGroup) write
-# `bevy_render::` paths when a dependency is named exactly `bevy_render`, which
-# breaks every build without this optional crate.
-bevy_render_opengl = { package = "bevy_render", version = "0.20.1", default-features = false, optional = true }
 
 # Light optimizations for local code (fast compile times)
 [profile.dev]
@@ -37,25 +30,11 @@ opt-level = 1
 opt-level = 3
 
 [features]
-# Opt-in so normal builds skip the profiling overhead. Run with: cargo run --features tracy
-tracy = ["bevy/trace_tracy"]
-# Opt-in because egui adds build time. Run with: cargo run --features inspector
-inspector = ["dep:bevy-inspector-egui"]
-# Opt-in so release builds don't ship debug overlays or the asset file watcher.
-# Run with: cargo run --features dev_tools
-dev_tools = [
-    "bevy/bevy_dev_tools",
-    "bevy/render_dev_tools",
-    "bevy/bevy_ui_debug",
-    "bevy/file_watcher",
-]
-# Opt-in so release builds never open the local control port. Lets Claude send
-# input, take screenshots, and control seed and time. Run with: cargo run --features input_driver
-input_driver = ["dep:bevy_input_driver", "dep:serde_json"]
-# Opt-in OpenGL backend, the graphics path phones and browsers use, for testing
-# on desktop. The first build with it recompiles the graphics crates. Run with:
-# WGPU_BACKEND=gl WGPU_SETTINGS_PRIO=webgl2 cargo dev --features opengl
-opengl = ["dep:bevy_render_opengl", "bevy_render_opengl/gles"]
+# Turned on by the demo crate's features of the same names; they only enable
+# test hooks in the library (atlas size overrides read from environment
+# variables, and the hidden `dev` module used by the drive checks).
+dev_tools = []
+input_driver = []
 
 # Bevy-specific lint settings, read by bevy_lint (not plain cargo). The pedantic
 # group is off by default; it gives picky but usually sound Bevy advice.

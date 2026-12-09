@@ -312,16 +312,26 @@ name = "asciibevy"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "bevy_save_state",
+ "ron",
+ "serde",
+ "swash",
+ "unicode-width",
+]
+
+[[package]]
+name = "asciibevy_demo"
+version = "0.1.0"
+dependencies = [
+ "asciibevy",
+ "bevy",
  "bevy-inspector-egui",
  "bevy_input_driver",
  "bevy_render",
  "bevy_save_state",
  "rand",
- "ron",
  "serde",
  "serde_json",
- "swash",
- "unicode-width",
 ]
 
 [[package]]
