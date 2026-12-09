@@ -38,7 +38,8 @@
 //! - The old scene's health bar is gone: with one font and no art layer it had nothing to do in a
 //!   file browser.
 
-use asciibevy::{TweenClock, prelude::*, save_state::SaveStateAppExt};
+use asciibevy::{TweenClock, save_state::SaveStateAppExt};
+use asciibevy_ui::prelude::*;
 use bevy::{
     input::{
         ButtonState,

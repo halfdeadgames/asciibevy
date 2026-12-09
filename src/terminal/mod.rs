@@ -32,14 +32,12 @@ mod layer_bounds;
 mod layer_placement;
 mod layers;
 mod line;
-mod list_view;
 mod map_view;
 mod paged_text;
 mod paint;
 mod panel;
 mod picking;
 mod pixel_fit;
-mod popup;
 mod shadow;
 mod shape;
 mod stack;
@@ -49,9 +47,7 @@ mod subcell;
     reason = "the file is named after the Terminal type it holds"
 )]
 mod terminal;
-mod text_caret;
 mod text_layout;
-mod text_log;
 mod text_markup;
 mod text_overlay;
 mod text_paint;
@@ -105,7 +101,6 @@ pub use layer_bounds::{InPanel, LayerBounds, StackPanels};
 pub use layer_placement::{LayerPlacement, ParallaxCamera};
 pub use layers::LayerOffset;
 pub use line::{DistanceMeasure, LineSteps, line_cells};
-pub use list_view::ListView;
 pub use map_view::{
     CameraSplit, MapView, MapViewWriter, MapViewWriterItem, PendingFill, PendingFills,
     split_camera_position,
@@ -118,7 +113,6 @@ pub use picking::{
     layer_point_from_world,
 };
 pub use pixel_fit::{WholeScaleFit, first_fitting_font, largest_whole_scale};
-pub use popup::Popup;
 pub use shadow::{
     CellSizeMismatch, DropShadowCorners, DropShadowLayer, DropShadowSides, DropShadowStyle,
     DropShadowWriter, DropShadowWriterItem,
@@ -129,12 +123,10 @@ pub use stack::{
 };
 pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
 pub use terminal::Terminal;
-pub use text_caret::TextCaret;
 pub use text_layout::{
     BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
     WrappedLine,
 };
-pub use text_log::TextLog;
 pub use text_markup::{MarkupProblem, MarkupProblemKind, StyledText, StyledTextParser, TextStyles};
 pub use text_overlay::TextOverlay;
 pub use text_paint::{
@@ -153,11 +145,26 @@ pub use wrapped_text::{TextSource, WrappedText, WrappedTextSystems};
 /// Items that this repository's drive checks and its atlas stress demo read. The crate root
 /// re-exports them in the hidden `dev` module only.
 pub(crate) mod dev_support {
+    use bevy::app::App;
+
+    use super::font::GlyphFonts;
+
     #[cfg(feature = "input_driver")]
     pub use super::atlas_upload::{RenderedAtlasState, RenderedAtlasStates, TextureSize};
     #[cfg(feature = "input_driver")]
     pub use super::cell_effects::{CellEffectZoneData, drawn_cells};
     pub use super::font_atlas::{FontAtlas, FontAtlases};
+
+    /// Registers the systems that run without a window or a renderer, for tests of code built on
+    /// the terminal: stack placement, cell sizes, panels, and wrapped text. It also adds the
+    /// resources those systems read.
+    pub fn add_headless_terminal_systems(app: &mut App) {
+        app.init_resource::<GlyphFonts>();
+        super::stack::add_stack_systems(app);
+        super::cell_layout::add_cell_layout_systems(app);
+        super::panel::add_panel_systems(app);
+        super::wrapped_text::add_wrapped_text_systems(app);
+    }
 }
 
 /// A startup schedule that runs once, before every other startup schedule and before the first
@@ -264,9 +271,6 @@ impl Plugin for TerminalPlugin {
         shadow::add_shadow_systems(app);
         window_fit::add_window_fit_systems(app);
         terminal::add_terminal_support(app);
-        list_view::add_list_view_support(app);
-        text_log::add_text_log_support(app);
-        popup::add_popup_support(app);
         app
             // After every drawing system of the frame (commands from Update are applied by now),
             // and before the asset events the renderer extracts are sent.

@@ -1,0 +1,20 @@
+[package]
+name = "asciibevy_ui"
+version = "0.1.0"
+edition = "2024"
+description = "Widgets for asciibevy terminal grids: popups, message logs, list views, and text carets."
+
+[dependencies]
+asciibevy = { path = "../.." }
+bevy = "0.20.1"
+
+[features]
+# Test hooks only, matching the engine's features of the same names, so the
+# workspace's `--features dev_tools,input_driver` runs accept this crate.
+dev_tools = ["asciibevy/dev_tools"]
+input_driver = ["asciibevy/input_driver"]
+
+# Bevy-specific lint settings, read by bevy_lint (not plain cargo). The pedantic
+# group is off by default; it gives picky but usually sound Bevy advice.
+[package.metadata.bevy_lint]
+pedantic = "warn"

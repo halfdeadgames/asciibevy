@@ -1,8 +1,7 @@
 //! The caret and horizontal scroll of a one-line text field.
 
+use asciibevy::{HasWideCharacters, WideCharacters};
 use bevy::prelude::*;
-
-use super::{cell_style::WideCharacters, draw::HasWideCharacters};
 
 /// Where the caret is in a one-line text field, and which part of the text the field shows.
 ///
@@ -21,7 +20,7 @@ use super::{cell_style::WideCharacters, draw::HasWideCharacters};
 /// sideways just far enough to keep the caret inside the field.
 ///
 /// Blinking is not part of the caret. Draw the caret cell and give it
-/// [`CellEffect::blink`](super::CellEffect::blink).
+/// [`CellEffect::blink`](asciibevy::CellEffect::blink).
 ///
 /// ```ignore
 /// let mut caret = TextCaret::new(field_width);
@@ -52,8 +51,8 @@ impl TextCaret {
     }
 
     /// A caret at the start of the text for a field drawn on `grid`, counting cells the way that
-    /// grid does. `grid` is a [`TerminalGrid`](super::TerminalGrid), a
-    /// [`GridCanvas`](super::GridCanvas), or a writer item: anything that is a
+    /// grid does. `grid` is a [`TerminalGrid`](asciibevy::TerminalGrid), a
+    /// [`GridCanvas`](asciibevy::GridCanvas), or a writer item: anything that is a
     /// [`HasWideCharacters`]. This is the usual way to build a caret, so the setting is never typed
     /// twice.
     ///
@@ -249,7 +248,7 @@ mod tests {
 
     #[test]
     fn for_grid_copies_the_wide_character_setting() {
-        use crate::terminal::grid::{Cell, GridCanvas};
+        use asciibevy::prelude::{Cell, GridCanvas};
 
         let plain = GridCanvas::new(4, 1, Cell::default());
         let two_cells =

@@ -199,12 +199,32 @@ impl WrappedText {
 
     /// Draws the last wrapped line on the bottom content row, with blank rows above short text and
     /// the oldest lines hidden off the top of long text. The anchor is applied in the draw pass, so
-    /// it never lags a text change, unlike [`scroll_to_end`](Self::scroll_to_end).
-    pub(crate) fn set_anchored_to_bottom(&mut self, anchored: bool) {
+    /// it never lags a text change, unlike [`scroll_to_end`](Self::scroll_to_end). While anchored,
+    /// the first line set by [`set_first_line`](Self::set_first_line) is not used.
+    ///
+    /// ```ignore
+    /// // A chat box that reads from the bottom up, like a message log.
+    /// commands.spawn((WrappedText::new(chat).with_anchored_to_bottom(true), grid));
+    /// ```
+    pub fn set_anchored_to_bottom(&mut self, anchored: bool) {
         if self.anchored_to_bottom != anchored {
             self.anchored_to_bottom = anchored;
             self.needs_draw = true;
         }
+    }
+
+    /// This text drawn from the bottom content row up, as
+    /// [`set_anchored_to_bottom`](Self::set_anchored_to_bottom) describes.
+    #[must_use]
+    pub fn with_anchored_to_bottom(mut self, anchored: bool) -> Self {
+        self.set_anchored_to_bottom(anchored);
+        self
+    }
+
+    /// Whether the last wrapped line is drawn on the bottom content row.
+    #[must_use]
+    pub fn anchored_to_bottom(&self) -> bool {
+        self.anchored_to_bottom
     }
 
     /// This text with `rules` instead of the fill rules.

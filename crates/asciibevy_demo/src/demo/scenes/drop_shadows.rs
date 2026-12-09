@@ -11,9 +11,8 @@
 //! Mocks caller tasks R2 (a popup with a drop shadow reports the result of an attack) and T2 (a
 //! confirm dialog with a shadow in a settings form).
 
-use asciibevy::{
-    DropShadowCorners, DropShadowSides, DropShadowStyle, prelude::*, save_state::SaveStateAppExt,
-};
+use asciibevy::{DropShadowCorners, DropShadowSides, DropShadowStyle, save_state::SaveStateAppExt};
+use asciibevy_ui::prelude::*;
 use bevy::{
     ecs::reflect::ReflectComponent, input::common_conditions::input_just_pressed, prelude::*,
 };

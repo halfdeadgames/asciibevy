@@ -13,7 +13,8 @@
 //!   set on it because the `Terminal` gives its panels its own font.
 //! - `FitToWindow` scales and centers the terminal, because the demo app owns the camera.
 
-use asciibevy::{prelude::*, save_state::SaveStateAppExt};
+use asciibevy::save_state::SaveStateAppExt;
+use asciibevy_ui::prelude::*;
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
 
 use crate::demo::{DemoScene, DemoScreen, DemoScreenContent};

@@ -12,7 +12,8 @@
 //! uses Unifont's 8 by 16 cells with [`WideCharacters::TwoCells`]; the drawing holds only the
 //! frames.
 
-use asciibevy::{TrueTypeEdges, TrueTypeSettings, prelude::*, save_state::SaveStateAppExt};
+use asciibevy::{TrueTypeEdges, TrueTypeSettings, save_state::SaveStateAppExt};
+use asciibevy_ui::prelude::*;
 use bevy::prelude::*;
 
 use crate::demo::{

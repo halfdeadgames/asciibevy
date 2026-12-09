@@ -49,7 +49,8 @@
 //! - `TweenClock` is a root import of `asciibevy`, not in the prelude; the blink zone's clock is
 //!   read from it.
 
-use asciibevy::{TweenClock, prelude::*, save_state::SaveStateAppExt};
+use asciibevy::{TweenClock, save_state::SaveStateAppExt};
+use asciibevy_ui::prelude::*;
 use bevy::prelude::*;
 
 use crate::demo::{DemoScene, DemoScreen, DemoScreenContent};

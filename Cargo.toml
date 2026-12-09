@@ -1,7 +1,7 @@
 [workspace]
-members = ["crates/asciibevy_demo"]
+members = ["crates/asciibevy_ui", "crates/asciibevy_demo"]
 # Plain cargo commands in the repository root build, check, and test every crate.
-default-members = [".", "crates/asciibevy_demo"]
+default-members = [".", "crates/asciibevy_ui", "crates/asciibevy_demo"]
 
 [package]
 name = "asciibevy"

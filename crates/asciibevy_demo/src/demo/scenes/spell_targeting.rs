@@ -51,8 +51,9 @@
 //! - Every goblin takes 6 damage and has 8 hit points, so one fireball wounds and a second kills.
 
 use asciibevy::{
-    CellShape, CenteredShape, DropShadowStyle, ZoneShape, prelude::*, save_state::SaveStateAppExt,
+    CellShape, CenteredShape, DropShadowStyle, ZoneShape, save_state::SaveStateAppExt,
 };
+use asciibevy_ui::prelude::*;
 use bevy::{
     ecs::reflect::{ReflectComponent, ReflectResource},
     prelude::*,

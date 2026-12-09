@@ -8,7 +8,8 @@ mod seeded_random;
 #[cfg(feature = "inspector")]
 mod world_inspector;
 
-use asciibevy::{prelude::*, save_state::SaveStatePlugin};
+use asciibevy::save_state::SaveStatePlugin;
+use asciibevy_ui::{AsciibevyUiPlugin, prelude::*};
 use bevy::prelude::*;
 use demo::DemoPlugin;
 use performance_diagnostics::PerformanceDiagnosticsPlugin;
@@ -22,6 +23,7 @@ fn main() -> AppExit {
         SaveStatePlugin,
         SeededRandomPlugin,
         TerminalPlugin,
+        AsciibevyUiPlugin,
         DemoPlugin,
     ))
     .add_systems(Startup, spawn_camera);

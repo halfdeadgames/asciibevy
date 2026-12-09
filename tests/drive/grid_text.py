@@ -1,6 +1,6 @@
 """Read the running game's terminal grids as text (Python 3 standard library only).
 
-Calls the game's `game/grid_text` remote method (src/drive_checks.rs) on the port the input
+Calls the game's `game/grid_text` remote method (crates/asciibevy_demo/src/drive_checks.rs) on the port the input
 driver opens. The driver opens that port only when asked, so start the game with
 `cargo dev -- --drive-port 15702` (a plain `cargo dev` leaves the driver idle with no port).
 Grids are picked by their `Name` component, such as "Test card" or "Font box".

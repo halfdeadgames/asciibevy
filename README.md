@@ -1,6 +1,20 @@
 # asciibevy
 
-A Bevy 0.20 game drawn as terminal-style grids of glyphs. The grid code lives in `src/terminal/` (`TerminalPlugin`).
+A Bevy 0.20 library for terminal-style grids of glyphs, plus a demo app. The repository is a Cargo workspace with three crates:
+
+- `asciibevy` (the repository root, code in `src/terminal/`): the display engine, with grids, layers, stacks, fonts, drawing, text layout, effects, and picking (`TerminalPlugin`).
+- `asciibevy_ui` (`crates/asciibevy_ui/`): widgets built on the engine: `Popup`, `TextLog`, `ListView`, and `TextCaret` (`AsciibevyUiPlugin`).
+- `asciibevy_demo` (`crates/asciibevy_demo/`): the demo menu app. `cargo dev` runs it.
+
+A program that uses the widgets imports one prelude, which includes the engine's, and adds both plugins:
+
+```rust
+use asciibevy_ui::prelude::*;
+
+App::new().add_plugins((DefaultPlugins, TerminalPlugin, AsciibevyUiPlugin));
+```
+
+A program that needs no widgets depends on `asciibevy` alone and writes `use asciibevy::prelude::*;`.
 
 ## Demo menu
 
@@ -8,9 +22,9 @@ The game opens on a menu of demo categories, drawn with the grid itself. Use Up 
 
 To add a demo:
 
-1. Add a variant to `DemoScene` in `src/demo/menu.rs`, and list it in `DemoScene::ALL`.
+1. Add a variant to `DemoScene` in `crates/asciibevy_demo/src/demo/menu.rs`, and list it in `DemoScene::ALL`.
 2. Add an entry for it to the menu tree (`DEMO_TREE`) in the same file. When a category grows past about 10 entries, split it into sub-categories by adding a `DemoMenu` variant and a submenu entry.
-3. Write the scene in `src/demo/scenes/`, following an existing one. Give it a `register` function that spawns the scene's grids with `spawn_grid` on `OnEnter` and runs its own key systems only in that scene's state. Call it from `src/demo/scenes/mod.rs`.
+3. Write the scene in `crates/asciibevy_demo/src/demo/scenes/`, following an existing one. Give it a `register` function that spawns the scene's grids with `spawn_grid` on `OnEnter` and runs its own key systems only in that scene's state. Call it from `scenes/mod.rs` in the same folder. A scene that shows widgets imports `asciibevy_ui::prelude::*`.
 4. Add a drive script in `tests/drive/` that opens the scene with key presses and checks its text. If the menu order changes, update the key presses in the existing scripts.
 
 ## Fonts

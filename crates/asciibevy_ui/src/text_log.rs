@@ -2,17 +2,15 @@
 
 use std::collections::VecDeque;
 
+use asciibevy::{WrappedTextSystems, prelude::*, save_state::SaveStateAppExt};
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
-use bevy_save_state::SaveStateAppExt;
-
-use super::{StyledText, StyledTextParser, WrappedText, WrappedTextSystems};
 
 /// The last messages of a game, drawn newest at the bottom of its layer, with old rows scrolling
 /// off the top.
 ///
-/// Put it on a text layer (a grid, usually with a [`Panel`](super::Panel)). It requires a
+/// Put it on a text layer (a grid, usually with a [`Panel`]). It requires a
 /// [`WrappedText`], which it fills with one message per line, so messages wrap at the layer's
-/// width, use the game's [`TextStyles`](super::TextStyles) markup, and sit on the bottom content
+/// width, use the game's [`TextStyles`] markup, and sit on the bottom content
 /// row (inside the frame of a framed panel). While the messages need fewer rows than fit, blank
 /// rows stay above them; when long messages wrap to more rows than fit, the oldest rows are hidden.
 /// Do not set the text of that `WrappedText` yourself: the log replaces it whenever the messages
@@ -22,7 +20,7 @@ use super::{StyledText, StyledTextParser, WrappedText, WrappedTextSystems};
 /// Each message is parsed on its own, so a tag left open in one message does not color the next.
 ///
 /// The log owns its layer's drawing and always draws bottom-anchored. Do not combine it with
-/// [`PagedText`](super::PagedText), `first_line` scrolling, or a typewriter reveal on the same
+/// [`PagedText`], `first_line` scrolling, or a typewriter reveal on the same
 /// entity: the anchor ignores the first line, and the other two set the text or the first line
 /// themselves.
 ///
@@ -124,10 +122,11 @@ impl TextLog {
 /// and so is every log when the game's `TextStyles` change. Each message is parsed on its own, so
 /// a tag left open in one message never colors the next.
 fn fill_wrapped_text_from_logs(
+    styles: Res<TextStyles>,
     mut parser: StyledTextParser,
     mut logs: Query<(Ref<TextLog>, &mut WrappedText)>,
 ) {
-    let restyled = parser.styles_changed();
+    let restyled = styles.is_changed();
     for (log, mut wrapped) in &mut logs {
         if !(restyled || log.is_changed() || wrapped.is_added()) {
             continue;
@@ -154,15 +153,13 @@ pub(super) fn add_text_log_support(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use asciibevy::dev::add_headless_terminal_systems;
+
     use super::*;
-    use crate::terminal::{
-        Cell, CellRectangle, GridCanvas, LineStyle, Panel, TerminalGrid,
-        wrapped_text::add_wrapped_text_systems,
-    };
 
     fn app_with_log(columns: u32, rows: u32, log: TextLog) -> (App, Entity) {
         let mut app = App::new();
-        add_wrapped_text_systems(&mut app);
+        add_headless_terminal_systems(&mut app);
         add_text_log_support(&mut app);
         let canvas = GridCanvas::new(columns, rows, Cell::default());
         let layer = app
@@ -279,7 +276,7 @@ mod tests {
     fn it_works_inside_a_frame() {
         let panel = Panel::new(CellRectangle::new(0, 0, 7, 4)).with_frame(LineStyle::Single);
         let mut app = App::new();
-        add_wrapped_text_systems(&mut app);
+        add_headless_terminal_systems(&mut app);
         add_text_log_support(&mut app);
         let canvas = GridCanvas::new(7, 4, Cell::default());
         let layer = app

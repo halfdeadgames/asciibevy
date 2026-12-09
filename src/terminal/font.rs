@@ -417,9 +417,8 @@ impl GlyphFonts {
         self.load_errors.iter()
     }
 
-    /// Adds a font with only a cell size, so tests in other modules can look sizes up without
-    /// loading real fonts.
-    #[cfg(test)]
+    /// Adds a font with only a cell size, so tests in other modules (and in the widget crate,
+    /// through the hidden `dev` module) can look sizes up without loading real fonts.
     pub(crate) fn insert_for_test(&mut self, font: GridFont, cell_size: UVec2) {
         self.pending.remove(&font);
         self.fonts

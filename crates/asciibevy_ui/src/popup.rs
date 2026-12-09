@@ -6,18 +6,13 @@
 //! layer has to be set up, and a shadow goes away with its popup while the shadows of other popups
 //! stay.
 
+use asciibevy::{
+    DropShadowSides, DropShadowStyle, WrapAffinity, prelude::*, save_state::SaveStateAppExt,
+};
 use bevy::{
     camera::visibility::VisibilitySystems,
     ecs::{entity::EntityHashSet, reflect::ReflectComponent, system::SystemParam},
     prelude::*,
-};
-use bevy_save_state::SaveStateAppExt;
-
-use super::{
-    CellPaint, CellRectangle, DrawTarget, DropShadowSides, DropShadowStyle, GridCellSize,
-    GridStack, GridWriter, LayerBounds, LineStyle, OverlayLayer, Panel, StyledText,
-    StyledTextParser, TerminalGrid, WideCharacters, WrapLayout, WrapRules,
-    cell_layout::StackCellUnits, panel::PanelSystems,
 };
 
 /// The width a popup wraps at when the caller gives none, in columns of the popup's own font.
@@ -28,15 +23,15 @@ const BACKGROUND: Color = Color::srgb(0.07, 0.07, 0.12);
 
 /// A box of text that sits over a terminal: a tooltip, a result message, or a notice.
 ///
-/// Spawn it as a layer of a [`Terminal`](super::Terminal) or any other [`GridStack`], with
+/// Spawn it as a layer of a [`Terminal`] or any other [`GridStack`], with
 /// `ChildOf(stack)`. It sizes its rectangle to its text, draws a filled box with the text on it,
 /// and by default sits in the middle of the stack's area. The stack's area is the stack's own grid
 /// (a terminal's base grid) or else its bottom layer's grid. Spawning it last puts it above the
 /// layers already there.
 ///
-/// The text is markup like [`WrappedText`](super::WrappedText), parsed with the game's
-/// [`TextStyles`](super::TextStyles); text you did not write goes through
-/// [`StyledText::escape`](super::StyledText::escape). It wraps at
+/// The text is markup like [`WrappedText`], parsed with the game's
+/// [`TextStyles`]; text you did not write goes through
+/// [`StyledText::escape`]. It wraps at
 /// [`with_maximum_width`](Self::with_maximum_width) columns of the popup's font, and the box is as
 /// wide as its longest line. By default the box has no frame, no shadow, and no lifetime. It shows
 /// text only: buttons and inputs belong to a widget library.
@@ -73,8 +68,8 @@ const BACKGROUND: Color = Color::srgb(0.07, 0.07, 0.12);
 ///
 /// # Font
 ///
-/// The popup uses its own [`GridFont`](super::GridFont) when you add one, else the font of the
-/// stack's [`StackCellFont`](super::StackCellFont). Its rectangle counts whole cells of the stack
+/// The popup uses its own [`GridFont`] when you add one, else the font of the
+/// stack's [`StackCellFont`]. Its rectangle counts whole cells of the stack
 /// (the stack's unit), so a popup in a finer font is rounded up to a whole stack cell on the right
 /// and at the bottom, and the fill covers that rounding.
 ///
@@ -109,7 +104,7 @@ pub struct Popup {
 }
 
 impl Popup {
-    /// A popup that shows `text`, markup like [`WrappedText`](super::WrappedText), centered in
+    /// A popup that shows `text`, markup like [`WrappedText`], centered in
     /// its stack's area. It wraps at 40 columns of its font, with no frame, no shadow, and no
     /// lifetime.
     ///
@@ -176,7 +171,7 @@ impl Popup {
 
     /// This popup despawning itself `seconds` of game time after it was spawned. A time that is
     /// negative or not finite counts as 0: the popup goes on the first frame, like
-    /// [`CellEffectZone::with_lifetime_seconds`](super::CellEffectZone::with_lifetime_seconds).
+    /// [`CellEffectZone::with_lifetime_seconds`].
     /// The lifetime counts [`Time`] of the `Update` schedule, which is virtual time, so a paused
     /// game keeps the popup. Showing a hidden popup again does not restart it.
     ///
@@ -191,12 +186,12 @@ impl Popup {
 
     /// This popup placed next to `cell` of `layer`, with `cell` counted in the cells of that layer
     /// as they are shown on screen (x right, y down from the layer's top-left cell). On a map that
-    /// scrolls, pass the screen cell (what [`HoveredCell`](super::HoveredCell) reports), not the
+    /// scrolls, pass the screen cell (what [`HoveredCell`] reports), not the
     /// world cell. By default the popup's top-left corner is at the bottom-right corner of
     /// the cell, so it sits to the right of and below it; where that would leave the stack's area,
     /// it flips to the left of or above the cell, and finally stays inside the area. The caller
     /// does no cell math, even when the layer and the popup use different fonts. The layer's own
-    /// panel position counts; a layer that scrolls its cells ([`LayerOffset`](super::LayerOffset)
+    /// panel position counts; a layer that scrolls its cells ([`LayerOffset`]
     /// or a map view) is not followed.
     ///
     /// ```ignore
@@ -365,18 +360,16 @@ fn wrap_width_for(maximum_width: u32, has_frame: bool, area_columns: Option<u32>
 
 /// The size of a laid-out text in cells: its widest line and its line count.
 fn measure(layout: &WrapLayout) -> UVec2 {
-    let wide_characters = layout.wide_characters();
-    let text = layout.text();
     let width = layout
         .lines()
         .map(|line| {
-            // The layout made these offsets from this text, so they are always valid.
-            let content = text.get(line.start..line.end).unwrap_or_default();
-            let cells = wide_characters.text_cells(content) + usize::from(line.hyphenated);
-            let indent = u32::try_from(line.start_column).unwrap_or(0);
-            u32::try_from(cells)
-                .unwrap_or(u32::MAX)
-                .saturating_add(indent)
+            // The column after a line's content is its indent plus the cells its content takes.
+            let content_end = layout
+                .column_of_index(line.end, WrapAffinity::LineEnd)
+                .unwrap_or(0);
+            u32::try_from(content_end)
+                .unwrap_or(0)
+                .saturating_add(u32::from(line.hyphenated))
         })
         .max()
         .unwrap_or(0);
@@ -581,6 +574,13 @@ type AnchorLayers<'world, 'state> = Query<
     (With<TerminalGrid>, Without<Popup>),
 >;
 
+/// The popups already warned about, so each problem is logged once until it is fixed.
+#[derive(Default)]
+struct PopupPlanWarnings {
+    missing_anchor: EntityHashSet,
+    outside_stack: EntityHashSet,
+}
+
 /// Sizes every popup's rectangle to its text and shadow, and places it: beside its anchor cell, or
 /// else in the middle of the stack's area. Only a rectangle that differs is written.
 ///
@@ -588,27 +588,29 @@ type AnchorLayers<'world, 'state> = Query<
 /// normal while fonts load.
 fn plan_popups(
     mut popups: Query<PopupPlanData>,
+    styles: Res<TextStyles>,
     mut parser: StyledTextParser,
     units: StackCellUnits,
     areas: StackAreas,
     anchors: AnchorLayers,
-    mut missing_anchor_warned: Local<EntityHashSet>,
-    mut outside_stack_warned: Local<EntityHashSet>,
+    mut warned: Local<PopupPlanWarnings>,
 ) {
-    let restyled = parser.styles_changed();
-    missing_anchor_warned.retain(|&popup| popups.contains(popup));
-    outside_stack_warned.retain(|&popup| popups.contains(popup));
+    let restyled = styles.is_changed();
+    warned
+        .missing_anchor
+        .retain(|&popup| popups.contains(popup));
+    warned.outside_stack.retain(|&popup| popups.contains(popup));
     for (entity, popup, mut layout, mut panel, cell_size, grid, parent) in &mut popups {
         let Some(stack) = parent
             .map(ChildOf::parent)
             .filter(|&parent| areas.is_stack(parent))
         else {
-            if outside_stack_warned.insert(entity) {
+            if warned.outside_stack.insert(entity) {
                 warn!("Popup {entity} is not a child of a GridStack, so it is not placed");
             }
             continue;
         };
-        outside_stack_warned.remove(&entity);
+        warned.outside_stack.remove(&entity);
         let (Some(cell_size), Some(unit)) = (cell_size.get(), units.stack_unit(stack)) else {
             continue;
         };
@@ -627,7 +629,7 @@ fn plan_popups(
             None => centered(size, area),
             Some(anchor) => match anchors.get(anchor) {
                 Ok((anchor_cell_size, anchor_panel, bounds)) => {
-                    missing_anchor_warned.remove(&entity);
+                    warned.missing_anchor.remove(&entity);
                     let Some(anchor_cell_size) = anchor_cell_size.get() else {
                         continue;
                     };
@@ -643,7 +645,7 @@ fn plan_popups(
                     place_beside(cell_corner, anchor_cell_size, size, area, unit)
                 }
                 Err(_) => {
-                    if missing_anchor_warned.insert(entity) {
+                    if warned.missing_anchor.insert(entity) {
                         warn!(
                             "Popup {entity} is placed beside layer {anchor}, which no longer \
                              exists, so it stays where it was"
@@ -732,6 +734,12 @@ pub(super) fn add_popup_support(app: &mut App) {
     app.register_saved_component::<Popup>()
         .register_saved_component::<PopupAge>()
         .register_rebuilt_component::<PopupLayout>()
+        // The engine configures this order too; repeating it keeps popup planning between the
+        // two sets even in an app that sets up the engine's systems some other way.
+        .configure_sets(
+            PostUpdate,
+            PanelSystems::Bounds.before(PanelSystems::Sizing),
+        )
         .add_systems(Update, expire_popups)
         .add_systems(
             PostUpdate,
@@ -749,15 +757,13 @@ pub(super) fn add_popup_support(app: &mut App) {
 mod tests {
     use std::time::Duration;
 
+    use asciibevy::{
+        dev::{add_headless_terminal_systems, insert_test_font},
+        save_state::{SaveStatePlugin, load_from_string, save_to_string},
+    };
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
-    use bevy_save_state::{Saved, load_from_string, save_to_string};
 
     use super::*;
-    use crate::terminal::{
-        Cell, CellEffectRegistry, CellEffects, GlyphFonts, GridCanvas, GridFont, StackCellFont,
-        Terminal, TextStyles, cell_layout::add_cell_layout_systems, panel::add_panel_systems,
-        stack::add_stack_systems,
-    };
 
     const WIDE: GridFont = GridFont::SAIKSISTT_16X16;
     const HALF: GridFont = GridFont::SAIKSISTT_8X16;
@@ -1003,18 +1009,11 @@ mod tests {
 
     fn popup_app() -> App {
         let mut app = App::new();
-        app.init_resource::<GlyphFonts>()
-            .init_resource::<Time>()
-            .init_resource::<TextStyles>()
-            .init_resource::<CellEffectRegistry>()
-            .init_resource::<CellEffects>();
-        add_stack_systems(&mut app);
-        add_cell_layout_systems(&mut app);
-        add_panel_systems(&mut app);
+        app.init_resource::<Time>();
+        add_headless_terminal_systems(&mut app);
         add_popup_support(&mut app);
-        let mut fonts = app.world_mut().resource_mut::<GlyphFonts>();
-        fonts.insert_for_test(WIDE, UVec2::new(16, 16));
-        fonts.insert_for_test(HALF, UVec2::new(8, 16));
+        insert_test_font(&mut app, WIDE, UVec2::new(16, 16));
+        insert_test_font(&mut app, HALF, UVec2::new(8, 16));
         app
     }
 
@@ -1335,9 +1334,11 @@ mod tests {
         settle(&mut app);
         // A marker where the text draws nothing: a redraw would clear it.
         let marker = Cell::new('#', Color::WHITE, Color::NONE);
-        if let Some(mut grid) = app.world_mut().get_mut::<TerminalGrid>(entity) {
-            grid.set(IVec2::new(0, 0), marker);
-        }
+        let mut writers = app.world_mut().query::<GridWriter>();
+        writers
+            .get_mut(app.world_mut(), entity)
+            .expect("the popup has a grid")
+            .set(IVec2::new(0, 0), marker);
         app.world_mut()
             .get_mut::<Popup>(entity)
             .expect("the popup")
@@ -1501,7 +1502,7 @@ mod tests {
     #[test]
     fn a_popup_saves_its_anchor_and_remaps_it_on_load() {
         let mut app = App::new();
-        app.add_plugins(bevy_save_state::SaveStatePlugin)
+        app.add_plugins(SaveStatePlugin)
             .register_saved_component::<Panel>()
             .register_saved_component::<Popup>()
             .register_saved_component::<PopupAge>();
