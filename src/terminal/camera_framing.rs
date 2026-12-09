@@ -3,7 +3,9 @@
 //!
 //! Everything here is pure arithmetic in map pixels, with x to the right and y DOWN. A camera
 //! position means the map pixel shown at the view's TOP-LEFT corner, the same meaning as the
-//! camera position of `MapViewWriterItem::follow_camera` in [`map_view`](super::map_view).
+//! camera position of `MapViewWriterItem::follow_camera` in [`map_view`](super::map_view). A
+//! [`MapView`](super::MapView) with map bounds does the same clamping in whole map cells, so a
+//! caller with cells needs none of this math.
 //!
 //! The view covers `view_pixels / zoom` map pixels. In this project's demo, zoom means the zoom of
 //! a [`LayerPlacement`](super::LayerPlacement) on the map layers, so text layers on top keep their
@@ -21,7 +23,7 @@ use bevy::prelude::*;
 const FALLBACK_ZOOM: f32 = 1.0;
 
 /// Where a map that is smaller than the view sits on one axis.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MapAlignment {
     /// The map touches the view's left or top edge.
     Start,
@@ -176,8 +178,9 @@ fn clean_size(size: Vec2) -> Vec2 {
 }
 
 /// One axis of the framing: clamps `position` into `0..=map - visible` when the map is at least as
-/// large as the visible span, else places the map by `alignment`.
-fn clamp_axis(position: f32, map: f32, visible: f32, alignment: MapAlignment) -> f32 {
+/// large as the visible span, else places the map by `alignment`. A [`MapView`](super::MapView)
+/// with map bounds uses the same rule in map cells.
+pub(super) fn clamp_axis(position: f32, map: f32, visible: f32, alignment: MapAlignment) -> f32 {
     if map >= visible {
         finite_or(position, (map - visible) / 2.0).clamp(0.0, map - visible)
     } else {

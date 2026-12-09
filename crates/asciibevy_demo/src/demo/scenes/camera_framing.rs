@@ -1,22 +1,26 @@
 //! Camera framing on a finite map.
 //!
-//! The arrow keys move a marker (`@`) over a map of 120 by 80 cells. [`MapFraming`] turns the
-//! marker's position into a camera position each frame: the marker stays centered, and the map
+//! The arrow keys move a marker (`@`) over a map of 120 by 80 cells, in map cells. The map layer's
+//! `MapView` has the map's bounds, and `follow_point` keeps the marker centered while the map
 //! edges never show. `+` and `-` zoom in and out by whole numbers (1, 2, and 3) with the
-//! `LayerPlacement` zoom of the map layer, so the text keeps its size. `M` cycles the map: the
-//! large one, then a small map (20 by 10 cells, smaller than the view) aligned to the start, the
-//! center, and the end of the view. The camera position is snapped to whole screen pixels.
+//! `LayerPlacement` zoom of the map layer, so the text keeps its size; the view reads that zoom
+//! itself. `M` cycles the map: the large one, then a small map (20 by 10 cells, smaller than the
+//! view) aligned to the start, the center, and the end of the view, which the scene sets on the
+//! view with `set_map_bounds` and `set_alignment`.
 //!
 //! A layer zoomed past 1 draws farther right and down than the view, so a `LayerBounds` on the map
 //! clips it to the view. The view sits `HOLE_CELLS` cells in from the scene's corner, and the map
 //! and its text are put there by their bounds, so the scene does no pixel math for the layout. A
 //! black frame with a see-through window draws the border box and covers the rest of the screen.
+//! Only the camera readout converts back to map pixels, to print the map pixel at the view's
+//! top-left corner. The view snaps its offset to whole screen pixels at the layer's zoom by
+//! itself, so the scene needs no `snap_to_pixels` call.
 //!
-//! Mocks caller task R1 (a scrolling map window with a text readout).
+//! Mocks caller task R1 (a scrolling map window with a text readout). It differs from the dream
+//! code in that the grid is built by hand and clipped by bounds instead of being a `Panel`,
+//! because the frame and text layers share the view's bounds.
 
-use asciibevy::{
-    MapAlignment, PendingFill, prelude::*, save_state::SaveStateAppExt, snap_to_pixels,
-};
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectResource},
     prelude::*,
@@ -53,8 +57,8 @@ const PANEL_COLUMNS: u32 = 80;
 const PANEL_ROWS: u32 = 45;
 const FRAME_COLOR: Color = Color::srgb(0.6, 0.9, 1.0);
 const PANEL_COLOR: Color = Color::BLACK;
-/// How fast the arrow keys move the marker, in map pixels per second.
-const MARKER_SPEED: f32 = 320.0;
+/// How fast the arrow keys move the marker, in map cells per second.
+const MARKER_SPEED: f32 = 20.0;
 const MINIMUM_ZOOM: u32 = 1;
 const MAXIMUM_ZOOM: u32 = 3;
 const BLANK: Cell = Cell::new(' ', Color::WHITE, Color::BLACK);
@@ -138,10 +142,8 @@ pub struct CameraFramingDemo {
     mode: FramingMode,
     /// The whole-number zoom of the map layer, from 1 to 3.
     zoom: u32,
-    /// The marker's center in map pixels from the map's top-left corner, y down.
+    /// The marker's center in map cells from the map's top-left corner, y down.
     marker_position: Vec2,
-    /// The map pixel at the view's top-left corner, snapped to whole screen pixels.
-    camera_position: Vec2,
     /// The mode the grid cells were last fully drawn for.
     drawn_mode: FramingMode,
     /// The map cell where the grid cells last drew the marker.
@@ -150,12 +152,11 @@ pub struct CameraFramingDemo {
 
 impl Default for CameraFramingDemo {
     fn default() -> Self {
-        let center = (LARGE_MAP_CELLS * 16 / 2).as_vec2();
+        let center = LARGE_MAP_CELLS.as_vec2() / 2.0;
         Self {
             mode: FramingMode::Large,
             zoom: MINIMUM_ZOOM,
             marker_position: center,
-            camera_position: Vec2::ZERO,
             drawn_mode: FramingMode::Large,
             drawn_marker_cell: IVec2::new(60, 40),
         }
@@ -163,21 +164,15 @@ impl Default for CameraFramingDemo {
 }
 
 impl CameraFramingDemo {
-    fn marker_cell(&self, cell_size: UVec2) -> IVec2 {
-        (self.marker_position / cell_size.as_vec2())
-            .floor()
-            .as_ivec2()
+    fn marker_cell(&self) -> IVec2 {
+        self.marker_position.floor().as_ivec2()
     }
+}
 
-    fn framing(&self, cell_size: UVec2) -> MapFraming {
-        let view_cells = UVec2::new(VIEW_COLUMNS, VIEW_ROWS);
-        let alignment = self.mode.alignment();
-        MapFraming::new(
-            (self.mode.map_cells() * cell_size).as_vec2(),
-            (view_cells * cell_size).as_vec2(),
-        )
-        .with_alignment(alignment, alignment)
-    }
+/// The bounds of the map that `mode` shows, in map cells.
+fn map_bounds(mode: FramingMode) -> CellRectangle {
+    let cells = mode.map_cells();
+    CellRectangle::new(0, 0, cells.x, cells.y)
 }
 
 /// Registers the camera framing scene.
@@ -192,9 +187,8 @@ pub fn register(app: &mut App) {
             (
                 step_keys,
                 move_marker,
-                frame_camera,
                 apply_zoom,
-                follow_camera,
+                follow_marker,
                 fill_pending_cells,
                 refresh_cells,
                 write_readout,
@@ -213,6 +207,12 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
     commands.insert_resource(CameraFramingDemo::default());
     let mut placement = LayerPlacement::new();
     placement.set_whole_number_zoom(true);
+    let mode = FramingMode::default();
+    let view = MapView::new(IVec2::ZERO)
+        .with_margin(MARGIN_CELLS)
+        .with_blank(BLANK)
+        .with_map_bounds(map_bounds(mode))
+        .with_alignment(mode.alignment(), mode.alignment());
     commands.spawn((
         Name::new(format!("{NAME} stack")),
         GridStack,
@@ -225,7 +225,7 @@ fn spawn_camera_framing(mut commands: Commands, fonts: Res<GlyphFonts>) -> Resul
                 TerminalGrid::from(GridCanvas::new(GRID_COLUMNS, GRID_ROWS, BLANK)),
                 DRAWING_FONT,
                 CameraFramingGrid,
-                MapView::new(IVec2::ZERO),
+                view,
                 placement,
                 VIEW_BOUNDS,
             ),
@@ -366,31 +366,14 @@ fn arrow_direction(keys: &ButtonInput<KeyCode>) -> Vec2 {
 fn move_marker(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
-    fonts: Res<GlyphFonts>,
     mut demo: ResMut<CameraFramingDemo>,
-) -> Result {
-    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
+) {
     let moved = demo.marker_position + arrow_direction(&keys) * MARKER_SPEED * time.delta_secs();
-    let half_cell = cell_size.as_vec2() / 2.0;
-    let map_pixels = (demo.mode.map_cells() * cell_size).as_vec2();
-    let clamped = moved.clamp(half_cell, map_pixels - half_cell);
+    let half_cell = Vec2::splat(0.5);
+    let clamped = moved.clamp(half_cell, demo.mode.map_cells().as_vec2() - half_cell);
     if clamped != demo.marker_position {
         demo.marker_position = clamped;
     }
-    Ok(())
-}
-
-fn frame_camera(fonts: Res<GlyphFonts>, mut demo: ResMut<CameraFramingDemo>) -> Result {
-    let cell_size = fonts.cell_size(&DRAWING_FONT)?;
-    let zoom = demo.zoom as f32;
-    let target = demo
-        .framing(cell_size)
-        .frame_target(demo.marker_position, zoom);
-    let snapped = snap_to_pixels(target, zoom);
-    if snapped != demo.camera_position {
-        demo.camera_position = snapped;
-    }
-    Ok(())
 }
 
 fn apply_zoom(
@@ -407,33 +390,29 @@ fn apply_zoom(
     Ok(())
 }
 
-fn follow_camera(
+/// Gives the view the bounds and alignment of the current map, and keeps the marker centered.
+fn follow_marker(
     demo: Res<CameraFramingDemo>,
     mut views: Query<MapViewWriter, With<CameraFramingGrid>>,
 ) -> Result {
     let Some(mut view) = present(views.single_mut())? else {
         return Ok(());
     };
-    view.follow_camera(demo.camera_position, MARGIN_CELLS, BLANK);
+    view.set_map_bounds(Some(map_bounds(demo.mode)));
+    view.set_alignment(demo.mode.alignment(), demo.mode.alignment());
+    view.follow_point(demo.marker_position);
     Ok(())
 }
 
 fn fill_pending_cells(
     demo: Res<CameraFramingDemo>,
-    fonts: Res<GlyphFonts>,
     mut views: Query<MapViewWriter, With<CameraFramingGrid>>,
 ) -> Result {
-    let marker_cell = demo.marker_cell(fonts.cell_size(&DRAWING_FONT)?);
+    let marker_cell = demo.marker_cell();
     let Some(mut view) = present(views.single_mut())? else {
         return Ok(());
     };
-    for PendingFill {
-        grid_cell,
-        map_cell,
-    } in view.drain_pending()
-    {
-        view.set(grid_cell, framing_cell(demo.mode, marker_cell, map_cell));
-    }
+    view.fill_pending(|map_cell| framing_cell(demo.mode, marker_cell, map_cell));
     Ok(())
 }
 
@@ -444,14 +423,13 @@ fn fill_pending_cells(
     reason = "a ParamSet of a read and a write query on the same grid reads clearest inline"
 )]
 fn refresh_cells(
-    fonts: Res<GlyphFonts>,
     mut demo: ResMut<CameraFramingDemo>,
     mut views: ParamSet<(
         Query<&MapView, With<CameraFramingGrid>>,
         Query<MapViewWriter, With<CameraFramingGrid>>,
     )>,
 ) -> Result {
-    let marker_cell = demo.marker_cell(fonts.cell_size(&DRAWING_FONT)?);
+    let marker_cell = demo.marker_cell();
     if demo.drawn_mode == demo.mode && demo.drawn_marker_cell == marker_cell {
         return Ok(());
     }
@@ -485,29 +463,41 @@ fn refresh_cells(
     Ok(())
 }
 
-fn map_text(mode: FramingMode, framing: &MapFraming) -> String {
+fn map_text(mode: FramingMode) -> String {
     let cells = mode.map_cells();
     format!(
         "Map {} {}x{} cells  Alignment {:?} {:?}",
         mode.label(),
         cells.x,
         cells.y,
-        framing.horizontal_alignment(),
-        framing.vertical_alignment()
+        mode.alignment(),
+        mode.alignment()
     )
+}
+
+/// The map pixel at the view's top-left corner. The view's origin includes its margin, and the
+/// layer offset slides the grid back by the leftover and the margin, so the corner is the origin
+/// in pixels minus the offset.
+fn camera_pixels(view: &MapView, offset: &LayerOffset, cell_size: UVec2) -> Vec2 {
+    view.origin().as_vec2() * cell_size.as_vec2() - offset.pixels()
 }
 
 fn write_readout(
     demo: Res<CameraFramingDemo>,
     fonts: Res<GlyphFonts>,
+    views: Query<(&MapView, &LayerOffset), With<CameraFramingGrid>>,
     mut text_layers: Query<GridWriter, With<CameraFramingText>>,
 ) -> Result {
     let cell_size = fonts.cell_size(&DRAWING_FONT)?;
     let Some(mut text_layer) = present(text_layers.single_mut())? else {
         return Ok(());
     };
+    let Some((view, offset)) = present(views.single())? else {
+        return Ok(());
+    };
     let width = text_layer.width();
-    let marker_cell = demo.marker_cell(cell_size);
+    let marker_cell = demo.marker_cell();
+    let camera = camera_pixels(view, offset, cell_size);
     let lines = [
         (
             MARKER_ROW,
@@ -515,13 +505,10 @@ fn write_readout(
         ),
         (
             CAMERA_ROW,
-            format!(
-                "Camera {:.1},{:.1}",
-                demo.camera_position.x, demo.camera_position.y
-            ),
+            format!("Camera {:.1},{:.1}", camera.x, camera.y),
         ),
         (ZOOM_ROW, format!("Zoom {}", demo.zoom)),
-        (MAP_ROW, map_text(demo.mode, &demo.framing(cell_size))),
+        (MAP_ROW, map_text(demo.mode)),
     ];
     for (row, line) in lines {
         text_layer.write_truncated_text(
@@ -579,8 +566,18 @@ mod tests {
         const { assert!(HELP_ROW < TEXT_ROWS.cast_signed()) };
         let demo = CameraFramingDemo::default();
         assert_eq!(
-            map_text(demo.mode, &demo.framing(UVec2::splat(16))),
+            map_text(demo.mode),
             "Map large 120x80 cells  Alignment Center Center"
+        );
+    }
+
+    #[test]
+    fn the_marker_starts_in_the_middle_of_the_large_map() {
+        let demo = CameraFramingDemo::default();
+        assert_eq!(demo.marker_cell(), IVec2::new(60, 40));
+        assert_eq!(
+            map_bounds(FramingMode::SmallEnd),
+            CellRectangle::new(0, 0, 20, 10)
         );
     }
 }

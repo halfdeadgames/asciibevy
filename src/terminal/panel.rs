@@ -264,6 +264,8 @@ type PanelLayerData = (
     &'static mut DirtyCells,
     Option<&'static GridFont>,
     Option<&'static ChildOf>,
+    Option<&'static super::MapView>,
+    Option<&'static mut super::PendingFills>,
 );
 
 /// Sizes the grid of every panel layer to its rectangle, and gives a layer without a font the
@@ -278,7 +280,9 @@ pub(super) fn size_panel_layers(
     mut warned: Local<EntityHashSet>,
 ) {
     warned.retain(|&layer| layers.contains(layer));
-    for (layer, panel, mut grid, mut dirty_cells, own_font, parent) in &mut layers {
+    for (layer, panel, mut grid, mut dirty_cells, own_font, parent, map_view, mut pending) in
+        &mut layers
+    {
         let stack_font = parent
             .and_then(|parent| stack_fonts.get(parent.parent()).ok())
             .map(StackCellFont::font);
@@ -321,10 +325,17 @@ pub(super) fn size_panel_layers(
             continue;
         };
         warned.remove(&layer);
-        let size = panel_grid_size(unit, layer_cell_size, panel.rectangle());
+        let mut size = panel_grid_size(unit, layer_cell_size, panel.rectangle());
+        // A map view needs its margin cells on every side of the rectangle.
+        if let Some(map_view) = map_view {
+            size = size.saturating_add(UVec2::splat(map_view.margin().saturating_mul(2)));
+        }
         if size.x != grid.width() || size.y != grid.height() {
             grid.resize_shifted(size.x, size.y, IVec2::ZERO, Cell::default());
             dirty_cells.mark_all();
+            if let Some(pending) = pending.as_mut() {
+                pending.mark_all();
+            }
         }
     }
 }

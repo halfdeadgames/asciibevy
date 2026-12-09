@@ -5,8 +5,9 @@
 //!
 //! Each labeled block shows one built-in effect on its own shape (a rectangle, an oval, a one-row
 //! line, a diamond, or a circle). One circle stacks two effects, and one block is anchored to map
-//! cells: the grid layer has a map view, and Left and Right move that view so the block's wave
-//! stays on the same map cells while the pattern under it scrolls. Below the "About" words, four
+//! cells: the grid layer has a map view, and Left and Right move that view with
+//! `MapViewWriter::set_origin_in_place` (the art is fixed, so no cells scroll) so the block's wave
+//! stays on the same map cells while the pattern under it is redrawn. Below the "About" words, four
 //! cells around an `@` pulse their background and the `@` itself runs a rainbow on its glyph; those
 //! cells carry an effect id from the [`CellEffects`] store.
 //!
@@ -429,32 +430,22 @@ fn seek_forward(
     seek_by(clocks.reborrow(), effects, SEEK_STEP_SECONDS)
 }
 
-/// Replaces the view with one moved by `step` columns. The layer's cells stay where they are, and
-/// [`redraw_map_block`] writes the map block's pattern for the new origin.
-fn scroll_map_by(
-    mut commands: Commands,
-    views: &Query<(Entity, &MapView), With<TerminalGrid>>,
-    step: i32,
-) -> Result {
-    let (entity, view) = views.single()?;
+/// Moves the view by `step` columns without scrolling the layer's cells (they are fixed art), and
+/// [`redraw_map_block`] writes the map block's pattern for the new origin. The writer's change
+/// flags the `MapView`, which is what `redraw_map_block` filters on.
+fn scroll_map_by(views: &mut Query<MapViewWriter>, step: i32) -> Result {
+    let mut view = views.single_mut()?;
     let origin = view.origin();
-    let moved = IVec2::new(origin.x.saturating_add(step), origin.y);
-    commands.entity(entity).insert(MapView::new(moved));
+    view.set_origin_in_place(IVec2::new(origin.x.saturating_add(step), origin.y));
     Ok(())
 }
 
-fn scroll_map_left(
-    mut commands: Commands,
-    views: Query<(Entity, &MapView), With<TerminalGrid>>,
-) -> Result {
-    scroll_map_by(commands.reborrow(), &views, -1)
+fn scroll_map_left(mut views: Query<MapViewWriter>) -> Result {
+    scroll_map_by(&mut views, -1)
 }
 
-fn scroll_map_right(
-    mut commands: Commands,
-    views: Query<(Entity, &MapView), With<TerminalGrid>>,
-) -> Result {
-    scroll_map_by(commands.reborrow(), &views, 1)
+fn scroll_map_right(mut views: Query<MapViewWriter>) -> Result {
+    scroll_map_by(&mut views, 1)
 }
 
 fn redraw_map_block(mut grids: Query<(&MapView, GridWriter), Changed<MapView>>) -> Result {

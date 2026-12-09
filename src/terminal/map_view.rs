@@ -12,43 +12,167 @@
 //! cells waiting for a redraw on the GPU. Writing a cell through the writer adds it to the
 //! redraw list and leaves the fill list alone; draining the fill list leaves the redraw list alone.
 //!
-//! For smooth movement, [`MapViewWriterItem::follow_camera`] splits a camera position in pixels
-//! into whole cells for the origin and a leftover for the layer's [`LayerOffset`].
+//! A roguelike's map window follows the player and fills what scrolled into view, without any
+//! pixel math:
+//!
+//! ```ignore
+//! screen.push_layer((Panel::new(CellRectangle::new(0, 0, 60, 40)), MapView::new(IVec2::ZERO)));
+//!
+//! fn draw_map(player: Res<Player>, dungeon: Res<Dungeon>, mut view: Single<MapViewWriter>) {
+//!     view.follow_cell(player.cell);
+//!     view.fill_pending(|map_cell| dungeon.cell(map_cell));
+//! }
+//! ```
+//!
+//! [`MapViewWriterItem::follow_cell`] and [`MapViewWriterItem::follow_point`] center a map cell or
+//! a map point (a fraction scrolls smoothly) in the visible area, which is the grid minus the
+//! view's margin on every side (divided by the layer's [`LayerPlacement`] zoom). A view with map
+//! bounds ([`MapView::with_map_bounds`]) keeps the edges of a finite map out of view. For a camera
+//! in pixels, [`MapViewWriterItem::follow_camera`] splits the position into whole cells for the
+//! origin and a leftover for the layer's [`LayerOffset`].
 
 use std::ops::Range;
 
 use bevy::{
-    ecs::{query::QueryData, reflect::ReflectComponent},
+    ecs::{entity::EntityHashSet, query::QueryData, reflect::ReflectComponent},
     prelude::*,
 };
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
+    camera_framing::{MapAlignment, clamp_axis, snap_to_pixels},
     cell_layout::GridCellSize,
     cell_style::WideCharacters,
     draw::{CellRectangle, DrawTarget, HasWideCharacters, cell_position, sealed},
     grid::{Cell, CellEdit, DirtyCells, GridError, TerminalGrid},
+    layer_placement::LayerPlacement,
     layers::{self, LayerOffset},
 };
+
+/// The extra cells a [`MapView`] grid has on every side unless [`MapView::with_margin`] says
+/// otherwise.
+const DEFAULT_MARGIN_CELLS: u32 = 1;
 
 /// The window of a grid layer onto a map: the map cell shown at grid cell 0, 0.
 ///
 /// Map cells are `IVec2`s with y growing downward; negative coordinates are fine. The origin is
-/// private so only [`MapViewWriterItem::set_origin`] and
-/// [`MapViewWriterItem::follow_camera`] change it, which keeps the grid's contents and the list
-/// of cells to fill in step with it. Adding a `MapView` adds [`PendingFills`] (every cell pending,
-/// so the first fill covers the whole grid) and a [`LayerOffset`] of zero.
-#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// private so only [`MapViewWriterItem::set_origin`] and the follow methods change it, which keeps
+/// the grid's contents and the list of cells to fill in step with it. Adding a `MapView` adds
+/// [`PendingFills`] (every cell pending, so the first fill covers the whole grid) and a
+/// [`LayerOffset`] of zero.
+///
+/// The margin is the number of extra grid cells on every side of the visible area. The sub-cell
+/// offset of a smooth follow slides these cells in and out of view, so the grid must be
+/// `2 * margin` cells larger than the visible area on each axis. A layer that is also a
+/// [`Panel`](super::Panel) gets exactly that size from the panel sizing.
+///
+/// ```ignore
+/// MapView::new(IVec2::ZERO)
+///     .with_margin(1)
+///     .with_blank(Cell::new(' ', Color::WHITE, Color::BLACK))
+///     .with_map_bounds(CellRectangle::new(0, 0, 120, 80))
+///     .with_alignment(MapAlignment::Center, MapAlignment::Center)
+/// ```
+#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq)]
 #[reflect(Component, Default)]
 #[require(PendingFills, LayerOffset)]
 pub struct MapView {
     origin: IVec2,
+    #[reflect(default = "default_margin_cells")]
+    margin: u32,
+    #[reflect(default)]
+    blank: Cell,
+    #[reflect(default)]
+    map_bounds: Option<CellRectangle>,
+    #[reflect(default)]
+    horizontal_alignment: MapAlignment,
+    #[reflect(default)]
+    vertical_alignment: MapAlignment,
+}
+
+const fn default_margin_cells() -> u32 {
+    DEFAULT_MARGIN_CELLS
+}
+
+impl Default for MapView {
+    fn default() -> Self {
+        Self::new(IVec2::ZERO)
+    }
 }
 
 impl MapView {
-    /// A view whose grid cell 0, 0 shows the map cell `origin`.
+    /// A view whose grid cell 0, 0 shows the map cell `origin`, with a margin of 1 cell, the
+    /// default [`Cell`] as the blank, and no map bounds.
     pub const fn new(origin: IVec2) -> Self {
-        Self { origin }
+        Self {
+            origin,
+            margin: DEFAULT_MARGIN_CELLS,
+            blank: Cell::new(' ', Color::WHITE, Color::BLACK),
+            map_bounds: None,
+            horizontal_alignment: MapAlignment::Center,
+            vertical_alignment: MapAlignment::Center,
+        }
+    }
+
+    /// This view with `margin` extra grid cells on every side of the visible area.
+    #[must_use]
+    pub const fn with_margin(mut self, margin: u32) -> Self {
+        self.margin = margin;
+        self
+    }
+
+    /// This view with `blank` as the cell that scrolling leaves in the cells it uncovers, until
+    /// the game fills them.
+    #[must_use]
+    pub const fn with_blank(mut self, blank: Cell) -> Self {
+        self.blank = blank;
+        self
+    }
+
+    /// This view for a finite map of `bounds` (in map cells): following keeps the map's edges out
+    /// of view, and a map smaller than the visible area sits as the alignment says.
+    #[must_use]
+    pub const fn with_map_bounds(mut self, bounds: CellRectangle) -> Self {
+        self.map_bounds = Some(bounds);
+        self
+    }
+
+    /// This view with the alignment of a map smaller than the visible area on each axis. It
+    /// matters only with map bounds. The default is [`MapAlignment::Center`] on both.
+    #[must_use]
+    pub const fn with_alignment(
+        mut self,
+        horizontal: MapAlignment,
+        vertical: MapAlignment,
+    ) -> Self {
+        self.horizontal_alignment = horizontal;
+        self.vertical_alignment = vertical;
+        self
+    }
+
+    /// The extra grid cells on every side of the visible area.
+    pub const fn margin(&self) -> u32 {
+        self.margin
+    }
+
+    /// The cell that scrolling leaves in uncovered cells.
+    pub const fn blank(&self) -> Cell {
+        self.blank
+    }
+
+    /// The bounds of the finite map in map cells, or `None` for an endless map.
+    pub const fn map_bounds(&self) -> Option<CellRectangle> {
+        self.map_bounds
+    }
+
+    /// How a map narrower than the visible area sits horizontally.
+    pub const fn horizontal_alignment(&self) -> MapAlignment {
+        self.horizontal_alignment
+    }
+
+    /// How a map shorter than the visible area sits vertically.
+    pub const fn vertical_alignment(&self) -> MapAlignment {
+        self.vertical_alignment
     }
 
     /// The map cell shown at grid cell 0, 0.
@@ -104,7 +228,7 @@ impl PendingFills {
         }
     }
 
-    fn mark_all(&mut self) {
+    pub(super) fn mark_all(&mut self) {
         self.cells = PendingFillCells::All;
     }
 
@@ -156,6 +280,11 @@ impl PendingFills {
 ///
 /// It edits the grid like [`GridWriter`](super::GridWriter) does, recording changed cells for
 /// redrawing, and implements [`DrawTarget`], so the drawing helpers work on it too.
+///
+/// It reads the layer's [`LayerPlacement`](super::LayerPlacement) (for the zoom that following
+/// uses), so one system cannot hold it together with a `Query<&mut LayerPlacement>` over the same
+/// layers: Bevy reports a query conflict. Change the zoom in a separate system ordered before the
+/// one that follows.
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub struct MapViewWriter {
@@ -165,9 +294,15 @@ pub struct MapViewWriter {
     grid: &'static mut TerminalGrid,
     dirty_cells: &'static mut DirtyCells,
     cell_size: &'static GridCellSize,
+    placement: Option<&'static LayerPlacement>,
 }
 
 impl MapViewWriterItem<'_, '_> {
+    /// The map cell shown at grid cell 0, 0.
+    pub fn origin(&self) -> IVec2 {
+        self.view.origin
+    }
+
     /// Width in cells.
     pub fn width(&self) -> u32 {
         self.grid.width()
@@ -265,12 +400,13 @@ impl MapViewWriterItem<'_, '_> {
     /// Moves the window so grid cell 0, 0 shows `new_origin`.
     ///
     /// The cells that stay in view move with [`DrawTarget::scroll`] (by the old origin minus the
-    /// new one) and the cells the move uncovers get `fill` and are marked as needing a fill from
-    /// the map. A move of at least the grid's width or height in one direction replaces
+    /// new one) and the cells the move uncovers get the view's blank cell
+    /// ([`MapView::with_blank`]) and are marked as needing a fill from the map. A move of at least the grid's width or height in one direction replaces
     /// everything, so every cell is marked. Cells that were already waiting for a fill move with
     /// the contents, so several moves in a row before [`drain_pending`](Self::drain_pending) are
     /// fine. The same origin changes nothing.
-    pub fn set_origin(&mut self, new_origin: IVec2, fill: Cell) {
+    pub fn set_origin(&mut self, new_origin: IVec2) {
+        let fill = self.view.blank;
         let old_origin = self.view.origin;
         if new_origin == old_origin {
             return;
@@ -298,6 +434,25 @@ impl MapViewWriterItem<'_, '_> {
                     self.pending.mark(cell_position(x, y), cell_count);
                 }
             }
+        }
+    }
+
+    /// Changes the origin without scrolling the cells, without marking any cell as needing a fill,
+    /// and without touching the layer's [`LayerOffset`]. The cells stay exactly where they are and
+    /// now show the map cells of the new origin.
+    ///
+    /// Use this when you redraw the layer yourself, for example fixed art with a map block that
+    /// you write again for the new origin. [`set_origin`](Self::set_origin) is the opposite: it
+    /// scrolls the cells that stay in view, blanks the uncovered ones, and marks them to be filled.
+    /// The writer's mutable access flags the [`MapView`] as changed, so a system using
+    /// `Changed<MapView>` sees the move.
+    ///
+    /// ```ignore
+    /// view.set_origin_in_place(IVec2::new(10, 4));
+    /// ```
+    pub fn set_origin_in_place(&mut self, new_origin: IVec2) {
+        if self.view.origin != new_origin {
+            self.view.origin = new_origin;
         }
     }
 
@@ -352,6 +507,76 @@ impl MapViewWriterItem<'_, '_> {
             .collect()
     }
 
+    /// Takes the cells that need a fill, empties the list, and writes each one with the cell that
+    /// `content` returns for the map cell it shows now.
+    ///
+    /// ```ignore
+    /// view.fill_pending(|map_cell| dungeon.cell(map_cell));
+    /// ```
+    ///
+    /// `content` runs once per pending cell, row by row from the top, and not at all when nothing
+    /// is pending. This is [`drain_pending`](Self::drain_pending) followed by
+    /// [`set`](Self::set) for each entry.
+    pub fn fill_pending(&mut self, mut content: impl FnMut(IVec2) -> Cell) {
+        for fill in self.drain_pending() {
+            self.set(fill.grid_cell, content(fill.map_cell));
+        }
+    }
+
+    /// Moves the window so the map cell `cell` is at the center of the visible area, with the
+    /// same edge handling as [`follow_point`](Self::follow_point).
+    ///
+    /// ```ignore
+    /// view.follow_cell(player.cell);
+    /// ```
+    pub fn follow_cell(&mut self, cell: IVec2) {
+        self.follow_point(cell.as_vec2() + Vec2::splat(0.5));
+    }
+
+    /// Moves the window so the map point `point` is at the center of the visible area, with the
+    /// leftover going into the layer's [`LayerOffset`], so a point that moves by fractions of a
+    /// cell scrolls smoothly.
+    ///
+    /// The leftover offset is snapped to whole screen pixels at the layer's zoom, as
+    /// [`follow_camera`](Self::follow_camera) does.
+    ///
+    /// `point` is in map cells, x right and y down, so the center of map cell 3, 4 is
+    /// `(3.5, 4.5)`. The visible area is the grid minus the view's margin on every side, divided by
+    /// the zoom of the layer's [`LayerPlacement`] when it has one. With map bounds
+    /// ([`MapView::with_map_bounds`]) the window stops at the map's edges, and a map smaller than
+    /// the visible area sits where the view's alignment says; without bounds it follows anywhere.
+    ///
+    /// While the layer's cell size is not known (its font is not loaded), this does nothing, as
+    /// [`follow_camera`](Self::follow_camera) does.
+    pub fn follow_point(&mut self, point: Vec2) {
+        let Some(cell_size) = self.cell_size.get() else {
+            return;
+        };
+        let visible = self.visible_cells();
+        let mut top_left = point - visible / 2.0;
+        if let Some(bounds) = self.view.map_bounds {
+            let bounds_start = IVec2::new(bounds.x, bounds.y).as_vec2();
+            let bounds_size = UVec2::new(bounds.width, bounds.height).as_vec2();
+            top_left = Vec2::new(
+                bounds_start.x
+                    + clamp_axis(
+                        top_left.x - bounds_start.x,
+                        bounds_size.x,
+                        visible.x,
+                        self.view.horizontal_alignment,
+                    ),
+                bounds_start.y
+                    + clamp_axis(
+                        top_left.y - bounds_start.y,
+                        bounds_size.y,
+                        visible.y,
+                        self.view.vertical_alignment,
+                    ),
+            );
+        }
+        self.follow_camera(top_left * cell_size.as_vec2());
+    }
+
     /// Follows a camera: puts the map cell under `camera_position` at the layer's visible
     /// top-left corner, with the leftover pixels going into the layer's [`LayerOffset`].
     ///
@@ -362,29 +587,75 @@ impl MapViewWriterItem<'_, '_> {
     /// layer shows its old cells until the size is known and the call is made again. It never
     /// touches the layer's `Transform` or z.
     ///
-    /// The grid draws `margin_cells` extra cells on every side, which the offset slides in and
-    /// out of view, so the grid must be `2 * margin_cells` larger than the visible area in each
-    /// axis; the origin and the offset both include the margin. A smaller grid trips a debug
-    /// assertion. `fill` and the pending cells work as in [`set_origin`](Self::set_origin).
-    pub fn follow_camera(&mut self, camera_position: Vec2, margin_cells: u32, fill: Cell) {
+    /// The grid draws the view's margin ([`MapView::with_margin`]) of extra cells on every side,
+    /// which the offset slides in and out of view, so the grid must be `2 * margin` larger than
+    /// the visible area on each axis; the origin and the offset both include the margin. A smaller
+    /// grid is warned about once and still follows. The uncovered cells and the pending cells work
+    /// as in [`set_origin`](Self::set_origin).
+    ///
+    /// The camera position is snapped first so the leftover offset lands on whole screen pixels at
+    /// the layer's zoom (`round(position * zoom) / zoom` on each axis, see [`snap_to_pixels`]), so
+    /// a layer zoomed to 2 moves in half-pixel steps and never shimmers. [`follow_point`] and
+    /// [`follow_cell`] snap the same way, because they call this.
+    ///
+    /// [`follow_point`]: Self::follow_point
+    /// [`follow_cell`]: Self::follow_cell
+    pub fn follow_camera(&mut self, camera_position: Vec2) {
         let Some(cell_size) = self.cell_size.get() else {
             return;
         };
-        debug_assert!(
-            u64::from(self.width()) >= 2 * u64::from(margin_cells)
-                && u64::from(self.height()) >= 2 * u64::from(margin_cells),
-            "a grid of {}x{} cells cannot hold a margin of {margin_cells} cells on every side",
-            self.width(),
-            self.height()
-        );
+        let margin_cells = self.view.margin;
+        let camera_position = snap_to_pixels(camera_position, self.zoom());
         let split = split_camera_position(camera_position, cell_size);
         let margin = margin_cells.min(i32::MAX.cast_unsigned()).cast_signed();
         // The margin is a whole number of cells, so its pixels come from the same cell size.
         let margin_pixels = UVec2::splat(margin_cells).as_vec2() * cell_size.as_vec2();
-        self.set_origin(split.cell.saturating_sub(IVec2::splat(margin)), fill);
+        self.set_origin(split.cell.saturating_sub(IVec2::splat(margin)));
         let pixels = -(split.leftover + margin_pixels);
         if self.offset.pixels() != pixels {
             self.offset.set(pixels);
+        }
+    }
+
+    /// Replaces the bounds of the finite map in map cells, or `None` for an endless map. The
+    /// next follow call uses them.
+    pub fn set_map_bounds(&mut self, bounds: Option<CellRectangle>) {
+        if self.view.map_bounds != bounds {
+            self.view.map_bounds = bounds;
+        }
+    }
+
+    /// Replaces how a map smaller than the visible area sits on each axis. The next follow call
+    /// uses it.
+    pub fn set_alignment(&mut self, horizontal: MapAlignment, vertical: MapAlignment) {
+        if self.view.horizontal_alignment != horizontal {
+            self.view.horizontal_alignment = horizontal;
+        }
+        if self.view.vertical_alignment != vertical {
+            self.view.vertical_alignment = vertical;
+        }
+    }
+
+    /// The size in map cells of the area the follow methods center on: the grid minus the margin
+    /// on every side, divided by the layer's zoom. A grid smaller than its margin has an empty
+    /// visible area.
+    fn visible_cells(&self) -> Vec2 {
+        let margin_cells = self.view.margin.saturating_mul(2);
+        let visible = UVec2::new(
+            self.width().saturating_sub(margin_cells),
+            self.height().saturating_sub(margin_cells),
+        );
+        visible.as_vec2() / self.zoom()
+    }
+
+    /// The zoom of the layer's [`LayerPlacement`], or 1 without one or when it is not a positive
+    /// number.
+    fn zoom(&self) -> f32 {
+        let zoom = self.placement.map_or(1.0, LayerPlacement::drawn_zoom);
+        if zoom.is_finite() && zoom > 0.0 {
+            zoom
+        } else {
+            1.0
         }
     }
 
@@ -495,10 +766,40 @@ pub fn split_camera_position(camera_position: Vec2, cell_size: UVec2) -> CameraS
     }
 }
 
-/// Saves the map view components and keeps layer offsets applied.
+/// Whether a grid of `width` by `height` cells has room for `margin` extra cells on every side.
+fn grid_holds_margin(width: u32, height: u32, margin: u32) -> bool {
+    let both_sides = u64::from(margin) * 2;
+    u64::from(width) >= both_sides && u64::from(height) >= both_sides
+}
+
+/// Warns once per view whose grid is too small for its margin. A grid with no cells at all is
+/// skipped, since a panel layer starts that way until its size is known.
+fn warn_about_small_grids(
+    views: Query<(Entity, &MapView, &TerminalGrid)>,
+    mut warned: Local<EntityHashSet>,
+) {
+    warned.retain(|&view| views.contains(view));
+    for (entity, view, grid) in &views {
+        let (width, height) = (grid.width(), grid.height());
+        if width == 0 || height == 0 || grid_holds_margin(width, height, view.margin()) {
+            warned.remove(&entity);
+        } else if warned.insert(entity) {
+            warn!(
+                "MapView layer {entity} has a grid of {width}x{height} cells, too small for a \
+                 margin of {} cells on every side, so its visible area is empty; make the grid \
+                 at least 2 * margin large on each axis, or use a Panel, which sizes it",
+                view.margin()
+            );
+        }
+    }
+}
+
+/// Saves the map view components, keeps layer offsets applied, and warns about grids too small for
+/// their margin.
 pub(super) fn add_map_view_support(app: &mut App) {
     app.register_saved_component::<MapView>()
-        .register_saved_component::<PendingFills>();
+        .register_saved_component::<PendingFills>()
+        .add_systems(Update, warn_about_small_grids);
     layers::add_layer_offset_systems(app);
 }
 
@@ -658,7 +959,7 @@ mod tests {
         let marked = world
             .run_system_once(move |mut views: Query<MapViewWriter>| {
                 let mut view = views.single_mut().unwrap();
-                view.set_origin(new_origin, BLANK);
+                view.set_origin(new_origin);
                 let pending = view.drain_pending();
                 for y in 0..height {
                     for x in 0..width {
@@ -741,10 +1042,7 @@ mod tests {
         fill_pending(&mut world);
         world
             .run_system_once(|mut views: Query<MapViewWriter>| {
-                views
-                    .single_mut()
-                    .unwrap()
-                    .set_origin(IVec2::new(1, 2), BLANK);
+                views.single_mut().unwrap().set_origin(IVec2::new(1, 2));
             })
             .unwrap();
         assert!(drain(&mut world).is_empty());
@@ -879,10 +1177,7 @@ mod tests {
             .mark_clean();
         world
             .run_system_once(|mut views: Query<MapViewWriter>| {
-                views
-                    .single_mut()
-                    .unwrap()
-                    .set_origin(IVec2::new(1, 0), BLANK);
+                views.single_mut().unwrap().set_origin(IVec2::new(1, 0));
             })
             .unwrap();
         let dirty_cells = world.get::<DirtyCells>(entity).unwrap();
@@ -902,13 +1197,76 @@ mod tests {
                 views
                     .single_mut()
                     .unwrap()
-                    .follow_camera(Vec2::new(-20.0, 40.5), 1, BLANK);
+                    .follow_camera(Vec2::new(-20.0, 40.5));
             })
             .unwrap();
         let view = world.get::<MapView>(entity).unwrap();
         assert_eq!(view.origin(), IVec2::new(-3, 1));
         let offset = world.get::<LayerOffset>(entity).unwrap();
-        assert_eq!(offset.pixels(), Vec2::new(-28.0, -24.5));
+        // The 40.5 snaps to 41 whole pixels at zoom 1.
+        assert_eq!(offset.pixels(), Vec2::new(-28.0, -25.0));
+    }
+
+    #[test]
+    fn following_snaps_the_offset_to_whole_screen_pixels_at_the_layer_zoom() {
+        let cases = [
+            (1.0, Vec2::new(-17.0, -16.0)),
+            (2.0, Vec2::new(-16.5, -16.0)),
+        ];
+        for (zoom, expected_offset) in cases {
+            let mut world = World::new();
+            let grid = TerminalGrid::from(GridCanvas::new(12, 8, BLANK));
+            let placement = LayerPlacement::new().with_zoom(zoom);
+            let entity = world
+                .spawn((
+                    grid,
+                    MapView::new(IVec2::ZERO),
+                    GridCellSize::known(CELL_PIXELS),
+                    placement,
+                ))
+                .id();
+            world
+                .run_system_once(|mut views: Query<MapViewWriter>| {
+                    // 0.6 pixels past a cell edge: whole pixels at zoom 1, halves at zoom 2.
+                    views
+                        .single_mut()
+                        .unwrap()
+                        .follow_camera(Vec2::new(16.6, 32.0));
+                })
+                .unwrap();
+            assert_eq!(
+                origin_and_offset(&world, entity),
+                (IVec2::new(0, 1), expected_offset),
+                "zoom {zoom}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_origin_in_place_moves_the_origin_without_scrolling_or_marking() {
+        let mut world = World::new();
+        let entity = spawn_view(&mut world, 6, 4, IVec2::ZERO);
+        fill_pending(&mut world);
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                views
+                    .single_mut()
+                    .unwrap()
+                    .set_origin_in_place(IVec2::new(3, -2));
+            })
+            .unwrap();
+        assert_eq!(
+            world.get::<MapView>(entity).unwrap().origin(),
+            IVec2::new(3, -2)
+        );
+        assert_eq!(
+            world.get::<LayerOffset>(entity).unwrap().pixels(),
+            Vec2::ZERO
+        );
+        assert!(drain(&mut world).is_empty());
+        // The cells are the ones filled for the old origin.
+        let grid = world.get::<TerminalGrid>(entity).unwrap();
+        assert_eq!(grid.get(IVec2::ZERO), Some(&map_cell_content(IVec2::ZERO)));
     }
 
     #[test]
@@ -920,7 +1278,7 @@ mod tests {
                 views
                     .single_mut()
                     .unwrap()
-                    .follow_camera(Vec2::new(-20.0, 40.5), 1, BLANK);
+                    .follow_camera(Vec2::new(-20.0, 40.5));
             })
             .unwrap();
         assert_eq!(
@@ -1022,12 +1380,399 @@ mod tests {
                 let mut view = views.single_mut().unwrap();
                 view.mark_cell(IVec2::new(0, 4));
                 view.mark_area(CellRectangle::new(1, 3, 2, 2));
-                view.set_origin(IVec2::new(-1, 3), BLANK);
-                view.set_origin(IVec2::new(-1, 2), BLANK);
-                view.set_origin(IVec2::new(-3, 2), BLANK);
+                view.set_origin(IVec2::new(-1, 3));
+                view.set_origin(IVec2::new(-1, 2));
+                view.set_origin(IVec2::new(-3, 2));
             })
             .unwrap();
         fill_pending(&mut world);
         assert!(every_cell_matches_the_map(&mut world));
+    }
+
+    const CELL_PIXELS: UVec2 = UVec2::new(16, 16);
+
+    /// A 12 by 8 grid with a margin of 1 shows 10 by 6 cells.
+    fn spawn_followed_view(world: &mut World, view: MapView) -> Entity {
+        let grid = TerminalGrid::from(GridCanvas::new(12, 8, BLANK));
+        world
+            .spawn((grid, view, GridCellSize::known(CELL_PIXELS)))
+            .id()
+    }
+
+    fn follow_point_in(world: &mut World, point: Vec2) {
+        world
+            .run_system_once(move |mut views: Query<MapViewWriter>| {
+                views.single_mut().unwrap().follow_point(point);
+            })
+            .unwrap();
+    }
+
+    fn follow_cell_in(world: &mut World, cell: IVec2) {
+        world
+            .run_system_once(move |mut views: Query<MapViewWriter>| {
+                views.single_mut().unwrap().follow_cell(cell);
+            })
+            .unwrap();
+    }
+
+    fn origin_and_offset(world: &World, entity: Entity) -> (IVec2, Vec2) {
+        let origin = world.get::<MapView>(entity).unwrap().origin();
+        let offset = world.get::<LayerOffset>(entity).unwrap().pixels();
+        (origin, offset)
+    }
+
+    #[test]
+    fn follow_cell_puts_the_cell_center_at_the_center_of_the_visible_area() {
+        let mut world = World::new();
+        let entity = spawn_followed_view(&mut world, MapView::new(IVec2::ZERO));
+        follow_cell_in(&mut world, IVec2::new(5, 5));
+        // The visible top-left is (0.5, 2.5): cell (0, 2), half a cell leftover, minus the margin.
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(-1, 1), Vec2::new(-24.0, -24.0))
+        );
+    }
+
+    #[test]
+    fn follow_cell_is_follow_point_at_the_cell_center() {
+        let mut world = World::new();
+        let entity = spawn_followed_view(&mut world, MapView::new(IVec2::ZERO));
+        follow_point_in(&mut world, Vec2::new(-3.5, 9.5));
+        let by_point = origin_and_offset(&world, entity);
+        follow_cell_in(&mut world, IVec2::new(0, 0));
+        follow_cell_in(&mut world, IVec2::new(-4, 9));
+        assert_eq!(origin_and_offset(&world, entity), by_point);
+    }
+
+    #[test]
+    fn follow_point_scrolls_smoothly_by_fractions_of_a_cell() {
+        let mut world = World::new();
+        let entity = spawn_followed_view(&mut world, MapView::new(IVec2::ZERO));
+        follow_point_in(&mut world, Vec2::new(5.0, 5.0));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(-1, 1), Vec2::new(-16.0, -16.0))
+        );
+        follow_point_in(&mut world, Vec2::new(5.25, 5.0));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(-1, 1), Vec2::new(-20.0, -16.0))
+        );
+    }
+
+    #[test]
+    fn follow_point_does_nothing_while_the_cell_size_is_unknown() {
+        let mut world = World::new();
+        let grid = TerminalGrid::from(GridCanvas::new(12, 8, BLANK));
+        let entity = world.spawn((grid, MapView::new(IVec2::new(2, 2)))).id();
+        follow_point_in(&mut world, Vec2::new(50.0, 50.0));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(2, 2), Vec2::ZERO)
+        );
+    }
+
+    #[test]
+    fn a_bigger_margin_shrinks_the_visible_area() {
+        let mut world = World::new();
+        let view = MapView::new(IVec2::ZERO).with_margin(2);
+        let entity = spawn_followed_view(&mut world, view);
+        // Visible 8 by 4: the top-left is (0.5, 2.5), and the origin sits 2 cells further out.
+        follow_cell_in(&mut world, IVec2::new(4, 4));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(-2, 0), Vec2::new(-40.0, -40.0))
+        );
+    }
+
+    #[test]
+    fn map_bounds_keep_the_edges_of_a_finite_map_out_of_view() {
+        let mut world = World::new();
+        let view = MapView::new(IVec2::ZERO).with_map_bounds(CellRectangle::new(0, 0, 20, 20));
+        let entity = spawn_followed_view(&mut world, view);
+        follow_cell_in(&mut world, IVec2::new(0, 0));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(-1, -1), Vec2::new(-16.0, -16.0))
+        );
+        follow_cell_in(&mut world, IVec2::new(19, 19));
+        // The last visible top-left is (20 - 10, 20 - 6).
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(9, 13), Vec2::new(-16.0, -16.0))
+        );
+        follow_cell_in(&mut world, IVec2::new(10, 10));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(4, 6), Vec2::new(-24.0, -24.0))
+        );
+    }
+
+    #[test]
+    fn map_bounds_away_from_zero_clamp_in_map_cells() {
+        let mut world = World::new();
+        let view = MapView::new(IVec2::ZERO).with_map_bounds(CellRectangle::new(100, 100, 50, 50));
+        let entity = spawn_followed_view(&mut world, view);
+        follow_cell_in(&mut world, IVec2::ZERO);
+        assert_eq!(
+            world.get::<MapView>(entity).unwrap().origin(),
+            IVec2::splat(99)
+        );
+        follow_cell_in(&mut world, IVec2::splat(1000));
+        // The last visible top-left is (150 - 10, 150 - 6).
+        assert_eq!(
+            world.get::<MapView>(entity).unwrap().origin(),
+            IVec2::new(139, 143)
+        );
+    }
+
+    #[test]
+    fn a_map_smaller_than_the_visible_area_follows_the_alignment() {
+        let cases = [
+            (MapAlignment::Start, IVec2::new(-1, -1)),
+            (MapAlignment::Center, IVec2::new(-4, -3)),
+            (MapAlignment::End, IVec2::new(-7, -5)),
+        ];
+        for (alignment, expected_origin) in cases {
+            let mut world = World::new();
+            let view = MapView::new(IVec2::ZERO)
+                .with_map_bounds(CellRectangle::new(0, 0, 4, 2))
+                .with_alignment(alignment, alignment);
+            let entity = spawn_followed_view(&mut world, view);
+            follow_cell_in(&mut world, IVec2::new(1, 1));
+            assert_eq!(
+                world.get::<MapView>(entity).unwrap().origin(),
+                expected_origin,
+                "{alignment:?}"
+            );
+        }
+        let mut world = World::new();
+        let view = MapView::new(IVec2::ZERO)
+            .with_map_bounds(CellRectangle::new(10, 20, 4, 2))
+            .with_alignment(MapAlignment::End, MapAlignment::End);
+        let entity = spawn_followed_view(&mut world, view);
+        follow_cell_in(&mut world, IVec2::new(11, 21));
+        assert_eq!(
+            world.get::<MapView>(entity).unwrap().origin(),
+            IVec2::new(3, 15)
+        );
+    }
+
+    #[test]
+    fn the_writer_changes_bounds_and_alignment_for_the_next_follow() {
+        let mut world = World::new();
+        let entity = spawn_followed_view(&mut world, MapView::new(IVec2::ZERO));
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                let mut view = views.single_mut().unwrap();
+                view.set_map_bounds(Some(CellRectangle::new(0, 0, 4, 2)));
+                view.set_alignment(MapAlignment::Start, MapAlignment::End);
+                view.follow_cell(IVec2::new(1, 1));
+            })
+            .unwrap();
+        let view = world.get::<MapView>(entity).unwrap();
+        assert_eq!(view.map_bounds(), Some(CellRectangle::new(0, 0, 4, 2)));
+        assert_eq!(view.horizontal_alignment(), MapAlignment::Start);
+        assert_eq!(view.vertical_alignment(), MapAlignment::End);
+        assert_eq!(view.origin(), IVec2::new(-1, -5));
+    }
+
+    #[test]
+    fn the_layer_zoom_divides_the_visible_area() {
+        let mut world = World::new();
+        let grid = TerminalGrid::from(GridCanvas::new(12, 8, BLANK));
+        let placement = LayerPlacement::new().with_zoom(2.0);
+        let entity = world
+            .spawn((
+                grid,
+                MapView::new(IVec2::ZERO),
+                GridCellSize::known(CELL_PIXELS),
+                placement,
+            ))
+            .id();
+        // Visible 5 by 3 cells: the top-left is (5.5 - 2.5, 5.5 - 1.5).
+        follow_cell_in(&mut world, IVec2::new(5, 5));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(2, 3), Vec2::new(-16.0, -16.0))
+        );
+    }
+
+    #[test]
+    fn a_zoom_that_is_not_positive_counts_as_one() {
+        let mut world = World::new();
+        let grid = TerminalGrid::from(GridCanvas::new(12, 8, BLANK));
+        let placement = LayerPlacement::new().with_zoom(-3.0);
+        let entity = world
+            .spawn((
+                grid,
+                MapView::new(IVec2::ZERO),
+                GridCellSize::known(CELL_PIXELS),
+                placement,
+            ))
+            .id();
+        follow_cell_in(&mut world, IVec2::new(5, 5));
+        assert_eq!(
+            world.get::<MapView>(entity).unwrap().origin(),
+            IVec2::new(-1, 1)
+        );
+    }
+
+    #[test]
+    fn fill_pending_writes_each_pending_cell_once_and_then_nothing() {
+        let mut world = World::new();
+        spawn_view(&mut world, 6, 4, IVec2::new(-2, 3));
+        let calls = world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                let mut view = views.single_mut().unwrap();
+                let mut calls = 0;
+                view.fill_pending(|map_cell| {
+                    calls += 1;
+                    map_cell_content(map_cell)
+                });
+                let mut later_calls = 0;
+                view.fill_pending(|map_cell| {
+                    later_calls += 1;
+                    map_cell_content(map_cell)
+                });
+                (calls, later_calls)
+            })
+            .unwrap();
+        assert_eq!(calls, (24, 0));
+        assert!(every_cell_matches_the_map(&mut world));
+    }
+
+    #[test]
+    fn fill_pending_after_a_follow_fills_only_the_uncovered_cells() {
+        let mut world = World::new();
+        spawn_followed_view(&mut world, MapView::new(IVec2::ZERO));
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                let mut view = views.single_mut().unwrap();
+                view.fill_pending(map_cell_content);
+                view.follow_cell(IVec2::new(5, 5));
+                view.fill_pending(map_cell_content);
+                view.follow_cell(IVec2::new(6, 5));
+                let mut filled = 0;
+                view.fill_pending(|map_cell| {
+                    filled += 1;
+                    map_cell_content(map_cell)
+                });
+                // One new column of 8 rows.
+                assert_eq!(filled, 8);
+            })
+            .unwrap();
+        assert!(every_cell_matches_the_map(&mut world));
+    }
+
+    #[test]
+    fn uncovered_cells_get_the_blank_of_the_view_until_they_are_filled() {
+        let mut world = World::new();
+        let blank = Cell::new('?', Color::WHITE, Color::BLACK);
+        let entity = spawn_view(&mut world, 6, 4, IVec2::ZERO);
+        world
+            .entity_mut(entity)
+            .insert(MapView::new(IVec2::ZERO).with_blank(blank));
+        fill_pending(&mut world);
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                views.single_mut().unwrap().set_origin(IVec2::X);
+            })
+            .unwrap();
+        let grid = world.get::<TerminalGrid>(entity).unwrap();
+        for y in 0..4 {
+            assert_eq!(grid.get(IVec2::new(5, y)), Some(&blank));
+        }
+    }
+
+    #[test]
+    fn a_grid_too_small_for_its_margin_does_not_panic_and_is_warned_about() {
+        assert!(grid_holds_margin(2, 2, 1));
+        assert!(!grid_holds_margin(1, 2, 1));
+        assert!(!grid_holds_margin(2, 1, 1));
+        assert!(grid_holds_margin(0, 0, 0));
+        assert!(!grid_holds_margin(u32::MAX, 3, u32::MAX));
+        let mut world = World::new();
+        let grid = TerminalGrid::from(GridCanvas::new(1, 1, BLANK));
+        let view = MapView::new(IVec2::ZERO);
+        let entity = world
+            .spawn((grid, view, GridCellSize::known(CELL_PIXELS)))
+            .id();
+        follow_cell_in(&mut world, IVec2::new(5, 5));
+        // Nothing is visible, so the follow centers on the point itself.
+        assert_eq!(
+            world.get::<MapView>(entity).unwrap().origin(),
+            IVec2::new(4, 4)
+        );
+        let mut app = App::new();
+        app.add_systems(Update, warn_about_small_grids);
+        let small = app
+            .world_mut()
+            .spawn((
+                TerminalGrid::from(GridCanvas::new(1, 1, BLANK)),
+                MapView::new(IVec2::ZERO),
+            ))
+            .id();
+        app.update();
+        app.update();
+        app.world_mut().despawn(small);
+        app.update();
+    }
+
+    #[test]
+    fn a_panel_with_a_map_view_gets_its_margin_on_every_side() {
+        use crate::terminal::{
+            GlyphFonts, GridFont, GridStack, Panel, StackCellFont,
+            cell_layout::refresh_grid_cell_sizes, panel::size_panel_layers,
+        };
+
+        const WIDE: GridFont = GridFont::SAIKSISTT_16X16;
+        let mut app = App::new();
+        app.init_resource::<GlyphFonts>().add_systems(
+            PostUpdate,
+            (refresh_grid_cell_sizes, size_panel_layers).chain(),
+        );
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_for_test(WIDE, UVec2::new(16, 16));
+        let stack = app
+            .world_mut()
+            .spawn((GridStack, StackCellFont::new(WIDE)))
+            .id();
+        let layer = app
+            .world_mut()
+            .spawn((
+                Panel::new(CellRectangle::new(2, 1, 5, 3)),
+                MapView::new(IVec2::ZERO).with_margin(2),
+                ChildOf(stack),
+            ))
+            .id();
+        let plain = app
+            .world_mut()
+            .spawn((Panel::new(CellRectangle::new(2, 1, 5, 3)), ChildOf(stack)))
+            .id();
+        app.update();
+        let size_of = |app: &App, entity: Entity| {
+            let grid = app.world().get::<TerminalGrid>(entity).unwrap();
+            UVec2::new(grid.width(), grid.height())
+        };
+        assert_eq!(size_of(&app, layer), UVec2::new(9, 7));
+        assert_eq!(size_of(&app, plain), UVec2::new(5, 3));
+        drain_in(app.world_mut());
+        if let Some(mut panel) = app.world_mut().get_mut::<Panel>(layer) {
+            panel.set_rectangle(CellRectangle::new(0, 0, 2, 2));
+        }
+        app.update();
+        assert_eq!(size_of(&app, layer), UVec2::new(6, 6));
+        // Resizing the grid makes every cell pending again.
+        assert_eq!(drain_in(app.world_mut()), 36);
+    }
+
+    fn drain_in(world: &mut World) -> usize {
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                views.single_mut().unwrap().drain_pending().len()
+            })
+            .unwrap()
     }
 }

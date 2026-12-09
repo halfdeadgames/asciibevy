@@ -329,7 +329,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 98 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 99 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// move glyphs between cells, pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -378,7 +378,7 @@ pub mod prelude {
     };
 
     // Map view
-    pub use crate::{MapFraming, MapView, MapViewWriter, MapViewWriterItem};
+    pub use crate::{MapAlignment, MapFraming, MapView, MapViewWriter, MapViewWriterItem};
 
     // Picking
     pub use crate::HighlightLayer;

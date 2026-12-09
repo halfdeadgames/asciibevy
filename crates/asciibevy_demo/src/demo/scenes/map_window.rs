@@ -1,17 +1,21 @@
 //! A grid as a window onto a large generated map.
 //!
 //! The map is not stored: [`map_cell_content`] gives the cell of any map coordinate. The arrow keys
-//! move a camera point in pixels, and `follow_camera` turns it into a whole-cell origin plus a
-//! sub-cell `LayerOffset`, so the map scrolls smoothly. Each frame the scene fills only the grid
-//! cells that the scroll uncovered. The grid is one cell larger than the view on every side,
-//! because the offset uncovers up to one cell at the edges; a `LayerBounds` clips the map and the
-//! text layer to the view, so the extra cells never show. The text layer shows the origin, the
-//! offset, and the map cell under the pointer (the map layer's `HoveredCell` and its `MapView`). The bounds put both layers two
-//! cells in from the corner, and a black frame with a see-through window draws the border box.
+//! move a camera point in map cells, and `follow_point` centers it in the view, turning it into a
+//! whole-cell origin plus a sub-cell `LayerOffset`, so the map scrolls smoothly. Each frame the
+//! scene fills only the grid cells that the scroll uncovered, with `fill_pending`. The grid is one
+//! cell larger than the view on every side (the `MapView` margin), because the offset uncovers up
+//! to one cell at the edges; a `LayerBounds` clips the map and the text layer to the view, so the
+//! extra cells never show. The text layer shows the origin, the offset, and the map cell under the
+//! pointer (the map layer's `HoveredCell` and its `MapView`). The bounds put both layers two cells
+//! in from the corner, and a black frame with a see-through window draws the border box.
 //!
-//! Mocks caller task R1 (a scrolling map window with a text readout).
+//! Mocks caller task R1 (a scrolling map window with a text readout). It differs from the dream
+//! code in two ways: the grid is built by hand and clipped by bounds instead of being a `Panel`,
+//! because the frame and text layers share the same view bounds, and the camera is a resource
+//! that the arrow keys move instead of a player.
 
-use asciibevy::{PendingFill, prelude::*, save_state::SaveStateAppExt};
+use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
     ecs::{query::QuerySingleError, reflect::ReflectResource},
     prelude::*,
@@ -40,8 +44,8 @@ const VIEW_BOUNDS: LayerBounds = LayerBounds::cells(
 );
 const FRAME_COLOR: Color = Color::srgb(0.6, 0.9, 1.0);
 const PANEL_COLOR: Color = Color::BLACK;
-/// How fast the arrow keys move the camera, in map pixels per second.
-const CAMERA_SPEED: f32 = 160.0;
+/// How fast the arrow keys move the camera, in map cells per second.
+const CAMERA_SPEED: f32 = 10.0;
 const BLANK: Cell = Cell::new(' ', Color::WHITE, Color::BLACK);
 /// Map cells per block side: the lattice lines and the block numbers repeat at this period.
 const BLOCK_SIZE: i64 = 8;
@@ -63,13 +67,22 @@ pub struct MapWindowGrid;
 #[reflect(Component, Default)]
 pub struct MapWindowText;
 
-/// The camera point the arrow keys move, in map pixels from the corner of map cell 0, 0 with y
-/// down. It is game state, so savestates keep it.
-#[derive(Resource, Reflect, Default, Debug, Clone, Copy, PartialEq)]
+/// The camera point the arrow keys move, in map cells with y down. It is game state, so savestates
+/// keep it.
+#[derive(Resource, Reflect, Debug, Clone, Copy, PartialEq)]
 #[reflect(Resource, Default)]
 pub struct MapCamera {
-    /// The map pixel shown at the top-left corner of the view.
+    /// The map point shown at the center of the view.
     pub position: Vec2,
+}
+
+impl Default for MapCamera {
+    /// Centers the view on map cell 0, 0 at its top-left corner.
+    fn default() -> Self {
+        Self {
+            position: UVec2::new(VIEW_COLUMNS, VIEW_ROWS).as_vec2() / 2.0,
+        }
+    }
 }
 
 /// The map cell under the pointer, or `None` when the pointer is off the map or absent. It is sent
@@ -115,7 +128,9 @@ fn spawn_map_window(mut commands: Commands, fonts: Res<GlyphFonts>) -> Result {
                 TerminalGrid::from(GridCanvas::new(GRID_COLUMNS, GRID_ROWS, BLANK)),
                 DRAWING_FONT,
                 MapWindowGrid,
-                MapView::new(IVec2::ZERO),
+                MapView::new(IVec2::ZERO)
+                    .with_margin(MARGIN_CELLS)
+                    .with_blank(BLANK),
                 VIEW_BOUNDS,
             ),
             // Overlays are not hoverable and not blocking, so picking and the map's
@@ -217,7 +232,7 @@ fn follow_camera(
         Err(QuerySingleError::NoEntities(_)) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    view.follow_camera(camera.position, MARGIN_CELLS, BLANK);
+    view.follow_point(camera.position);
     Ok(())
 }
 
@@ -227,13 +242,7 @@ fn fill_pending_cells(mut views: Query<MapViewWriter, With<MapWindowGrid>>) -> R
         Err(QuerySingleError::NoEntities(_)) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    for PendingFill {
-        grid_cell,
-        map_cell,
-    } in view.drain_pending()
-    {
-        view.set(grid_cell, map_cell_content(map_cell));
-    }
+    view.fill_pending(map_cell_content);
     Ok(())
 }
 
