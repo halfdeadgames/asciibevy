@@ -30,6 +30,9 @@
 //! bounds ([`MapView::with_map_bounds`]) keeps the edges of a finite map out of view. For a camera
 //! in pixels, [`MapViewWriterItem::follow_camera`] splits the position into whole cells for the
 //! origin and a leftover for the layer's [`LayerOffset`].
+//!
+//! A [`HighlightLayer`](super::HighlightLayer) over a map view gets a view of its own that
+//! mirrors the map's origin and offset every frame, so its cells are map cells too.
 
 use std::ops::Range;
 
@@ -644,6 +647,30 @@ impl MapViewWriterItem<'_, '_> {
         let pixels = -(split.leftover + margin_pixels);
         if self.offset.pixels() != pixels {
             self.offset.set(pixels);
+        }
+    }
+
+    /// Moves this view to the origin and layer offset of another view, scrolling the cells like
+    /// [`set_origin`](Self::set_origin). Writes only what differs. A highlight layer over a map
+    /// uses it to scroll in step. A move of a whole grid or more clears the cells to the blank,
+    /// because nobody refills a mirror, and the fill list is emptied every time for the same reason.
+    pub(super) fn mirror(&mut self, origin: IVec2, offset: LayerOffset, margin: u32) {
+        let (width, height) = (self.width(), self.height());
+        let moved_x = (i64::from(origin.x) - i64::from(self.view.origin.x)).unsigned_abs();
+        let moved_y = (i64::from(origin.y) - i64::from(self.view.origin.y)).unsigned_abs();
+        if (moved_x, moved_y) != (0, 0)
+            && (moved_x >= u64::from(width) || moved_y >= u64::from(height))
+        {
+            let blank = self.view.blank;
+            self.clear(blank);
+        }
+        self.set_origin(origin);
+        drop(self.pending.take(width, height));
+        if *self.offset != offset {
+            *self.offset = offset;
+        }
+        if self.view.margin != margin {
+            self.view.margin = margin;
         }
     }
 

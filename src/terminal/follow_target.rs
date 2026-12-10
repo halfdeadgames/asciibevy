@@ -69,7 +69,8 @@ pub struct MapPosition(pub IVec2);
 /// A jump larger than the margin (a teleport, a very long frame, the first snap after a load)
 /// shows the blank of cells that are still waiting to be filled for one frame; use a margin of 2
 /// or more for fast targets. A layer that must scroll in step with the map (a hover overlay over
-/// it) needs its own `FollowTarget` with the same target and smoothing.
+/// it) is a [`HighlightLayer`](super::HighlightLayer) over the map: it mirrors the map's view
+/// and needs no `FollowTarget` of its own.
 ///
 /// A target entity that has no [`MapPosition`], or no longer exists, logs one warning and leaves
 /// the view where it is until the position is back. A `FollowTarget` on a layer without a
@@ -187,6 +188,11 @@ fn eased_point(
     }
 }
 
+/// Orders systems after the one that moves followed map views; a highlight layer's mirror runs
+/// after it so its view scrolls in the same frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct FollowTargetSystems;
+
 /// Moves each followed [`MapView`] toward its target with the frame's time.
 fn follow_targets(
     time: Res<Time>,
@@ -255,6 +261,7 @@ pub(super) fn add_follow_target_systems(app: &mut App) {
         .add_systems(
             PostUpdate,
             follow_targets
+                .in_set(FollowTargetSystems)
                 .after(PanelSystems::Sizing)
                 .before(layers::apply_layer_offsets)
                 .before(TerminalSystems::SyncGrids),

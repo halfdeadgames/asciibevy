@@ -1,11 +1,15 @@
 //! Highlight layers: a see-through layer that always covers another layer, for tints over a board.
 
-use bevy::{ecs::reflect::ReflectComponent, prelude::*};
+use bevy::{
+    ecs::{lifecycle::HookContext, reflect::ReflectComponent, world::DeferredWorld},
+    prelude::*,
+};
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    Cell, DirtyCells, GridCanvas, GridFont, LayerBounds, LayerPlacement, OverlayLayer,
-    TerminalGrid, TerminalSystems, panel::PanelSystems, stack::place_stack_layers,
+    Cell, DirtyCells, GridCanvas, GridFont, LayerBounds, LayerOffset, LayerPlacement, MapView,
+    MapViewWriter, OverlayLayer, TerminalGrid, TerminalSystems, follow_target::FollowTargetSystems,
+    layers, panel::PanelSystems, stack::place_stack_layers,
 };
 #[cfg(debug_assertions)]
 use bevy::ecs::entity::EntityHashSet;
@@ -47,9 +51,39 @@ use bevy::ecs::entity::EntityHashSet;
 /// highlights.tint_cells(legal_moves(piece, &side_at), MOVE_TINT);
 /// ```
 ///
+/// A highlight over a [`MapView`] (a scrolling map) gets a [`MapView`] of its own, added when the
+/// highlight is spawned, with a [`Cell::TRANSPARENT`] blank. Every frame the highlight takes the
+/// map's origin and [`LayerOffset`], after a [`FollowTarget`](super::FollowTarget) has moved the
+/// map, so the highlight scrolls with it and needs no `FollowTarget` of its own. Its cells are
+/// grid cells of the map's window: write the tint with a
+/// [`MapViewWriter`](super::MapViewWriter) and it stays on its map cell as the map scrolls. If the
+/// target loses its `MapView`, the highlight keeps its own and stops mirroring. A target that gets
+/// a `MapView` after the highlight was spawned does not give the highlight one (debug builds warn
+/// once), so spawn the map's `MapView` before the highlight.
+///
+/// The mirror follows origin writes made in `Update` and by `FollowTarget`, in the same frame. A
+/// system in `PostUpdate` that moves the map's origin runs too late for it, and the highlight
+/// shows the move one frame later; the mirror's set is crate-private, so move the map in `Update`.
+/// A move of a whole grid or more (a teleport) clears the highlight, so redraw your tint after it.
+///
+/// ```ignore
+/// commands.spawn((HoverLayer, HighlightLayer::over(map), ChildOf(screen)));
+///
+/// fn tint_hovered_cell(
+///     mut hover: Single<MapViewWriter, With<HoverLayer>>,
+///     map: Single<&HoveredCell, With<MapLayer>>,
+/// ) {
+///     hover.clear(Cell::TRANSPARENT);
+///     if let Some(cell) = map.cell() {
+///         hover.set_background(cell, HOVER_TINT);
+///     }
+/// }
+/// ```
+///
 /// The layer is saved with savestates, and its target is remapped when a save is loaded.
 #[derive(Component, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
 #[reflect(Component)]
+#[component(on_add = add_mirrored_map_view)]
 #[require(
     OverlayLayer,
     TerminalGrid = TerminalGrid::from(GridCanvas::new(0, 0, Cell::TRANSPARENT))
@@ -72,6 +106,40 @@ impl HighlightLayer {
     /// The layer this one covers.
     pub const fn target(&self) -> Entity {
         self.target
+    }
+}
+
+/// Gives a new highlight a [`MapView`] when its target has one. The insert is a command, applied
+/// right after the spawn, so the view exists before any system runs. It never replaces a view the
+/// highlight already has (a loaded savestate brings its own).
+fn add_mirrored_map_view(mut world: DeferredWorld, context: HookContext) {
+    let Some(highlight) = world.get::<HighlightLayer>(context.entity) else {
+        return;
+    };
+    // A target without a map view is the ordinary highlight.
+    let Some(target_view) = world.get::<MapView>(highlight.target()).copied() else {
+        return;
+    };
+    let view = MapView::new(target_view.origin())
+        .with_margin(target_view.margin())
+        .with_blank(Cell::TRANSPARENT);
+    world.commands().entity(context.entity).insert_if_new(view);
+}
+
+/// Scrolls each highlight's own map view with its target's: same origin (the cells scroll), same
+/// layer offset, and same margin (which also corrects a margin the add hook copied before a
+/// savestate load remapped the target). It sees origin writes made before it runs in the frame:
+/// those of `Update` and of `FollowTarget`. A target that is gone or has no map view is left
+/// alone.
+fn mirror_target_map_views(
+    mut highlights: Query<(&HighlightLayer, MapViewWriter)>,
+    targets: Query<(&MapView, &LayerOffset), Without<HighlightLayer>>,
+) {
+    for (highlight, mut view) in &mut highlights {
+        let Ok((target_view, target_offset)) = targets.get(highlight.target()) else {
+            continue;
+        };
+        view.mirror(target_view.origin(), *target_offset, target_view.margin());
     }
 }
 
@@ -166,6 +234,30 @@ fn warn_highlights_below_targets(
     }
 }
 
+/// Warns once per highlight layer whose target has a [`MapView`] while the highlight has none (the
+/// target got its view after the highlight spawned), because the tint would not scroll. Debug
+/// builds only.
+#[cfg(debug_assertions)]
+fn warn_highlights_without_map_view(
+    highlights: Query<(Entity, &HighlightLayer, Has<MapView>)>,
+    mapped_targets: Query<(), (With<MapView>, Without<HighlightLayer>)>,
+    mut warned: Local<EntityHashSet>,
+) {
+    warned.retain(|&layer| highlights.contains(layer));
+    for (layer, highlight, has_view) in &highlights {
+        let missing = !has_view && mapped_targets.contains(highlight.target());
+        if missing && warned.insert(layer) {
+            warn!(
+                "Highlight layer {layer} has no MapView, but its target {} has one, so the tint \
+                 will not scroll with the map; spawn the map's MapView before the highlight layer",
+                highlight.target()
+            );
+        } else if !missing {
+            warned.remove(&layer);
+        }
+    }
+}
+
 /// Saves [`HighlightLayer`] with savestates and registers the system that follows targets. It runs
 /// before the stack places its layers, so the bounds are current when the layers are moved.
 pub(super) fn add_highlight_systems(app: &mut App) {
@@ -177,13 +269,28 @@ pub(super) fn add_highlight_systems(app: &mut App) {
                 .after(PanelSystems::Sizing)
                 .before(place_stack_layers)
                 .before(TerminalSystems::SyncGrids),
+        )
+        .add_systems(
+            PostUpdate,
+            mirror_target_map_views
+                .after(follow_highlight_targets)
+                .after(FollowTargetSystems)
+                .before(layers::apply_layer_offsets)
+                .before(TerminalSystems::SyncGrids),
         );
     #[cfg(debug_assertions)]
-    app.add_systems(PostUpdate, warn_highlights_below_targets);
+    app.add_systems(
+        PostUpdate,
+        (
+            warn_highlights_below_targets,
+            warn_highlights_without_map_view.after(mirror_target_map_views),
+        ),
+    );
 }
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
     use bevy_save_state::{Saved, load_from_string, save_to_string};
 
     use super::*;
@@ -485,6 +592,169 @@ mod tests {
         assert!(is_below_target(&[lower, upper], lower, upper));
         assert!(!is_below_target(&[lower, upper], upper, lower));
         assert!(!is_below_target(&[lower], upper, lower));
+    }
+
+    fn map_and_highlight(app: &mut App) -> (Entity, Entity) {
+        let stack = app
+            .world_mut()
+            .spawn((GridStack, StackCellFont::new(WIDE)))
+            .id();
+        let map = app
+            .world_mut()
+            .spawn((
+                Panel::new(CellRectangle::new(0, 0, 8, 6)),
+                MapView::default(),
+                ChildOf(stack),
+            ))
+            .id();
+        let highlight = app
+            .world_mut()
+            .spawn((HighlightLayer::over(map), ChildOf(stack)))
+            .id();
+        (map, highlight)
+    }
+
+    fn scroll_map_to(app: &mut App, map: Entity, camera: Vec2) {
+        app.world_mut()
+            .run_system_once(move |mut maps: Query<MapViewWriter>| {
+                maps.get_mut(map)
+                    .expect("the map has a view")
+                    .follow_camera(camera);
+            })
+            .expect("the scroll system runs");
+    }
+
+    fn view_state(app: &App, layer: Entity) -> (Option<IVec2>, Option<LayerOffset>) {
+        (
+            app.world().get::<MapView>(layer).map(MapView::origin),
+            app.world().get::<LayerOffset>(layer).copied(),
+        )
+    }
+
+    #[test]
+    fn a_highlight_over_a_map_view_has_a_transparent_map_view_right_after_the_spawn() {
+        let mut app = test_app();
+        let (map, highlight) = map_and_highlight(&mut app);
+        let view = app.world().get::<MapView>(highlight);
+        assert_eq!(view.map(MapView::blank), Some(Cell::TRANSPARENT));
+        assert_eq!(
+            view.map(MapView::margin),
+            app.world().get::<MapView>(map).map(MapView::margin)
+        );
+    }
+
+    #[test]
+    fn a_highlight_over_a_scrolled_map_has_the_maps_origin_and_offset() {
+        let mut app = test_app();
+        let (map, highlight) = map_and_highlight(&mut app);
+        app.update();
+        app.update();
+        scroll_map_to(&mut app, map, Vec2::new(53.0, 37.0));
+        app.update();
+        let (origin, offset) = view_state(&app, map);
+        assert_ne!(
+            offset,
+            Some(LayerOffset::default()),
+            "the map did not scroll"
+        );
+        assert_eq!(view_state(&app, highlight), (origin, offset));
+    }
+
+    #[test]
+    fn a_tint_stays_on_its_map_cell_after_the_origin_steps() {
+        let mut app = test_app();
+        let (map, highlight) = map_and_highlight(&mut app);
+        app.update();
+        app.update();
+        scroll_map_to(&mut app, map, Vec2::new(48.0, 32.0));
+        app.update();
+        let world_cell = IVec2::new(3, 4);
+        let grid_cell_of = |app: &App| {
+            let grid = app.world().get::<TerminalGrid>(highlight)?;
+            let view = app.world().get::<MapView>(highlight)?;
+            view.grid_cell(world_cell, grid.width(), grid.height())
+        };
+        let Some(before) = grid_cell_of(&app) else {
+            panic!("the world cell is in view before the scroll");
+        };
+        app.world_mut()
+            .run_system_once(move |mut writers: Query<MapViewWriter>| {
+                writers
+                    .get_mut(highlight)
+                    .expect("the highlight has a view")
+                    .set_background(before, TINT);
+            })
+            .expect("the tint system runs");
+        scroll_map_to(&mut app, map, Vec2::new(64.0, 32.0));
+        app.update();
+        let Some(after) = grid_cell_of(&app) else {
+            panic!("the world cell is in view after the scroll");
+        };
+        assert_ne!(before, after, "the origin did not step");
+        let tinted_cell = app
+            .world()
+            .get::<TerminalGrid>(highlight)
+            .and_then(|grid| grid.get(after).copied());
+        assert_eq!(tinted_cell.map(|cell| cell.background()), Some(TINT));
+    }
+
+    #[test]
+    fn a_map_jump_of_more_than_the_grid_clears_the_highlight() {
+        let mut app = test_app();
+        let (map, highlight) = map_and_highlight(&mut app);
+        app.update();
+        app.update();
+        app.world_mut()
+            .run_system_once(move |mut writers: Query<MapViewWriter>| {
+                writers
+                    .get_mut(highlight)
+                    .expect("the highlight has a view")
+                    .set_background(IVec2::new(2, 2), TINT);
+            })
+            .expect("the tint system runs");
+        scroll_map_to(&mut app, map, Vec2::new(1600.0, 1600.0));
+        app.update();
+        assert!(all_transparent(&app, highlight));
+    }
+
+    #[test]
+    fn the_mirror_corrects_a_wrong_margin() {
+        let mut app = test_app();
+        let (map, highlight) = map_and_highlight(&mut app);
+        app.update();
+        app.world_mut()
+            .entity_mut(highlight)
+            .insert(MapView::default().with_margin(5));
+        app.update();
+        assert_eq!(
+            app.world().get::<MapView>(highlight).map(MapView::margin),
+            app.world().get::<MapView>(map).map(MapView::margin)
+        );
+    }
+
+    #[test]
+    fn a_target_without_a_map_view_gives_the_highlight_none() {
+        let mut app = test_app();
+        let (_, _, highlight) = board_and_highlight(&mut app, CellRectangle::new(0, 0, 4, 4));
+        app.update();
+        app.update();
+        assert!(app.world().get::<MapView>(highlight).is_none());
+        assert!(app.world().get::<LayerOffset>(highlight).is_none());
+    }
+
+    #[test]
+    fn a_highlight_keeps_its_map_view_and_stops_mirroring_when_the_target_loses_its_view() {
+        let mut app = test_app();
+        let (map, highlight) = map_and_highlight(&mut app);
+        app.update();
+        app.update();
+        scroll_map_to(&mut app, map, Vec2::new(53.0, 37.0));
+        app.update();
+        let mirrored = view_state(&app, highlight);
+        app.world_mut().entity_mut(map).remove::<MapView>();
+        app.update();
+        assert_eq!(view_state(&app, highlight), mirrored);
+        assert!(app.world().get::<MapView>(highlight).is_some());
     }
 
     #[test]

@@ -21,10 +21,10 @@
 //!   `TextPaint`, and `draw_bar(.., BarDirection::LeftToRight, fraction, filled, empty)`. The
 //!   library redraws the panel's frame after these writes. The text lines and the bar sit in
 //!   `area().inset(1)`, the cells inside the frame.
-//! - `OverlayLayer` plus `LayerBounds` is a second `Panel` with the same `MapView` and
-//!   `FollowTarget` as the map, so it scrolls in step, and the hovered grid cell of the map is
-//!   the overlay's cell with no math. (A `HighlightLayer` copies a map layer's size but not its
-//!   scroll offset, so it would be a margin off.)
+//! - The hover tint is a `HighlightLayer::over(map)`. Over a map view it gets a `MapView` of its
+//!   own and mirrors the map's origin and offset every frame, so it scrolls in step with no
+//!   second `FollowTarget`, and the hovered grid cell of the map is the highlight's cell with no
+//!   math.
 //! - Monsters are letters in the map cells (not `GridGlyph`s) and stand still. The first room is
 //!   fixed (the player in its middle and a rat two cells to the right) so a drive script can rely
 //!   on it; the other rooms, corridors, and monsters come from the seeded `General` random stream.
@@ -144,7 +144,7 @@ struct Screen;
 #[reflect(Component, Default)]
 struct MapLayer;
 
-/// Marks the overlay layer that tints the hovered map cell.
+/// Marks the highlight layer that tints the hovered map cell.
 #[derive(Component, Reflect, Default, Debug)]
 #[reflect(Component, Default)]
 struct HoverLayer;
@@ -419,23 +419,22 @@ fn spawn_map_and_hud(mut commands: Commands, mut streams: ResMut<RandomStreams>)
     let map_view = MapView::default()
         .with_margin(MAP_MARGIN_CELLS)
         .with_map_bounds(MAP_BOUNDS);
-    commands.spawn((
-        Name::new(format!("{NAME} map")),
-        MapLayer,
-        Panel::new(MAP_RECTANGLE),
-        map_view,
-        FollowTarget::new(player).smoothing_seconds(FOLLOW_SMOOTHING_SECONDS),
-        PickEmptyCells,
-        ChildOf(screen),
-        Saved,
-    ));
+    let map = commands
+        .spawn((
+            Name::new(format!("{NAME} map")),
+            MapLayer,
+            Panel::new(MAP_RECTANGLE),
+            map_view,
+            FollowTarget::new(player).smoothing_seconds(FOLLOW_SMOOTHING_SECONDS),
+            PickEmptyCells,
+            ChildOf(screen),
+            Saved,
+        ))
+        .id();
     commands.spawn((
         Name::new(format!("{NAME} hover")),
         HoverLayer,
-        OverlayLayer,
-        Panel::new(MAP_RECTANGLE),
-        map_view.with_blank(Cell::TRANSPARENT),
-        FollowTarget::new(player).smoothing_seconds(FOLLOW_SMOOTHING_SECONDS),
+        HighlightLayer::over(map),
         ChildOf(screen),
         Saved,
     ));
@@ -625,8 +624,8 @@ fn draw_stats_panel(
     panel.write_row(inside, 4, &format!("Turn {}", turns.0), text);
 }
 
-/// Tints the map cell under the pointer on the overlay, which scrolls with the map, so the map's
-/// hovered grid cell is the overlay's cell.
+/// Tints the map cell under the pointer on the highlight, which scrolls with the map, so the map's
+/// hovered grid cell is the highlight's cell.
 fn tint_hovered_cell(
     map: Single<&HoveredCell, With<MapLayer>>,
     mut overlay: Single<MapViewWriter, With<HoverLayer>>,
