@@ -25,6 +25,7 @@ mod layer_placement;
 mod layer_stack;
 mod line_styles;
 mod lines_and_distances;
+mod map_and_hud;
 mod map_window;
 mod match_puzzle;
 mod message_log;
@@ -125,5 +126,6 @@ impl Plugin for ScenesPlugin {
         message_log::register(app);
         spell_targeting::register(app);
         match_puzzle::register(app);
+        map_and_hud::register(app);
     }
 }

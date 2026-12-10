@@ -16,7 +16,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, CellPaint, DrawTarget, FontStatus, GlyphFonts, GridFont, GridWriter, Panel,
-    panel::{content_area, draw_panel_frame},
+    panel::content_area,
 };
 
 const UPPER_HALF_BLOCK: char = '\u{2580}';
@@ -606,7 +606,6 @@ fn draw_glyph_art(
                 }
             }
         }
-        draw_panel_frame(panel.as_deref(), &mut writer);
     }
 }
 

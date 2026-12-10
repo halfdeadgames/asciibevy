@@ -16,6 +16,7 @@ mod css_color_names;
 mod dot_glyphs;
 mod draw;
 mod effects;
+mod follow_target;
 mod font;
 mod font_atlas;
 mod glyph_art;
@@ -80,6 +81,7 @@ pub use color::{
 };
 pub use draw::{BarDirection, CellRectangle, DrawTarget, HasWideCharacters, LineStyle};
 pub use effects::{ColorEffect, LayerEffect, ScreenEffect};
+pub use follow_target::{FollowTarget, MapPosition};
 pub use font::{
     FontLoadError, FontLookupError, FontSettled, FontStatus, GlyphAtlasSettings, GlyphFontRegistry,
     GlyphFontRegistryError, GlyphFonts, GridFont, LoadedFont, fonts_settled,
@@ -252,6 +254,7 @@ fn add_headless_parts(app: &mut App) {
     paged_text::add_paged_text_systems(app);
     typewriter::add_typewriter_systems(app);
     map_view::add_map_view_support(app);
+    follow_target::add_follow_target_systems(app);
     shadow::add_shadow_systems(app);
     window_fit::add_window_fit_systems(app);
     terminal::add_terminal_support(app);

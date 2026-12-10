@@ -76,6 +76,14 @@ impl Cell {
     /// ```
     pub const TRANSPARENT: Self = Self::new(' ', Color::WHITE, Color::NONE);
 
+    /// A white space on black: the cell every new grid starts with, the same as
+    /// [`Cell::default`]. Use it to clear a layer to its starting look.
+    ///
+    /// ```ignore
+    /// panel.clear(Cell::BLANK);
+    /// ```
+    pub const BLANK: Self = Self::new(' ', Color::WHITE, Color::BLACK);
+
     /// Creates a cell from its three parts, tinted by its foreground color, with no style and no
     /// effect.
     pub const fn new(glyph: char, foreground: Color, background: Color) -> Self {
@@ -268,7 +276,7 @@ impl GridError {
 
 impl Default for Cell {
     fn default() -> Self {
-        Self::new(' ', Color::WHITE, Color::BLACK)
+        Self::BLANK
     }
 }
 

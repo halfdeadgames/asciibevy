@@ -16,9 +16,7 @@ use bevy_save_state::SaveStateAppExt;
 use super::{
     CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, Hyphenators,
     Panel, StyledText, StyledTextParser, TerminalGrid, TextPaint, TextStyles, WrapLayout,
-    WrapRules,
-    panel::{content_area, draw_panel_frame},
-    text_layout::HyphenatorLookup,
+    WrapRules, panel::content_area, text_layout::HyphenatorLookup,
 };
 
 /// The text given to [`WrappedText::new`] and [`WrappedText::set_text`]: markup that the game's
@@ -591,8 +589,8 @@ fn lay_out_wrapped_text(mut texts: Query<WrappedTextLayoutData>) {
 /// What the draw system reads and writes on a text layer: the text, its grid writer, and its panel.
 type WrappedTextDrawData = (&'static mut WrappedText, GridWriter, Option<&'static Panel>);
 
-/// Clears the layer, draws the visible lines, and draws the panel's frame over them, when anything
-/// that shows changed.
+/// Clears the layer and draws the visible lines when anything that shows changed. The panel's
+/// frame is drawn over them afterwards by the frame system of the panels.
 fn draw_wrapped_text(mut texts: Query<WrappedTextDrawData>) {
     for (mut wrapped, mut writer, panel) in &mut texts {
         let wrapped = wrapped.bypass_change_detection();
@@ -622,7 +620,6 @@ fn draw_wrapped_text(mut texts: Query<WrappedTextDrawData>) {
                 writer.write_revealed_wrapped_text(position, &wrapped.layout, paint, count);
             }
         }
-        draw_panel_frame(panel, &mut writer);
     }
 }
 
@@ -1145,6 +1142,8 @@ mod tests {
     ) -> (App, Entity) {
         let mut app = App::new();
         add_wrapped_text_systems(&mut app);
+        // The frame is drawn by the panels' frame system, not by the text.
+        crate::terminal::panel::add_panel_frame_system(&mut app);
         let canvas = GridCanvas::new(columns, rows, Cell::default());
         let layer = app
             .world_mut()

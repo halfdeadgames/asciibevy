@@ -5,14 +5,18 @@
 //! grid.
 
 use bevy::{
-    ecs::{entity::EntityHashSet, reflect::ReflectComponent},
+    ecs::{
+        entity::{EntityHashMap, EntityHashSet},
+        reflect::ReflectComponent,
+    },
     prelude::*,
 };
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
-    Cell, CellPaint, CellRectangle, DirtyCells, DrawTarget, FontStatus, GlyphFonts, GridCanvas,
-    GridFont, LayerBounds, LineStyle, StackCellFont, TerminalGrid,
+    Cell, CellPaint, CellRectangle, CellWidth, DirtyCells, DrawTarget, FontStatus, GlyphFonts,
+    GridCanvas, GridFont, GridWriter, GridWriterItem, LayerBounds, LineStyle, MapView,
+    StackCellFont, TerminalGrid, TerminalSystems,
     cell_layout::StackCellUnits,
     font::LoadedFont,
     stack::{cells_for_pixel_size, place_stack_layers},
@@ -109,6 +113,8 @@ pub struct Panel {
     rectangle: CellRectangle,
     frame: Option<LineStyle>,
     frame_paint: CellPaint,
+    #[reflect(default)]
+    blank: Cell,
 }
 
 impl Default for Panel {
@@ -127,10 +133,47 @@ impl Panel {
             rectangle,
             frame: None,
             frame_paint: CellPaint::unset(),
+            blank: Cell::BLANK,
         }
     }
 
-    /// This panel with a frame of `style` on the edge cells of its layer.
+    /// This panel with `blank` as the cell that fills the grid when it is created and every new
+    /// cell when the grid grows. The default is [`Cell::BLANK`] (opaque black). An overlay panel
+    /// that must not hide the layers below uses [`Cell::TRANSPARENT`].
+    ///
+    /// On a layer that also has a [`MapView`], the view's blank
+    /// ([`MapView::with_blank`]) is the one blank and this one is ignored (one warning if it was
+    /// set to a different cell): set it on the `MapView` only.
+    ///
+    /// ```ignore
+    /// Panel::new(CellRectangle::new(0, 1, 60, 39)).with_blank(Cell::TRANSPARENT)
+    /// ```
+    #[must_use]
+    pub const fn with_blank(mut self, blank: Cell) -> Self {
+        self.blank = blank;
+        self
+    }
+
+    /// The cell that fills new cells of the panel's grid.
+    pub const fn blank(&self) -> Cell {
+        self.blank
+    }
+
+    /// Replaces the fill for new cells. It applies the next time the grid grows; cells already in
+    /// the grid stay as they are. On a layer with a [`MapView`] the view's blank wins, as for
+    /// [`with_blank`](Self::with_blank).
+    pub const fn set_blank(&mut self, blank: Cell) {
+        self.blank = blank;
+    }
+
+    /// This panel with a frame of `style` on the edge cells of its layer. A frame on a layer that
+    /// has a [`MapView`] is not supported (the map would scroll it away); put the frame on another
+    /// panel around the map:
+    ///
+    /// ```ignore
+    /// commands.spawn((Panel::new(map_area).with_frame(LineStyle::Single), ChildOf(screen)));
+    /// commands.spawn((Panel::new(map_area.inset(1)), MapView::default(), ChildOf(screen)));
+    /// ```
     ///
     /// Content that draws itself on the layer ([`WrappedText`](super::WrappedText),
     /// [`PagedText`](super::PagedText), [`TypewriterRun`](super::TypewriterRun), and
@@ -139,11 +182,17 @@ impl Panel {
     /// [`GridWriter`](super::GridWriter) calls on the layer see the whole layer; take the inner
     /// cells from [`content_area`](Self::content_area).
     ///
-    /// The library draws the frame last, every time the content redraws and whenever the panel is
-    /// resized, so it wins over anything you drew on the edge cells. By default the frame keeps the
-    /// colors of the cells under it (white glyphs, no background); set colors with
-    /// [`with_frame_paint`](Self::with_frame_paint). A panel without a frame behaves as it always
-    /// has.
+    /// The library redraws the frame of every framed panel after your writes: a system in
+    /// `PostUpdate` (before the grids are copied to the screen) draws it whenever the layer's grid
+    /// or the `Panel` changed, so it wins over anything you drew on the edge cells and survives
+    /// `clear(Cell::BLANK)`. It writes only the edge cells that differ, so it does not keep the
+    /// grid marked as changed. By default the frame keeps the colors of the cells under it (white
+    /// glyphs, no background); set colors with [`with_frame_paint`](Self::with_frame_paint). A
+    /// panel without a frame behaves as it always has.
+    ///
+    /// A [`MapView`] layer scrolls its cells, so it would scroll its frame too. That is not
+    /// supported: a panel with a frame and a `MapView` gets one warning and no frame. Put the
+    /// frame on another panel over the map.
     ///
     /// ```ignore
     /// commands.spawn((
@@ -223,8 +272,8 @@ pub(super) fn content_area(panel: Option<&Panel>, area: CellRectangle) -> CellRe
 
 /// Draws the panel's frame on the edge cells of the layer, if it has one: first blanks those
 /// cells, since content may have spilled onto them (lines of other pages, say), then draws the
-/// box. Call it last in every redraw of self-drawing content.
-pub(super) fn draw_panel_frame(panel: Option<&Panel>, target: &mut impl DrawTarget) {
+/// box. Only the frame system calls it, on a scratch copy of the edge cells.
+fn draw_panel_frame(panel: Option<&Panel>, target: &mut impl DrawTarget) {
     let (Some(style), Some(panel)) = (panel.and_then(Panel::frame), panel) else {
         return;
     };
@@ -242,6 +291,101 @@ pub(super) fn draw_panel_frame(panel: Option<&Panel>, target: &mut impl DrawTarg
         target.fill_rectangle(edge, ' ', blank);
     }
     target.draw_box(area, style, panel.frame_paint());
+}
+
+/// The cells on the four edges of a `width` by `height` grid. Corners appear twice.
+fn edge_positions(width: u32, height: u32) -> Vec<IVec2> {
+    let last_column = width.saturating_sub(1).cast_signed();
+    let last_row = height.saturating_sub(1).cast_signed();
+    let columns =
+        (0..width.cast_signed()).flat_map(|x| [IVec2::new(x, 0), IVec2::new(x, last_row)]);
+    let rows =
+        (0..height.cast_signed()).flat_map(|y| [IVec2::new(0, y), IVec2::new(last_column, y)]);
+    columns.chain(rows).collect()
+}
+
+/// Blanks the cells of a frame drawn for a grid of `old_size` that are not on an edge of the
+/// current grid, when they still hold that frame's glyphs.
+fn blank_old_frame(panel: &Panel, writer: &mut GridWriterItem, old_size: UVec2) {
+    let mut old_frame = GridCanvas::new(old_size.x, old_size.y, Cell::BLANK);
+    draw_panel_frame(Some(panel), &mut old_frame);
+    let new_edges = edge_positions(writer.width(), writer.height());
+    for position in edge_positions(old_size.x, old_size.y) {
+        if new_edges.contains(&position) {
+            continue;
+        }
+        let holds_old_frame = old_frame
+            .get(position)
+            .zip(writer.get(position))
+            .is_some_and(|(old, current)| old.glyph() == current.glyph());
+        if holds_old_frame {
+            writer.set(position, panel.blank());
+        }
+    }
+}
+
+/// Which layers the frame system visits: those whose grid or panel changed, without a map view.
+type FramedPanelFilter = (
+    Or<(Changed<TerminalGrid>, Changed<Panel>)>,
+    Without<MapView>,
+);
+
+/// Draws the frame of every panel that has one, when its grid or its `Panel` changed. The frame is
+/// drawn on a copy of the edge cells and only the cells that differ are written back, so a frame
+/// that is already there leaves the grid unchanged and this system does not wake itself up again.
+///
+/// When a framed panel grew or shrank since its frame was drawn, the old frame cells that are now
+/// inside are blanked with the panel's blank first (only those that still show the old frame's
+/// glyph), so a static grid is not left with stray lines.
+fn draw_panel_frames(
+    mut panels: Query<(Entity, &Panel, GridWriter), FramedPanelFilter>,
+    existing: Query<Entity, With<Panel>>,
+    mut drawn_sizes: Local<EntityHashMap<UVec2>>,
+) {
+    drawn_sizes.retain(|&entity, _| existing.contains(entity));
+    for (entity, panel, mut writer) in &mut panels {
+        if panel.frame().is_none() || writer.width() == 0 || writer.height() == 0 {
+            continue;
+        }
+        let size = UVec2::new(writer.width(), writer.height());
+        if let Some(old_size) = drawn_sizes.insert(entity, size)
+            && old_size != size
+        {
+            blank_old_frame(panel, &mut writer, old_size);
+        }
+        let edges = edge_positions(writer.width(), writer.height());
+        let mut scratch = GridCanvas::new(writer.width(), writer.height(), Cell::BLANK)
+            .with_wide_characters(writer.wide_characters());
+        for position in &edges {
+            // A half of a wide character is copied as a plain cell: the scratch grid has no
+            // partner for it, and the real grid blanks the partner when the frame cell is written.
+            if let Some(cell) = writer.get(*position).copied() {
+                scratch.set(*position, cell.with_width(CellWidth::Single));
+            }
+        }
+        draw_panel_frame(Some(panel), &mut scratch);
+        for position in edges {
+            if let Some(cell) = scratch.get(position).copied() {
+                writer.set(position, cell);
+            }
+        }
+    }
+}
+
+/// Warns once per entity that has a framed `Panel` and a `MapView`, whose frame would scroll away.
+fn warn_about_framed_map_views(
+    layers: Query<(Entity, &Panel), With<MapView>>,
+    mut warned: Local<EntityHashSet>,
+) {
+    warned.retain(|&layer| layers.contains(layer));
+    for (layer, panel) in &layers {
+        if panel.frame().is_some() && warned.insert(layer) {
+            warn!(
+                "Panel layer {layer} has a frame and a MapView, but a map view scrolls its cells, \
+                 so no frame is drawn; put the frame on another panel over the map"
+            );
+        }
+    }
 }
 
 /// The columns and rows of a layer whose cells are `layer_cell_size` pixels, when it covers
@@ -289,8 +433,10 @@ pub(super) fn size_panel_layers(
     fonts: Res<GlyphFonts>,
     mut commands: Commands,
     mut warned: Local<EntityHashSet>,
+    mut blank_warned: Local<EntityHashSet>,
 ) {
     warned.retain(|&layer| layers.contains(layer));
+    blank_warned.retain(|&layer| layers.contains(layer));
     for (layer, panel, mut grid, mut dirty_cells, own_font, parent, map_view, mut pending) in
         &mut layers
     {
@@ -341,8 +487,23 @@ pub(super) fn size_panel_layers(
         if let Some(map_view) = map_view {
             size = size.saturating_add(UVec2::splat(map_view.margin().saturating_mul(2)));
         }
+        // On a map layer the view's blank is the one blank. A panel blank that was changed from
+        // the default and differs from it is ignored, with one warning.
+        let blank = map_view.map_or(panel.blank(), MapView::blank);
+        let conflicting =
+            map_view.is_some() && panel.blank() != Cell::BLANK && panel.blank() != blank;
+        if conflicting {
+            if blank_warned.insert(layer) {
+                warn!(
+                    "Panel layer {layer} has a MapView, so the blank of the MapView is used and \
+                     the blank of the Panel is ignored; set the blank on the MapView only"
+                );
+            }
+        } else {
+            blank_warned.remove(&layer);
+        }
         if size.x != grid.width() || size.y != grid.height() {
-            grid.resize_shifted(size.x, size.y, IVec2::ZERO, Cell::default());
+            grid.resize_shifted(size.x, size.y, IVec2::ZERO, blank);
             dirty_cells.mark_all();
             if let Some(pending) = pending.as_mut() {
                 pending.mark_all();
@@ -351,11 +512,24 @@ pub(super) fn size_panel_layers(
     }
 }
 
+/// Registers the system that draws the frames of panels, after the panels are sized and before the
+/// grids are copied to the screen. Content drawn in `Update` is already in the grid by then.
+pub(super) fn add_panel_frame_system(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        draw_panel_frames
+            .after(PanelSystems::Sizing)
+            .before(TerminalSystems::SyncGrids),
+    );
+}
+
 /// Saves [`Panel`] with savestates and registers the systems that follow and size panels. They run
 /// before the stack places its layers, so the bounds are current when the layers are moved. It also
 /// puts [`PanelSystems::Placement`] before [`PanelSystems::Bounds`], and that before
-/// [`PanelSystems::Sizing`].
+/// [`PanelSystems::Sizing`]. The frame system comes with them.
 pub(super) fn add_panel_systems(app: &mut App) {
+    add_panel_frame_system(app);
+    app.add_systems(Update, warn_about_framed_map_views);
     app.register_saved_component::<Panel>()
         .configure_sets(
             PostUpdate,
@@ -374,9 +548,12 @@ pub(super) fn add_panel_systems(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
     use crate::terminal::{
-        GridStack, cell_layout::refresh_grid_cell_sizes, layer_bounds::bounds_offset_pixels,
+        GridStack, HeadlessTerminalPlugin, Terminal, cell_layout::refresh_grid_cell_sizes,
+        layer_bounds::bounds_offset_pixels,
     };
 
     const WIDE: GridFont = GridFont::SAIKSISTT_16X16;
@@ -579,6 +756,222 @@ mod tests {
         let tiny = Panel::new(CellRectangle::new(0, 0, 2, 1)).with_frame(LineStyle::Single);
         let inner = content_area(Some(&tiny), CellRectangle::new(0, 0, 2, 1));
         assert_eq!(inner.size(), UVec2::ZERO);
+    }
+
+    fn framed_panel_app(extra: impl Bundle) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
+        let terminal = app
+            .world_mut()
+            .spawn(Terminal::new(UVec2::new(20, 10), WIDE))
+            .id();
+        let layer = app
+            .world_mut()
+            .spawn((
+                Panel::new(CellRectangle::new(0, 0, 6, 4)).with_frame(LineStyle::Single),
+                extra,
+                ChildOf(terminal),
+            ))
+            .id();
+        for _ in 0..4 {
+            app.update();
+        }
+        (app, layer)
+    }
+
+    fn glyph_at(app: &App, layer: Entity, x: i32, y: i32) -> Option<char> {
+        app.world()
+            .get::<TerminalGrid>(layer)
+            .and_then(|grid| grid.get(IVec2::new(x, y)))
+            .map(Cell::glyph)
+    }
+
+    fn draw_stats(app: &mut App) {
+        app.world_mut()
+            .run_system_once(|mut writers: Query<GridWriter, With<Panel>>| {
+                for mut writer in &mut writers {
+                    writer.clear(Cell::BLANK);
+                    writer.write_text(IVec2::new(1, 1), "HP", CellPaint::default());
+                }
+            })
+            .expect("the drawing system runs");
+    }
+
+    #[test]
+    fn the_frame_survives_clearing_and_drawing_on_a_panel_with_a_grid_writer() {
+        let (mut app, layer) = framed_panel_app(());
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some('┌'));
+        draw_stats(&mut app);
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some(' '));
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some('┌'));
+        assert_eq!(glyph_at(&app, layer, 5, 3), Some('┘'));
+        assert_eq!(glyph_at(&app, layer, 3, 0), Some('─'));
+        assert_eq!(glyph_at(&app, layer, 0, 2), Some('│'));
+        assert_eq!(glyph_at(&app, layer, 1, 1), Some('H'));
+    }
+
+    #[test]
+    fn the_frame_wins_over_content_written_on_the_edge() {
+        let (mut app, layer) = framed_panel_app(());
+        app.world_mut()
+            .run_system_once(|mut writers: Query<GridWriter, With<Panel>>| {
+                for mut writer in &mut writers {
+                    writer.set(IVec2::new(2, 0), Cell::new('x', Color::WHITE, Color::BLACK));
+                }
+            })
+            .expect("the drawing system runs");
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 2, 0), Some('─'));
+    }
+
+    #[test]
+    fn a_frame_that_is_already_drawn_marks_no_cell_for_redraw() {
+        let (mut app, layer) = framed_panel_app(());
+        app.world_mut()
+            .get_mut::<DirtyCells>(layer)
+            .expect("the layer has dirty cells")
+            .bypass_change_detection()
+            .mark_clean();
+        // Flag the grid as changed without editing a cell: the frame system runs and finds the
+        // frame in place.
+        app.world_mut()
+            .get_mut::<TerminalGrid>(layer)
+            .expect("the layer has a grid")
+            .set_changed();
+        app.update();
+        let dirty_cells = app
+            .world()
+            .get::<DirtyCells>(layer)
+            .expect("the layer has dirty cells");
+        assert_eq!(dirty_cells.changed_indices(), Some([].as_slice()));
+    }
+
+    #[test]
+    fn a_framed_map_view_layer_gets_no_frame() {
+        let (app, layer) = framed_panel_app(MapView::default());
+        assert_ne!(glyph_at(&app, layer, 0, 0), Some('┌'));
+    }
+
+    #[test]
+    fn a_frame_over_a_wide_character_on_the_edge_leaves_no_half_behind() {
+        use crate::terminal::WideCharacters;
+
+        let canvas =
+            GridCanvas::new(0, 0, Cell::BLANK).with_wide_characters(WideCharacters::TwoCells);
+        let (mut app, layer) = framed_panel_app(TerminalGrid::from(canvas));
+        app.world_mut()
+            .run_system_once(|mut writers: Query<GridWriter, With<Panel>>| {
+                for mut writer in &mut writers {
+                    // A wide character in columns 4 and 5; column 5 is the right frame edge.
+                    writer.set(
+                        IVec2::new(4, 1),
+                        Cell::new('中', Color::WHITE, Color::BLACK),
+                    );
+                }
+            })
+            .expect("the drawing system runs");
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 5, 1), Some('│'));
+        let grid = app.world().get::<TerminalGrid>(layer).expect("a grid");
+        let lead = grid.get(IVec2::new(4, 1)).expect("the cell exists");
+        assert_ne!(lead.glyph(), '中');
+        assert_eq!(lead.width(), CellWidth::Single);
+        let edge = grid.get(IVec2::new(5, 1)).expect("the cell exists");
+        assert_eq!(edge.width(), CellWidth::Single);
+    }
+
+    fn panel_with_blank_app(blank: Cell) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
+        let terminal = app
+            .world_mut()
+            .spawn(Terminal::new(UVec2::new(20, 10), WIDE))
+            .id();
+        let layer = app
+            .world_mut()
+            .spawn((
+                Panel::new(CellRectangle::new(0, 0, 4, 3)).with_blank(blank),
+                ChildOf(terminal),
+            ))
+            .id();
+        for _ in 0..4 {
+            app.update();
+        }
+        (app, layer)
+    }
+
+    #[test]
+    fn a_transparent_blank_starts_transparent_and_fills_new_cells_when_the_panel_grows() {
+        let (mut app, layer) = panel_with_blank_app(Cell::TRANSPARENT);
+        let cell_at = |app: &App, x: i32, y: i32| {
+            app.world()
+                .get::<TerminalGrid>(layer)
+                .and_then(|grid| grid.get(IVec2::new(x, y)))
+                .copied()
+        };
+        assert_eq!(cell_at(&app, 0, 0), Some(Cell::TRANSPARENT));
+        assert_eq!(cell_at(&app, 3, 2), Some(Cell::TRANSPARENT));
+        app.world_mut()
+            .get_mut::<Panel>(layer)
+            .expect("the layer has a panel")
+            .set_rectangle(CellRectangle::new(0, 0, 8, 5));
+        app.update();
+        assert_eq!(cell_at(&app, 7, 4), Some(Cell::TRANSPARENT));
+        let default_panel = Panel::new(CellRectangle::new(0, 0, 1, 1));
+        assert_eq!(default_panel.blank(), Cell::BLANK);
+    }
+
+    #[test]
+    fn a_map_layer_grows_with_the_blank_of_its_map_view_and_ignores_a_different_panel_blank() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin));
+        let terminal = app
+            .world_mut()
+            .spawn(Terminal::new(UVec2::new(20, 10), WIDE))
+            .id();
+        let layer = app
+            .world_mut()
+            .spawn((
+                // The panel's own blank differs from the view's: it is ignored with one warning.
+                Panel::new(CellRectangle::new(0, 0, 4, 3)).with_blank(Cell::new(
+                    'x',
+                    Color::WHITE,
+                    Color::BLACK,
+                )),
+                MapView::default().with_blank(Cell::TRANSPARENT),
+                ChildOf(terminal),
+            ))
+            .id();
+        for _ in 0..4 {
+            app.update();
+        }
+        let grid = app.world().get::<TerminalGrid>(layer).expect("a grid");
+        assert_eq!(grid.get(IVec2::new(0, 0)), Some(&Cell::TRANSPARENT));
+        app.world_mut()
+            .get_mut::<Panel>(layer)
+            .expect("the layer has a panel")
+            .set_rectangle(CellRectangle::new(0, 0, 8, 5));
+        app.update();
+        let grid = app.world().get::<TerminalGrid>(layer).expect("a grid");
+        assert_eq!(grid.get(IVec2::new(9, 6)), Some(&Cell::TRANSPARENT));
+    }
+
+    #[test]
+    fn a_grown_framed_panel_blanks_the_old_frame_cells_that_are_now_inside() {
+        let (mut app, layer) = framed_panel_app(());
+        assert_eq!(glyph_at(&app, layer, 5, 1), Some('│'));
+        app.world_mut()
+            .get_mut::<Panel>(layer)
+            .expect("the layer has a panel")
+            .set_rectangle(CellRectangle::new(0, 0, 8, 5));
+        app.update();
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 5, 1), Some(' '));
+        assert_eq!(glyph_at(&app, layer, 3, 3), Some(' '));
+        assert_eq!(glyph_at(&app, layer, 7, 1), Some('│'));
+        assert_eq!(glyph_at(&app, layer, 3, 4), Some('─'));
+        assert_eq!(glyph_at(&app, layer, 7, 4), Some('┘'));
     }
 
     #[test]

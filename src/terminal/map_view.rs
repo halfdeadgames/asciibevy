@@ -122,7 +122,9 @@ impl MapView {
     }
 
     /// This view with `blank` as the cell that scrolling leaves in the cells it uncovers, until
-    /// the game fills them.
+    /// the game fills them. On a layer that is also a [`Panel`](super::Panel), this is the one
+    /// blank: it also fills the cells of the panel's grid when it is created or grown, and the
+    /// panel's own blank ([`Panel::with_blank`](super::Panel::with_blank)) is ignored.
     #[must_use]
     pub const fn with_blank(mut self, blank: Cell) -> Self {
         self.blank = blank;
@@ -526,11 +528,24 @@ impl MapViewWriterItem<'_, '_> {
     /// Moves the window so the map cell `cell` is at the center of the visible area, with the
     /// same edge handling as [`follow_point`](Self::follow_point).
     ///
+    /// At zoom 1 the window rests on whole cells (a fractional zoom cannot): `cell` lands at visible column
+    /// `floor(visible_width / 2)` and row `floor(visible_height / 2)`, so an odd size puts it in
+    /// the middle and an even size puts it one cell right of and below the middle line. The
+    /// layer's offset is zero at rest.
+    ///
     /// ```ignore
     /// view.follow_cell(player.cell);
     /// ```
     pub fn follow_cell(&mut self, cell: IVec2) {
-        self.follow_point(cell.as_vec2() + Vec2::splat(0.5));
+        self.follow_point(self.whole_cell_point(cell));
+    }
+
+    /// The point that [`follow_point`](Self::follow_point) must center so that `cell` lands at
+    /// visible column `floor(visible_width / 2)` and row `floor(visible_height / 2)`, which gives
+    /// a whole-cell origin with no leftover offset.
+    pub(super) fn whole_cell_point(&self, cell: IVec2) -> Vec2 {
+        let half = self.visible_cells() / 2.0;
+        cell.as_vec2() + (half - half.floor())
     }
 
     /// Moves the window so the map point `point` is at the center of the visible area, with the
@@ -573,8 +588,23 @@ impl MapViewWriterItem<'_, '_> {
                         self.view.vertical_alignment,
                     ),
             );
+            // A map smaller than the view sits by its alignment, which can be half a cell; round
+            // that axis so the view still rests on whole cells.
+            if bounds_size.x < visible.x {
+                top_left.x = top_left.x.round();
+            }
+            if bounds_size.y < visible.y {
+                top_left.y = top_left.y.round();
+            }
         }
         self.follow_camera(top_left * cell_size.as_vec2());
+    }
+
+    /// Whether a follow can move the window now: the layer's cell size is known and the visible
+    /// area is not empty.
+    pub(super) fn can_follow(&self) -> bool {
+        let visible = self.visible_cells();
+        self.cell_size.get().is_some() && visible.x > 0.0 && visible.y > 0.0
     }
 
     /// Follows a camera: puts the map cell under `camera_position` at the layer's visible
@@ -1422,22 +1452,42 @@ mod tests {
     }
 
     #[test]
-    fn follow_cell_puts_the_cell_center_at_the_center_of_the_visible_area() {
+    fn follow_cell_rests_on_whole_cells_with_the_cell_at_half_the_visible_size() {
+        // Visible 10 by 6 (even): the cell lands at column 5 and row 3, so the top-left is
+        // (0, 2) with no leftover, and the offset is only the margin.
         let mut world = World::new();
         let entity = spawn_followed_view(&mut world, MapView::new(IVec2::ZERO));
         follow_cell_in(&mut world, IVec2::new(5, 5));
-        // The visible top-left is (0.5, 2.5): cell (0, 2), half a cell leftover, minus the margin.
         assert_eq!(
             origin_and_offset(&world, entity),
-            (IVec2::new(-1, 1), Vec2::new(-24.0, -24.0))
+            (IVec2::new(-1, 1), Vec2::new(-16.0, -16.0))
         );
     }
 
     #[test]
-    fn follow_cell_is_follow_point_at_the_cell_center() {
+    fn follow_cell_with_an_odd_visible_size_centers_the_cell_with_no_leftover() {
+        // A 13 by 9 grid with a margin of 1 shows 11 by 7 cells: the cell lands at column 5, row 3.
+        let mut world = World::new();
+        let grid = TerminalGrid::from(GridCanvas::new(13, 9, BLANK));
+        let entity = world
+            .spawn((
+                grid,
+                MapView::new(IVec2::ZERO),
+                GridCellSize::known(CELL_PIXELS),
+            ))
+            .id();
+        follow_cell_in(&mut world, IVec2::new(20, 30));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(14, 26), Vec2::new(-16.0, -16.0))
+        );
+    }
+
+    #[test]
+    fn follow_cell_is_follow_point_at_the_whole_cell_point() {
         let mut world = World::new();
         let entity = spawn_followed_view(&mut world, MapView::new(IVec2::ZERO));
-        follow_point_in(&mut world, Vec2::new(-3.5, 9.5));
+        follow_point_in(&mut world, Vec2::new(-4.0, 9.0));
         let by_point = origin_and_offset(&world, entity);
         follow_cell_in(&mut world, IVec2::new(0, 0));
         follow_cell_in(&mut world, IVec2::new(-4, 9));
@@ -1477,11 +1527,11 @@ mod tests {
         let mut world = World::new();
         let view = MapView::new(IVec2::ZERO).with_margin(2);
         let entity = spawn_followed_view(&mut world, view);
-        // Visible 8 by 4: the top-left is (0.5, 2.5), and the origin sits 2 cells further out.
+        // Visible 8 by 4: the top-left is (0, 2), and the origin sits 2 cells further out.
         follow_cell_in(&mut world, IVec2::new(4, 4));
         assert_eq!(
             origin_and_offset(&world, entity),
-            (IVec2::new(-2, 0), Vec2::new(-40.0, -40.0))
+            (IVec2::new(-2, 0), Vec2::new(-32.0, -32.0))
         );
     }
 
@@ -1504,7 +1554,7 @@ mod tests {
         follow_cell_in(&mut world, IVec2::new(10, 10));
         assert_eq!(
             origin_and_offset(&world, entity),
-            (IVec2::new(4, 6), Vec2::new(-24.0, -24.0))
+            (IVec2::new(4, 6), Vec2::new(-16.0, -16.0))
         );
     }
 
@@ -1555,6 +1605,19 @@ mod tests {
         assert_eq!(
             world.get::<MapView>(entity).unwrap().origin(),
             IVec2::new(3, 15)
+        );
+    }
+
+    #[test]
+    fn a_small_centered_map_rests_on_whole_cells_even_when_the_difference_is_odd() {
+        let mut world = World::new();
+        // A 3 by 1 map in a 10 by 6 visible area: the centered top-left would be (-3.5, -2.5).
+        let view = MapView::new(IVec2::ZERO).with_map_bounds(CellRectangle::new(0, 0, 3, 1));
+        let entity = spawn_followed_view(&mut world, view);
+        follow_cell_in(&mut world, IVec2::new(1, 0));
+        assert_eq!(
+            origin_and_offset(&world, entity),
+            (IVec2::new(-5, -4), Vec2::new(-16.0, -16.0))
         );
     }
 

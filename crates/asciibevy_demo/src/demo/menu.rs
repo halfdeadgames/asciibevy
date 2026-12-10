@@ -190,10 +190,12 @@ pub enum DemoScene {
     SpellTargeting,
     /// A match-three puzzle on an 8 by 8 board that fits a phone screen: drag or tap to swap.
     MatchPuzzle,
+    /// A roguelike screen: a map that follows the player, a stats panel, and a message log.
+    MapAndHud,
 }
 
 impl DemoScene {
-    const ALL: [Self; 48] = [
+    const ALL: [Self; 49] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -242,6 +244,7 @@ impl DemoScene {
         Self::MessageLog,
         Self::SpellTargeting,
         Self::MatchPuzzle,
+        Self::MapAndHud,
     ];
 }
 
@@ -506,6 +509,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Layer panels", DemoScene::LayerPanels),
                 scene("Fit to window", DemoScene::FitToWindow),
                 scene("Spell targeting", DemoScene::SpellTargeting),
+                scene("Map and HUD", DemoScene::MapAndHud),
             ],
         },
         MenuNode {

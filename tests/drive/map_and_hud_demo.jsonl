@@ -1,0 +1,61 @@
+{"command":"wait_until_drawn"}
+{"command":"wait_until","check":"fonts_loaded","timeout_seconds":10}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":12},"equals":"Demos > Maps"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":9,"column":1,"length":13},"equals":"> Map and HUD"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":60}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":26},"equals":"Demos > Maps > Map and HUD"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD stats","row":1,"column":1,"length":8},"equals":"HP 20/20"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD stats","row":4,"column":1,"length":7},"equals":"Depth 1"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD stats","row":5,"column":1,"length":6},"equals":"Turn 0"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD map","row":20,"column":31,"length":1},"equals":"@"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD map","row":20,"column":33,"length":1},"equals":"r"}
+{"command":"screenshot","path":"screenshots/map-and-hud/01-start.png"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":60}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD stats","row":5,"column":1,"length":6},"equals":"Turn 1"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD map","row":20,"column":30,"length":1},"equals":"."}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD map","row":20,"column":31,"length":1},"equals":"@"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD map","row":20,"column":32,"length":1},"equals":"r"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD stats","row":5,"column":1,"length":6},"equals":"Turn 2"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD log","row":4,"column":0,"length":9},"equals":"Rat takes"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD map","row":20,"column":31,"length":1},"equals":"@"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD stats","row":1,"column":1,"length":8},"equals":"HP 20/20"}
+{"command":"screenshot","path":"screenshots/map-and-hud/02-after-bump.png"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":80}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD stats","row":5,"column":1,"length":6},"equals":"Turn 6"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD map","row":20,"column":31,"length":1},"equals":"@"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD map","row":16,"column":31,"length":1},"equals":"."}
+{"command":"screenshot","path":"screenshots/map-and-hud/03-followed.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Map and HUD map","row":20,"column":35}}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Map and HUD hover","row":20,"column":35,"length":1,"part":"background"},"equals":["#ffff0066"]}
+{"command":"expect","check":"drawn_cells","arguments":{"grid":"Map and HUD hover","row":20,"column":37,"length":1,"part":"background"},"equals":["#00000000"]}
+{"command":"screenshot","path":"screenshots/map-and-hud/04-hover.png"}
+{"command":"click","at":{"target":"grid_cell","grid":"Map and HUD map","row":20,"column":35}}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Map and HUD log","row":4,"column":0,"length":16},"equals":"You see a floor."}
+{"command":"screenshot","path":"screenshots/map-and-hud/05-clicked.png"}
+{"command":"time_real"}
+{"command":"quit"}

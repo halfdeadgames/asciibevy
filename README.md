@@ -178,6 +178,21 @@ commands.spawn((
 
 A glyph that should disappear after its effects carries `DespawnWhenDone`. It is despawned once it has no timed effect and no slide left, so `commands.entity(piece).insert((GridPop::new(0.15), GridFade::out(0.15), DespawnWhenDone))` pops, fades, and removes the piece. An effect that runs forever keeps the glyph. The marker waits for the glyph's first effect or slide, so it can be added before them, and a marker that never gets one keeps its glyph. `then_despawn` on a fade or a slide does the same for that one effect.
 
+## Map windows and panel frames
+
+`FollowTarget` on a `MapView` layer scrolls the map to keep a target in the middle, with no per-frame call. `FollowTarget::new(entity)` follows an entity that has a `MapPosition(IVec2)` in map cells, and `FollowTarget::cell(cell)` follows a cell of your own, for a game that keeps its own position type. `smoothing_seconds(0.15)` makes the view cover about 95 percent of the distance in that time, whatever the frame rate. Without it the view snaps. At zoom 1 the view comes to rest on whole cells, with the target in column `width / 2` and row `height / 2` of the visible area, rounded down. `set_target` and `set_cell` switch between the two kinds of target, and the last call wins. The follow runs in `PostUpdate`, so a move made in `Update` shows in the same frame. Give the `MapView` a margin of at least 1 (the default), so the cells that a move uncovers are drawn before they scroll into sight. A target without a `MapPosition` logs one warning and the view stays.
+
+```rust
+commands.spawn((
+    Panel::new(CellRectangle::new(0, 0, 60, 40)),
+    MapView::default().with_margin(1),
+    FollowTarget::new(player).smoothing_seconds(0.15),
+    ChildOf(screen),
+));
+```
+
+A `Panel` with a frame (`Panel::with_frame`) has its frame redrawn by the library after your writes, so `clear(Cell::BLANK)` and your own drawing never erase it. `Cell::BLANK` is the white space on black that every new grid starts with. A frame on a `MapView` layer is not supported, because the map would scroll it away; the panel gets one warning and no frame. `Panel::with_blank(cell)` sets the cell that the panel's new and grown cells start with, for example `Cell::TRANSPARENT` for an overlay. On a `MapView` layer the view's own blank (`MapView::with_blank`) is used instead, so set it there.
+
 ## Glyphs the drawing helpers rely on
 
 To restyle the drawing helpers, give your sheet glyphs for these characters. Anything you leave out comes from Saiksistt.
