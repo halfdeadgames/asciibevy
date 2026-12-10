@@ -47,10 +47,10 @@
 //! - The choices are a separate `ChoicesPanel` entity with a blink zone child, not a `ChoiceMenu`
 //!   inserted on the dialogue entity: the dialogue text layer clears itself on every redraw, so
 //!   anything drawn on it would be wiped.
-//! - `TweenClock` is a root import of `asciibevy`, not in the prelude; the blink zone's clock is
-//!   read from it.
+//! - The blink zone is set from the cells `write_row` returns, and it restarts its blink on its
+//!   own when the prompt appears, so the scene reads no clock.
 
-use asciibevy::{TweenClock, TypewriterSystems, save_state::SaveStateAppExt};
+use asciibevy::{TypewriterSystems, save_state::SaveStateAppExt};
 use asciibevy_ui::prelude::*;
 use bevy::prelude::*;
 
@@ -74,7 +74,6 @@ const PROMPT_BLINK_SECONDS: f32 = 1.0;
 const DIALOGUE: &str = "[color=gold]Mira[/color]\nThe [highlight]lantern[/highlight] is \
                         [wait=0.5]gone.";
 const PROMPT: &str = "press a key";
-const PROMPT_COLUMNS: u32 = 11;
 const CHOICES: [&str; 2] = ["Ask about the lantern", "Leave"];
 const HINT: &str = "Any key: choices   Up, Down, Enter, or click: choose   Space or R: replay";
 
@@ -197,7 +196,6 @@ pub fn register(app: &mut App) {
                 handle_keys.before(TypewriterSystems),
                 draw_choices_panel,
                 draw_screen,
-                place_prompt_zone,
             )
                 .chain()
                 .run_if(in_state(SCREEN)),
@@ -248,7 +246,7 @@ fn spawn_dialogue_box(mut commands: Commands) -> Result {
         PickEmptyCells,
         children![(
             Name::new(format!("{NAME} prompt blink")),
-            // Empty until the prompt shows; `place_prompt_zone` moves it.
+            // Empty until the prompt shows; `draw_choices_panel` moves it.
             CellEffectZone::new(
                 CellRectangle::new(0, 0, 0, 0),
                 [CellEffect::blink(PROMPT_BLINK_SECONDS)]
@@ -301,13 +299,21 @@ fn choose_clicked_row(
 }
 
 /// Draws the prompt, the choices, or the result onto the choices panel. The panel has the colors
-/// of the terminal under it, so it hides nothing, and the selected row is drawn inverted.
-fn draw_choices(target: &mut impl DrawTarget, state: &DialogueState, list: &ListView) {
+/// of the terminal under it, so it hides nothing, and the selected row is drawn inverted. Returns
+/// the cells of the prompt, or an empty rectangle when the prompt is not shown.
+fn draw_choices(
+    target: &mut impl DrawTarget,
+    state: &DialogueState,
+    list: &ListView,
+) -> CellRectangle {
     let area = target.area();
     target.fill_rectangle(area, ' ', CHOICES_PAINT);
+    let mut prompt_cells = CellRectangle::new(0, 0, 0, 0);
     match state.phase {
         DialoguePhase::Typing => {}
-        DialoguePhase::WaitingForKey => target.write_row(area, 0, PROMPT, PROMPT_PAINT),
+        DialoguePhase::WaitingForKey => {
+            prompt_cells = target.write_row(area, 0, PROMPT, PROMPT_PAINT);
+        }
         DialoguePhase::Choosing => {
             for (row, index) in list.visible() {
                 let is_selected = list.selected() == Some(index);
@@ -335,14 +341,19 @@ fn draw_choices(target: &mut impl DrawTarget, state: &DialogueState, list: &List
             );
         }
     }
+    prompt_cells
 }
 
+/// Draws the choices panel and puts the blink zone on the prompt it wrote. The zone restarts on
+/// its own when the prompt appears.
 fn draw_choices_panel(
     state: Single<&DialogueState, With<Screen>>,
     mut panel: Single<(GridWriter, &ListView), With<ChoicesPanel>>,
+    mut prompt_zone: Single<&mut CellEffectZone, With<PromptZone>>,
 ) {
     let (writer, list) = &mut *panel;
-    draw_choices(writer, &state, list);
+    let prompt_cells = draw_choices(writer, &state, list);
+    prompt_zone.set_shape(prompt_cells);
 }
 
 /// Draws what is on the terminal itself, under the panels: the background and the hint.
@@ -350,26 +361,6 @@ fn draw_screen(mut screen: Single<GridWriter, With<Screen>>) {
     let hint = hint_rectangle(screen.area());
     screen.clear(BASE_FILL);
     screen.write_row(hint, 0, HINT, LABEL_PAINT);
-}
-
-/// Moves the blink zone onto the prompt while it shows, and restarts the blink when it appears.
-fn place_prompt_zone(
-    state: Single<Ref<DialogueState>, With<Screen>>,
-    mut zone: Single<(&mut CellEffectZone, &TweenClock), With<PromptZone>>,
-) {
-    let (zone, clock) = &mut *zone;
-    let showing = state.phase == DialoguePhase::WaitingForKey;
-    let rectangle = if showing {
-        CellRectangle::new(0, 0, PROMPT_COLUMNS, 1)
-    } else {
-        CellRectangle::new(0, 0, 0, 0)
-    };
-    if zone.shape() != rectangle.into() {
-        zone.set_shape(rectangle);
-    }
-    if showing && state.is_changed() {
-        zone.set_start_seconds(clock.elapsed_seconds());
-    }
 }
 
 #[cfg(test)]
@@ -409,11 +400,6 @@ mod tests {
     #[test]
     fn the_typewriter_speed_is_accepted() {
         assert!(TypewriterRun::per_second(TYPEWRITER_RATE).is_ok());
-    }
-
-    #[test]
-    fn the_prompt_width_is_the_prompt_length() {
-        assert_eq!(PROMPT.chars().count(), PROMPT_COLUMNS as usize);
     }
 
     #[test]

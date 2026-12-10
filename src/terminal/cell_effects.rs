@@ -272,11 +272,13 @@ impl CellEffect {
     /// CellEffectZone::new(prompt_cells, [CellEffect::blink(0.5)]);
     /// ```
     ///
-    /// A blinking caret should be visible while the user types. Reset the zone's start on each key
-    /// press, so its blink begins with the caret shown:
+    /// A zone restarts its blink, beginning with the glyphs shown, when its shape goes from empty
+    /// to non-empty (a prompt that appears) and when you call
+    /// [`CellEffectZone::restart`]. A blinking caret should be visible while the user types, so
+    /// restart the zone on each key press:
     ///
     /// ```ignore
-    /// zone.set_start_seconds(clock.elapsed_seconds());
+    /// caret_zone.restart();
     /// ```
     #[must_use]
     pub const fn blink(period_seconds: f32) -> Self {
@@ -743,6 +745,11 @@ impl CellShape for ZoneShape {
 /// Several zones may share a layer, and cells in more than one zone get the effects of each, zones
 /// in ascending [`order`](Self::order). Zones with the same order fall back to entity order, which
 /// may change after a savestate load, so zones that overlap should use distinct orders.
+///
+/// Restarting: a zone whose shape goes from empty to non-empty (see
+/// [`set_shape`](Self::set_shape)) restarts its effects from its clock time. A zone spawned already
+/// shown does not restart, and loading a savestate does not restart it. Call
+/// [`restart`](Self::restart) for any other case.
 #[derive(Component, Reflect, Clone, Debug, PartialEq)]
 #[reflect(Component)]
 #[require(TweenClock)]
@@ -754,6 +761,12 @@ pub struct CellEffectZone {
     paused: bool,
     hash_seed: u32,
     order: i32,
+    // The two flags below are bookkeeping for `restart_zones`. They are not saved: a restart that
+    // is still pending in a savestate is dropped, and after a load a shown zone does not restart.
+    #[reflect(ignore)]
+    restart_requested: bool,
+    #[reflect(ignore)]
+    was_empty: bool,
     // Keep this the last field: the old-snapshot test cuts the saved text at it. It is defaulted
     // so savestates written before it existed still load.
     #[reflect(default)]
@@ -785,6 +798,8 @@ impl CellEffectZone {
             paused: false,
             hash_seed: 0,
             order: 0,
+            restart_requested: false,
+            was_empty: false,
             lifetime_seconds: None,
         }
     }
@@ -795,7 +810,9 @@ impl CellEffectZone {
     /// The end is `start_seconds + lifetime_seconds`, so changing the start time moves the end; for
     /// a short burst leave the start time at 0. Once the clock reaches the end, the zone despawns
     /// for good: seeking the clock back or restarting it cannot revive it, and seeking past the end
-    /// despawns it. The clock stands still while the zone is paused, so a paused zone does not end.
+    /// despawns it. [`restart`](Self::restart) does not revive an ended zone either; on a zone that
+    /// has not ended it moves the start, and so the end. The clock stands still while the zone is
+    /// paused, so a paused zone does not end.
     /// A lifetime that is negative or not finite counts as 0: the zone ends as soon as its clock
     /// reaches its start time (the first frame, for a start time of 0). The zone is checked every
     /// frame, before the effects are drawn. It must carry `Saved` to come back after a savestate
@@ -908,8 +925,22 @@ impl CellEffectZone {
 
     /// Replaces the covered cells. `shape` is a [`ZoneShape`] or a [`CellRectangle`], as for
     /// [`new`](Self::new).
+    ///
+    /// Calling it every frame is fine: a shape equal to the current one is not written again.
+    /// Bevy still marks the zone changed whenever this is called through `Mut`, so a system
+    /// that watches `Changed<CellEffectZone>` sees a change even for an equal shape. Going from an empty shape (zero width or height) to a non-empty
+    /// one restarts the effects from the zone's clock time, so a prompt that appears blinks from
+    /// shown. A zone spawned already shown does not restart, and neither does a savestate load;
+    /// call [`restart`](Self::restart) for other cases.
+    ///
+    /// ```ignore
+    /// prompt_zone.set_shape(screen.write_row(area, 0, "Press a key", paint));
+    /// ```
     pub fn set_shape(&mut self, shape: impl Into<ZoneShape>) {
-        self.shape = shape.into();
+        let shape = shape.into();
+        if self.shape != shape {
+            self.shape = shape;
+        }
     }
 
     /// Replaces the effects.
@@ -920,6 +951,26 @@ impl CellEffectZone {
     /// Replaces the clock time at which the effects start.
     pub const fn set_start_seconds(&mut self, start_seconds: f32) {
         self.start_seconds = start_seconds;
+    }
+
+    /// Starts the effects again from the zone's own clock time, so a blink begins with the
+    /// glyphs shown. Use it when something should catch the eye again, such as a caret after a key
+    /// press. You need no clock: a system sets the start time before the effects are drawn this
+    /// frame. A zone whose shape goes from empty to non-empty restarts on its own, so a prompt
+    /// that is shown with [`set_shape`](Self::set_shape) needs no call.
+    ///
+    /// A zone that has ended is despawned and does not come back, as for
+    /// [`with_lifetime_seconds`](Self::with_lifetime_seconds). Because the end is
+    /// `start_seconds + lifetime_seconds`, a restart also moves the end of a zone that has a
+    /// lifetime and has not ended yet.
+    ///
+    /// ```ignore
+    /// if keys.get_just_pressed().next().is_some() {
+    ///     caret_zone.restart();
+    /// }
+    /// ```
+    pub const fn restart(&mut self) {
+        self.restart_requested = true;
     }
 
     /// Chooses between map cells and grid cells for the shape.
@@ -1257,6 +1308,32 @@ fn advance_zone_clocks(time: Res<Time>, mut zones: Query<(&CellEffectZone, &mut 
     }
 }
 
+/// Sets the start time of every zone that asked for a restart or whose shape went from empty to
+/// non-empty to its clock's time. A zone that has already reached its end is left alone, so a
+/// restart cannot revive it.
+///
+/// A zone counts as empty once this system has seen it empty, so at spawn and after a savestate
+/// load a shown zone does not restart.
+fn restart_zones(mut zones: Query<(&mut CellEffectZone, &TweenClock)>) {
+    for (mut zone, clock) in &mut zones {
+        let is_empty = zone.shape().bounds().is_empty();
+        let appeared = zone.was_empty && !is_empty;
+        if !appeared && !zone.restart_requested {
+            if zone.was_empty != is_empty {
+                zone.was_empty = is_empty;
+            }
+            continue;
+        }
+        let seconds = clock.elapsed_seconds();
+        let has_ended = zone.end_seconds().is_some_and(|end| seconds >= end);
+        zone.restart_requested = false;
+        zone.was_empty = is_empty;
+        if !has_ended {
+            zone.start_seconds = seconds;
+        }
+    }
+}
+
 /// Despawns every running zone whose clock has reached the end of its lifetime. A paused zone
 /// does not end.
 fn end_finished_zones(
@@ -1391,7 +1468,10 @@ pub(super) fn add_cell_effect_systems(app: &mut App) {
         // Judged on the clock that is about to be drawn (`apply_cell_effects` runs later, in
         // `PostUpdate`), so a burst ends on the frame its clock reaches the end, not on the next
         // fixed step.
-        .add_systems(Update, end_finished_zones);
+        .add_systems(Update, end_finished_zones)
+        // After the callers' `Update` systems set shapes and ask for restarts, before the effects
+        // are drawn.
+        .add_systems(PostUpdate, restart_zones);
 }
 
 /// Registers the system that draws the effected cells into the grid drawings. It needs `Assets`
@@ -1400,6 +1480,7 @@ pub(super) fn add_cell_effect_drawing_systems(app: &mut App) {
     app.add_systems(
         PostUpdate,
         apply_cell_effects
+            .after(restart_zones)
             .after(TerminalSystems::SyncGrids)
             .before(resize_grown_atlases)
             .before(AssetEventSystems)
@@ -2101,6 +2182,102 @@ mod tests {
         assert!(zone_survives(-2.0, false, 0.9));
         assert!(!zone_survives(-2.0, false, 1.0));
         assert!(!zone_survives(f32::NAN, false, 1.0));
+    }
+
+    fn restart_world(shape: CellRectangle) -> (World, Entity) {
+        let mut world = World::new();
+        let zone = CellEffectZone::new(shape, [CellEffect::blink(0.5)]);
+        let entity = world.spawn((zone, TweenClock::default())).id();
+        (world, entity)
+    }
+
+    fn run_restart(world: &mut World, clock_seconds: f32) {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut clocks = world.query::<&mut TweenClock>();
+        for mut clock in clocks.iter_mut(world) {
+            clock.seek(clock_seconds).unwrap();
+        }
+        world.run_system_once(restart_zones).unwrap();
+    }
+
+    fn start_of(world: &World, entity: Entity) -> f32 {
+        world.get::<CellEffectZone>(entity).unwrap().start_seconds()
+    }
+
+    #[test]
+    fn a_zone_that_goes_from_empty_to_shown_restarts_at_the_clock_time() {
+        let (mut world, entity) = restart_world(CellRectangle::new(0, 0, 0, 0));
+        run_restart(&mut world, 1.0);
+        assert_eq!(start_of(&world, entity), 0.0);
+        world
+            .get_mut::<CellEffectZone>(entity)
+            .unwrap()
+            .set_shape(CellRectangle::new(2, 1, 5, 1));
+        run_restart(&mut world, 2.5);
+        assert_eq!(start_of(&world, entity), 2.5);
+        // Staying shown does not restart it again.
+        run_restart(&mut world, 3.5);
+        assert_eq!(start_of(&world, entity), 2.5);
+    }
+
+    #[test]
+    fn a_zone_that_is_shown_at_spawn_does_not_restart() {
+        let (mut world, entity) = restart_world(CellRectangle::new(0, 0, 3, 1));
+        run_restart(&mut world, 4.0);
+        assert_eq!(start_of(&world, entity), 0.0);
+    }
+
+    #[test]
+    fn a_zone_loaded_from_a_savestate_does_not_restart_while_shown() {
+        use bevy::reflect::FromReflect;
+
+        let (mut world, entity) = restart_world(CellRectangle::new(0, 0, 0, 0));
+        run_restart(&mut world, 1.0);
+        world
+            .get_mut::<CellEffectZone>(entity)
+            .unwrap()
+            .set_shape(CellRectangle::new(0, 0, 3, 1));
+        // The flags are not saved, so a copy made through reflection starts without them.
+        let original = world.get::<CellEffectZone>(entity).unwrap().clone();
+        let loaded = CellEffectZone::from_reflect(&original).unwrap();
+        let mut load_world = World::new();
+        let loaded_entity = load_world.spawn((loaded, TweenClock::default())).id();
+        run_restart(&mut load_world, 6.0);
+        assert_eq!(start_of(&load_world, loaded_entity), 0.0);
+    }
+
+    #[test]
+    fn setting_an_equal_shape_keeps_the_shape_and_a_new_shape_replaces_it() {
+        let shape = CellRectangle::new(1, 1, 2, 2);
+        let mut zone = CellEffectZone::new(shape, [CellEffect::blink(0.5)]);
+        zone.set_shape(shape);
+        assert_eq!(zone.shape().bounds(), shape);
+        let other = CellRectangle::new(0, 0, 1, 1);
+        zone.set_shape(other);
+        assert_eq!(zone.shape().bounds(), other);
+    }
+
+    #[test]
+    fn restart_sets_the_start_to_the_clock_time_once() {
+        let (mut world, entity) = restart_world(CellRectangle::new(0, 0, 3, 1));
+        run_restart(&mut world, 1.0);
+        world.get_mut::<CellEffectZone>(entity).unwrap().restart();
+        run_restart(&mut world, 2.0);
+        assert_eq!(start_of(&world, entity), 2.0);
+        run_restart(&mut world, 3.0);
+        assert_eq!(start_of(&world, entity), 2.0);
+    }
+
+    #[test]
+    fn restart_does_not_revive_a_zone_past_its_end() {
+        let mut world = World::new();
+        let zone = CellEffectZone::new(CellRectangle::new(0, 0, 3, 1), [CellEffect::blink(0.5)])
+            .with_lifetime_seconds(1.0);
+        let entity = world.spawn((zone, TweenClock::default())).id();
+        world.get_mut::<CellEffectZone>(entity).unwrap().restart();
+        run_restart(&mut world, 1.5);
+        assert_eq!(start_of(&world, entity), 0.0);
     }
 
     #[test]

@@ -53,6 +53,16 @@ pub struct CellRectangle {
 }
 
 impl CellRectangle {
+    /// Whether the rectangle has no cells: its width or its height is 0.
+    ///
+    /// ```ignore
+    /// assert!(CellRectangle::new(3, 4, 0, 5).is_empty());
+    /// ```
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
     /// Creates a rectangle from its top-left corner and size.
     pub const fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
         Self {
@@ -1132,10 +1142,19 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
     /// [`write_truncated_text`](Self::write_truncated_text); a [`TextPaint`] made by `default()`
     /// keeps each cell's colors.
     ///
+    /// Returns the cells the text took: a one-row rectangle at the start of the row, as wide as
+    /// the text. The width counts cells, so a wide character counts 2 and a cutting ellipsis 1. The
+    /// cleared rest of the row is not part of it. Empty text, or a `row` outside the rectangle, gives a
+    /// width of 0 (see [`CellRectangle::is_empty`]). The result is not clipped to the grid. Use it
+    /// to place something on the text, such as a blinking `CellEffectZone`; you can ignore it
+    /// otherwise.
+    ///
     /// ```ignore
     /// for (row, index) in list.visible() {
     ///     screen.write_row(inner, row, &names[index], TextPaint::default());
     /// }
+    /// let written = screen.write_row(area, 0, "Press a key", TextPaint::default());
+    /// prompt_zone.set_shape(written);
     /// ```
     fn write_row(
         &mut self,
@@ -1143,16 +1162,14 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
         row: usize,
         text: &str,
         paint: impl Into<TextPaint>,
-    ) {
+    ) -> CellRectangle {
         let row_rectangle = rectangle.row(row);
         if row_rectangle.height == 0 || rectangle.width == 0 {
-            return;
+            return CellRectangle::new(row_rectangle.x, row_rectangle.y, 0, 1);
         }
-        self.write_truncated_text(
-            TextLine::new(row_rectangle.position(), rectangle.width),
-            text,
-            paint,
-        );
+        let line = TextLine::new(row_rectangle.position(), rectangle.width);
+        let width = write_one_line(self, line, text, &paint.into(), None);
+        CellRectangle::new(row_rectangle.x, row_rectangle.y, width, 1)
     }
 
     /// Sets the background color of the cell at `position`, keeping its glyph, foreground, style,
@@ -1309,7 +1326,7 @@ fn write_one_line<T: DrawTarget + ?Sized>(
     text: &str,
     paint: &TextPaint,
     visible_characters: Option<usize>,
-) {
+) -> u32 {
     let width = line.width_cells() as usize;
     let wide_characters = target.wide_characters();
     // Characters with their cells, up to the first one that does not fit the window.
@@ -1364,6 +1381,8 @@ fn write_one_line<T: DrawTarget + ?Sized>(
         paint,
         visible_characters,
     );
+    // The text never takes more cells than the window, so the difference fits in `u32`.
+    u32::try_from(column - first_column).unwrap_or(0)
 }
 
 /// Set once the first mismatched layout has been reported, so the warning prints once per run.
@@ -3947,6 +3966,56 @@ mod text_tests {
         target.write_row(rectangle, usize::MAX, "zzz", style());
         target.write_row(CellRectangle::new(2, 1, 0, 2), 0, "zzz", style());
         assert!((0..3).all(|y| row_text(&target, y) == "xxxxxxxx"));
+    }
+
+    #[test]
+    fn write_row_returns_the_cells_the_text_took() {
+        let mut target = canvas(10, 3);
+        let rectangle = CellRectangle::new(2, 1, 6, 2);
+        assert_eq!(
+            target.write_row(rectangle, 0, "abc", style()),
+            CellRectangle::new(2, 1, 3, 1)
+        );
+        assert_eq!(
+            target.write_row(rectangle, 1, "abcdefgh", style()),
+            CellRectangle::new(2, 2, 6, 1)
+        );
+    }
+
+    #[test]
+    fn write_row_counts_wide_characters_as_two_cells() {
+        let mut target = canvas(10, 1).with_wide_characters(WideCharacters::TwoCells);
+        let rectangle = CellRectangle::new(0, 0, 8, 1);
+        assert_eq!(
+            target.write_row(rectangle, 0, "a中b", style()),
+            CellRectangle::new(0, 0, 4, 1)
+        );
+        // The third wide character does not fit beside the ellipsis, so it is dropped.
+        let narrow = CellRectangle::new(1, 0, 4, 1);
+        assert_eq!(
+            target.write_row(narrow, 0, "中中中", style()),
+            CellRectangle::new(1, 0, 3, 1)
+        );
+    }
+
+    #[test]
+    fn write_row_returns_an_empty_rectangle_for_empty_text_or_a_missing_row() {
+        let mut target = canvas(8, 3);
+        let rectangle = CellRectangle::new(2, 1, 4, 2);
+        assert!(target.write_row(rectangle, 0, "", style()).is_empty());
+        assert!(target.write_row(rectangle, 2, "zzz", style()).is_empty());
+        assert!(
+            target
+                .write_row(CellRectangle::new(2, 1, 0, 2), 0, "zzz", style())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_rectangle_is_empty_when_its_width_or_height_is_zero() {
+        assert!(CellRectangle::new(3, 4, 0, 5).is_empty());
+        assert!(CellRectangle::new(3, 4, 5, 0).is_empty());
+        assert!(!CellRectangle::new(3, 4, 1, 1).is_empty());
     }
 
     #[test]

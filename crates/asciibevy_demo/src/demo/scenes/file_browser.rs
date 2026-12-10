@@ -45,7 +45,7 @@
 //! - The old scene's health bar is gone: with one font and no art layer it had nothing to do in a
 //!   file browser.
 
-use asciibevy::{TweenClock, save_state::SaveStateAppExt};
+use asciibevy::save_state::SaveStateAppExt;
 use asciibevy_ui::prelude::*;
 use bevy::{
     input::{
@@ -600,9 +600,7 @@ fn fit_lists_and_prompt(
             list.set_visible_rows(visible_rows);
         }
     }
-    if prompt_zone.shape() != layout.prompt.into() {
-        prompt_zone.set_shape(layout.prompt);
-    }
+    prompt_zone.set_shape(layout.prompt);
 }
 
 /// Draws one pane on its own grid: a frame (double lines while it has the keys) and one row of
@@ -716,20 +714,17 @@ fn draw_caret_layer(
 fn place_caret_zone(
     keys: Res<ButtonInput<KeyCode>>,
     rename: Single<&RenameField, With<Screen>>,
-    mut zone: Single<(&mut CellEffectZone, &TweenClock), With<CaretZone>>,
+    mut zone: Single<&mut CellEffectZone, With<CaretZone>>,
 ) {
-    let (zone, clock) = &mut *zone;
     let rectangle = if rename.editing {
         let (_, caret_column) = rename.caret.view(&rename.text);
         CellRectangle::new(caret_column.cast_signed(), 0, 1, 1)
     } else {
         CellRectangle::new(0, 0, 0, 0)
     };
-    if zone.shape() != rectangle.into() {
-        zone.set_shape(rectangle);
-    }
+    zone.set_shape(rectangle);
     if keys.get_just_pressed().next().is_some() {
-        zone.set_start_seconds(clock.elapsed_seconds());
+        zone.restart();
     }
 }
 
