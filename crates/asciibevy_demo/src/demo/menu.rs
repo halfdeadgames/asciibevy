@@ -188,10 +188,12 @@ pub enum DemoScene {
     /// A fireball that the player aims: a tinted radius, a tooltip, a flying glyph, a burst, and a
     /// result popup.
     SpellTargeting,
+    /// A match-three puzzle on an 8 by 8 board that fits a phone screen: drag or tap to swap.
+    MatchPuzzle,
 }
 
 impl DemoScene {
-    const ALL: [Self; 47] = [
+    const ALL: [Self; 48] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -239,6 +241,7 @@ impl DemoScene {
         Self::DialogueBox,
         Self::MessageLog,
         Self::SpellTargeting,
+        Self::MatchPuzzle,
     ];
 }
 
@@ -514,6 +517,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Sliding pieces", DemoScene::SlidingPieces),
                 scene("Piece effects", DemoScene::PieceEffects),
                 scene("Chess board", DemoScene::ChessBoard),
+                scene("Match puzzle", DemoScene::MatchPuzzle),
             ],
         },
     ],

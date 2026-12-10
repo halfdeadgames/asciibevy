@@ -93,8 +93,8 @@ pub(crate) use grid::DirtyCells;
 pub use grid::{Cell, GlyphTint, GridCanvas, GridError, GridWriter, GridWriterItem, TerminalGrid};
 pub use grid_glyph::{GridCell, GridGlyph, GridSlide, GridSlideFinished};
 pub use grid_glyph_effects::{
-    GridBounce, GridBump, GridEffectFinished, GridEffectKind, GridFade, GridFlash, GridPop,
-    GridShake, GridSpin,
+    DespawnWhenDone, GridBounce, GridBump, GridEffectFinished, GridEffectKind, GridFade, GridFlash,
+    GridPop, GridShake, GridSpin,
 };
 pub use highlight::HighlightLayer;
 pub use hyphenation::{HyphenationError, Hyphenator, Hyphenators};
@@ -126,8 +126,8 @@ pub use stack::{
 pub use subcell::{SubCellCanvas, SubCellGrid, SubCellMode};
 pub use terminal::Terminal;
 pub use text_layout::{
-    BreakMode, DEFAULT_ELLIPSIS, TextLine, TextScroll, WrapAffinity, WrapLayout, WrapRules,
-    WrappedLine,
+    BreakMode, DEFAULT_ELLIPSIS, TextAlignment, TextLine, TextScroll, WrapAffinity, WrapLayout,
+    WrapRules, WrappedLine,
 };
 pub use text_markup::{MarkupProblem, MarkupProblemKind, StyledText, StyledTextParser, TextStyles};
 pub use text_overlay::TextOverlay;

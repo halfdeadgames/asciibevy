@@ -1306,6 +1306,23 @@ mod tests {
         assert_eq!(wrapped(&app, layer).max_first_line(), 2);
     }
 
+    #[test]
+    fn aligned_text_centers_and_right_aligns_inside_a_framed_panel() {
+        use crate::terminal::TextAlignment;
+
+        let centered =
+            WrappedText::new("ab").with_rules(WrapRules::fill().aligned(TextAlignment::Center));
+        let (mut app, layer) = app_with_panel_layer(10, 3, framed(10, 3), centered);
+        app.update();
+        // The inner width is 8, so six spare cells give three blank cells left of the text.
+        assert_eq!(row_text(&app, layer, 1, 10), "║   ab   ║");
+        let right =
+            WrappedText::new("ab").with_rules(WrapRules::fill().aligned(TextAlignment::Right));
+        let (mut app, layer) = app_with_panel_layer(10, 3, framed(10, 3), right);
+        app.update();
+        assert_eq!(row_text(&app, layer, 1, 10), "║      ab║");
+    }
+
     fn saving_app() -> App {
         let mut app = App::new();
         add_wrapped_text_systems(&mut app);

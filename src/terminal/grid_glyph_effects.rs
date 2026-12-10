@@ -57,7 +57,9 @@ use super::{
     GridStack, LAYER_DEPTH_STEP, TerminalGrid,
     cell_effects::{cell_hash, hash_to_unit},
     effects::{LayerEffect, ScreenEffect, compose_effects},
-    grid_glyph::{GlyphDrawing, GridGlyph, GridGlyphMaterial, GridGlyphPaint, sync_glyph_drawings},
+    grid_glyph::{
+        GlyphDrawing, GridGlyph, GridGlyphMaterial, GridGlyphPaint, GridSlide, sync_glyph_drawings,
+    },
     grid_material::GridMaterialEffects,
 };
 
@@ -110,6 +112,39 @@ pub struct GridEffectFinished {
     /// The effect that ended.
     pub effect: GridEffectKind,
 }
+
+/// Despawns its [`GridGlyph`] once the timed effects and slides it had are all over.
+///
+/// Put it on a glyph that is about to get effects, so a piece that is matched pops, fades, and
+/// goes, with no observer:
+///
+/// ```ignore
+/// commands
+///     .entity(matched)
+///     .insert((GridPop::new(0.15), GridFade::out(0.15), DespawnWhenDone));
+/// ```
+///
+/// The marker waits until it has seen the glyph with at least one of [`GridPop`], [`GridFlash`],
+/// [`GridFade`], [`GridShake`], [`GridBump`], [`GridBounce`], [`GridSpin`], or a [`GridSlide`]. The
+/// check runs in `PostUpdate`, so an effect has to last through one frame's `Update` to be seen.
+/// After that, once none of them is left, the glyph is despawned with its children. The order of
+/// the inserts does not matter: the marker may come a frame before its effect, and the glyph
+/// stays until the effect has run. A marker that never gets an effect or slide keeps its glyph,
+/// and an effect that lasts forever (for example [`GridBounce::forever`]) never ends, so it keeps
+/// the glyph too.
+///
+/// The methods [`GridFade::then_despawn`] and [`GridSlide::then_despawn`] still work and do the
+/// same for one effect: use them when one effect ends the glyph, and this marker when several do.
+/// The marker is saved, so a load mid-effect still ends with the despawn.
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[reflect(Component, Default)]
+pub struct DespawnWhenDone;
+
+/// Added by the despawn check when it first sees an effect or slide on a [`DespawnWhenDone`]
+/// glyph. Saved, so a load mid-effect still ends with the despawn.
+#[derive(Component, Reflect, Clone, Copy, Debug, Default)]
+#[reflect(Component, Default)]
+struct DespawnArmed;
 
 /// How long an effect lasts and how much of that has passed, in virtual seconds.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq)]
@@ -763,6 +798,8 @@ impl Plugin for GridGlyphEffectsPlugin {
             .register_saved_component::<GridBump>()
             .register_saved_component::<GridBounce>()
             .register_saved_component::<GridSpin>()
+            .register_saved_component::<DespawnWhenDone>()
+            .register_saved_component::<DespawnArmed>()
             .add_systems(
                 Update,
                 (
@@ -778,11 +815,63 @@ impl Plugin for GridGlyphEffectsPlugin {
             )
             .add_systems(
                 PostUpdate,
+                // Effects and slides that ended in Update are removed by now, because commands
+                // apply at the end of that schedule.
+                despawn_finished_glyphs.before(sync_glyph_drawings),
+            )
+            .add_systems(
+                PostUpdate,
                 apply_glyph_effects
                     .after(sync_glyph_drawings)
                     .before(TransformSystems::Propagate)
                     .before(AssetEventSystems),
             );
+    }
+}
+
+/// The glyphs that carry [`DespawnWhenDone`], were seen with an effect or slide, and have none
+/// left.
+type FinishedGlyphs = (
+    With<DespawnWhenDone>,
+    With<DespawnArmed>,
+    Without<GridPop>,
+    Without<GridFlash>,
+    Without<GridFade>,
+    Without<GridShake>,
+    Without<GridBump>,
+    Without<GridBounce>,
+    Without<GridSpin>,
+    Without<GridSlide>,
+);
+
+/// The [`DespawnWhenDone`] glyphs that are not armed yet but have an effect or a slide now.
+type UnarmedActiveGlyphs = (
+    With<DespawnWhenDone>,
+    Without<DespawnArmed>,
+    Or<(
+        With<GridPop>,
+        With<GridFlash>,
+        With<GridFade>,
+        With<GridShake>,
+        With<GridBump>,
+        With<GridBounce>,
+        With<GridSpin>,
+        With<GridSlide>,
+    )>,
+);
+
+/// Arms each [`DespawnWhenDone`] glyph that has an effect or slide, and despawns each armed one
+/// that has none left.
+fn despawn_finished_glyphs(
+    unarmed: Query<Entity, UnarmedActiveGlyphs>,
+    finished: Query<Entity, FinishedGlyphs>,
+    mut commands: Commands,
+) {
+    for glyph in &unarmed {
+        commands.entity(glyph).insert(DespawnArmed);
+    }
+    for glyph in &finished {
+        commands.entity(glyph).despawn();
     }
 }
 
@@ -1440,6 +1529,13 @@ mod tests {
     }
 
     fn quad_app(effects: impl Bundle) -> (App, Entity, Entity, Handle<GridGlyphMaterial>) {
+        let (mut app, glyph, drawing, material) = plain_quad_app();
+        app.world_mut().entity_mut(glyph).insert(effects);
+        (app, glyph, drawing, material)
+    }
+
+    /// A quad app whose glyph has no effects.
+    fn plain_quad_app() -> (App, Entity, Entity, Handle<GridGlyphMaterial>) {
         let mut app = App::new();
         app.init_resource::<Assets<GridGlyphMaterial>>()
             .init_resource::<ScreenEffect>()
@@ -1455,7 +1551,6 @@ mod tests {
                 GridGlyph::new('a', Color::BLACK),
                 Transform::from_rotation(Quat::from_rotation_z(0.5)),
                 ChildOf(layer),
-                effects,
             ))
             .id();
         let material = app
@@ -1543,7 +1638,7 @@ mod tests {
     fn layer_stack_and_screen_effects_reach_the_glyph_material_without_a_glyph_effect() {
         use crate::terminal::{Cell, ColorEffect};
 
-        let (mut app, glyph, _drawing, material) = quad_app(());
+        let (mut app, glyph, _drawing, material) = plain_quad_app();
         let stack_effect = LayerEffect::both(ColorEffect::NEUTRAL.with_alpha(0.5));
         let layer_effect =
             LayerEffect::NEUTRAL.with_foreground(ColorEffect::NEUTRAL.with_invert(1.0));
@@ -1589,7 +1684,7 @@ mod tests {
     fn moving_a_layer_to_another_stack_updates_the_effects_of_its_effect_free_glyphs() {
         use crate::terminal::{Cell, ColorEffect};
 
-        let (mut app, glyph, _drawing, material) = quad_app(());
+        let (mut app, glyph, _drawing, material) = plain_quad_app();
         let tinted = LayerEffect::both(ColorEffect::NEUTRAL.with_alpha(0.5));
         let tinted_stack = app.world_mut().spawn((GridStack, tinted)).id();
         let plain_stack = app.world_mut().spawn(GridStack).id();
@@ -1643,5 +1738,107 @@ mod tests {
         assert_eq!(quad.map(|quad| quad.scale), Some(Vec3::new(8.0, 16.0, 1.0)));
         assert_eq!(quad.map(|quad| quad.rotation), Some(Quat::IDENTITY));
         assert_eq!(quad.map(|quad| quad.translation), Some(Vec3::ZERO));
+    }
+
+    fn despawn_app() -> App {
+        let mut app = effect_app();
+        app.add_systems(
+            Update,
+            despawn_finished_glyphs
+                .after(advance_effects::<GridPop>)
+                .after(advance_effects::<GridFlash>)
+                .after(advance_effects::<GridFade>)
+                .after(advance_effects::<GridShake>)
+                .after(advance_effects::<GridBump>)
+                .after(advance_effects::<GridBounce>)
+                .after(advance_effects::<GridSpin>),
+        );
+        app
+    }
+
+    fn exists(app: &App, entity: Entity) -> bool {
+        app.world().get_entity(entity).is_ok()
+    }
+
+    #[test]
+    fn a_glyph_despawns_when_its_pop_ends() {
+        let mut app = despawn_app();
+        let glyph = app
+            .world_mut()
+            .spawn((GridPop::new(0.2), DespawnWhenDone))
+            .id();
+        tick(&mut app, 0.1);
+        assert!(exists(&app, glyph));
+        tick(&mut app, 0.1);
+        assert!(!exists(&app, glyph));
+    }
+
+    #[test]
+    fn a_glyph_waits_for_both_its_pop_and_its_fade() {
+        let mut app = despawn_app();
+        let glyph = app
+            .world_mut()
+            .spawn((GridPop::new(0.1), GridFade::out(0.3), DespawnWhenDone))
+            .id();
+        tick(&mut app, 0.1);
+        assert!(app.world().get::<GridPop>(glyph).is_none());
+        assert!(exists(&app, glyph));
+        tick(&mut app, 0.1);
+        assert!(exists(&app, glyph));
+        tick(&mut app, 0.1);
+        assert!(!exists(&app, glyph));
+    }
+
+    #[test]
+    fn a_glyph_waits_for_its_slide_and_goes_when_the_slide_is_gone() {
+        let mut app = despawn_app();
+        let glyph = app
+            .world_mut()
+            .spawn((
+                GridSlide::to(IVec2::new(1, 0), 0.5, EaseFunction::Linear),
+                DespawnWhenDone,
+            ))
+            .id();
+        tick(&mut app, 0.1);
+        assert!(exists(&app, glyph));
+        app.world_mut().entity_mut(glyph).remove::<GridSlide>();
+        tick(&mut app, 0.1);
+        assert!(!exists(&app, glyph));
+    }
+
+    #[test]
+    fn a_glyph_with_an_effect_that_lasts_forever_stays() {
+        let mut app = despawn_app();
+        let glyph = app
+            .world_mut()
+            .spawn((GridSpin::forever(1.0), DespawnWhenDone))
+            .id();
+        for _step in 0..5 {
+            tick(&mut app, 1.0);
+        }
+        assert!(exists(&app, glyph));
+    }
+
+    #[test]
+    fn a_bare_marker_keeps_its_glyph() {
+        let mut app = despawn_app();
+        let glyph = app.world_mut().spawn(DespawnWhenDone).id();
+        for _step in 0..3 {
+            tick(&mut app, 0.1);
+        }
+        assert!(exists(&app, glyph));
+    }
+
+    #[test]
+    fn a_marker_inserted_before_its_effect_still_despawns_after_the_effect() {
+        let mut app = despawn_app();
+        let glyph = app.world_mut().spawn(DespawnWhenDone).id();
+        tick(&mut app, 0.1);
+        assert!(exists(&app, glyph));
+        app.world_mut().entity_mut(glyph).insert(GridPop::new(0.2));
+        tick(&mut app, 0.1);
+        assert!(exists(&app, glyph));
+        tick(&mut app, 0.1);
+        assert!(!exists(&app, glyph));
     }
 }

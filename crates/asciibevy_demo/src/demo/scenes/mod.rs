@@ -26,6 +26,7 @@ mod layer_stack;
 mod line_styles;
 mod lines_and_distances;
 mod map_window;
+mod match_puzzle;
 mod message_log;
 mod mixed_borders;
 mod off_edge_and_ovals;
@@ -123,5 +124,6 @@ impl Plugin for ScenesPlugin {
         dialogue_box::register(app);
         message_log::register(app);
         spell_targeting::register(app);
+        match_puzzle::register(app);
     }
 }

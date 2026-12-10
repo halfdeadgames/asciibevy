@@ -1,0 +1,47 @@
+{"command":"wait_until_drawn"}
+{"command":"time_fixed_step","milliseconds":20}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":17},"equals":"Demos > Animation"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":8,"column":1,"length":14},"equals":"> Match puzzle"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":32},"equals":"Demos > Animation > Match puzzle"}
+{"command":"screenshot","path":"screenshots/match-puzzle/01-random-board.png"}
+{"command":"key_tap","key":"KeyP"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Match puzzle score","row":0,"column":0,"length":16},"equals":"    Score: 0    "}
+{"command":"screenshot","path":"screenshots/match-puzzle/02-practice-board.png"}
+{"command":"drag","from":{"target":"grid_cell","grid":"Match puzzle board","row":7,"column":0},"to":{"target":"grid_cell","grid":"Match puzzle board","row":7,"column":1},"frames":10}
+{"command":"wait_frames","frames":5}
+{"command":"screenshot","path":"screenshots/match-puzzle/03-no-match-swapping.png"}
+{"command":"wait_frames","frames":40}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Match puzzle score","row":0,"column":0,"length":16},"equals":"    Score: 0    "}
+{"command":"screenshot","path":"screenshots/match-puzzle/04-slid-back.png"}
+{"command":"drag","from":{"target":"grid_cell","grid":"Match puzzle board","row":0,"column":4},"to":{"target":"grid_cell","grid":"Match puzzle board","row":1,"column":4},"frames":10}
+{"command":"wait_frames","frames":18}
+{"command":"screenshot","path":"screenshots/match-puzzle/05-run-popping.png"}
+{"command":"wait_frames","frames":200}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Match puzzle score","row":0,"column":0,"length":16},"not_equals":"    Score: 0    "}
+{"command":"screenshot","path":"screenshots/match-puzzle/06-mouse-scored.png"}
+{"command":"key_tap","key":"KeyP"}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Match puzzle score","row":0,"column":0,"length":16},"equals":"    Score: 0    "}
+{"command":"touch_drag","from":{"target":"grid_cell","grid":"Match puzzle board","row":0,"column":4},"to":{"target":"grid_cell","grid":"Match puzzle board","row":1,"column":4},"frames":10}
+{"command":"wait_frames","frames":200}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Match puzzle score","row":0,"column":0,"length":16},"not_equals":"    Score: 0    "}
+{"command":"screenshot","path":"screenshots/match-puzzle/07-touch-scored.png"}
+{"command":"time_real"}
+{"command":"quit"}

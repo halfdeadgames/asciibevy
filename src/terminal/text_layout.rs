@@ -27,6 +27,10 @@ use super::{
     hyphenation::{Hyphenator, Hyphenators},
 };
 
+/// Whether the warning about aligning fill rules was logged already: once per run is enough.
+static WARNED_ABOUT_FILL_ALIGNMENT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The character drawn where text is cut off, unless the rules or the line name another one.
 pub const DEFAULT_ELLIPSIS: char = '…';
 
@@ -63,6 +67,34 @@ pub enum WrapAffinity {
     LineEnd,
 }
 
+/// Where each laid-out line sits between the left and right edge of its area.
+///
+/// The area of a line is the width of the block minus the line's indent (see
+/// [`WrapRules::with_first_line_indent`]), so an indent always pushes the area right and the text
+/// is aligned inside what is left. Widths count cells, and a wide character counts 2 on a
+/// [`WideCharacters::TwoCells`] layout. Each line aligns on its own, so the last line of a
+/// paragraph is centered too.
+///
+/// Centering rounds the spare cells down: a line that leaves 3 spare cells starts 1 cell from
+/// the left edge. Rules without a width (see [`WrapRules::fill`]) have no right edge to align to
+/// when laid out with [`WrapLayout::lay_out`]; a [`WrappedText`](super::WrappedText), or
+/// [`WrapLayout::lay_out_for`] with a grid, gives them the container's width. `lay_out` logs one
+/// warning per run of the program when it meets such rules with an alignment other than left.
+///
+/// The alignment is a setting of [`WrapRules`], so it applies to [`WrappedText`](super::WrappedText)
+/// and to paged and typewriter text, which lay out with those rules. It does not apply to
+/// [`TextLine`], whose one-line window has its own rules.
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextAlignment {
+    /// Lines start at the left edge of their area.
+    #[default]
+    Left,
+    /// Lines are centered in their area.
+    Center,
+    /// Lines end at the right edge of their area.
+    Right,
+}
+
 /// The settings that tell a [`WrapLayout`] how to wrap text.
 ///
 /// The rules say how wide the text block is, not where it goes: the writer's position (see
@@ -73,14 +105,17 @@ pub enum WrapAffinity {
 /// reaches the right edge leaves the line its last cell.
 ///
 /// Defaults: no indents, no line limit, the break mode is [`BreakMode::Word`], the ellipsis is
-/// [`DEFAULT_ELLIPSIS`], [`BreakMode::Hyphenate`] uses [`Hyphenator::english_us`], and every
-/// character takes one cell ([`WideCharacters::OneCell`]).
+/// [`DEFAULT_ELLIPSIS`], [`BreakMode::Hyphenate`] uses [`Hyphenator::english_us`], every
+/// character takes one cell ([`WideCharacters::OneCell`]), and lines are aligned
+/// [`TextAlignment::Left`].
 ///
 /// ```ignore
 /// // A 30-cell block with a 2-cell hanging indent, at most 4 lines.
 /// let rules = WrapRules::width(30).with_wrapped_line_indent(2).with_maximum_lines(4);
 /// layout.lay_out(text, &rules);
 /// grid.write_wrapped_text(IVec2::new(2, 5), &layout, CellPaint::new(WHITE, BLACK));
+/// // Centered text that fills a panel, like a score label.
+/// WrappedText::new("Score: 0").with_rules(WrapRules::fill().aligned(TextAlignment::Center))
 /// ```
 #[derive(Reflect, Clone, Debug, PartialEq, Eq)]
 pub struct WrapRules {
@@ -98,6 +133,9 @@ pub struct WrapRules {
     /// no name, which a load cannot bring back.
     hyphenator_name: Option<String>,
     wide_characters: WideCharacters,
+    /// Missing in savestates from before alignment existed, which load as left aligned.
+    #[reflect(default)]
+    alignment: TextAlignment,
 }
 
 /// What looking up the hyphenator of loaded rules found.
@@ -136,7 +174,30 @@ impl WrapRules {
             hyphenator: None,
             hyphenator_name: None,
             wide_characters: WideCharacters::OneCell,
+            alignment: TextAlignment::Left,
         }
+    }
+
+    /// A copy that aligns every line the way `alignment` says, inside the line's area (the block
+    /// width minus the line's indent). The default is [`TextAlignment::Left`].
+    ///
+    /// ```ignore
+    /// let rules = WrapRules::fill().aligned(TextAlignment::Center);
+    /// ```
+    #[must_use]
+    pub fn aligned(self, alignment: TextAlignment) -> Self {
+        Self { alignment, ..self }
+    }
+
+    /// Changes the alignment of these rules in place (see [`aligned`](Self::aligned)).
+    pub fn set_alignment(&mut self, alignment: TextAlignment) {
+        self.alignment = alignment;
+    }
+
+    /// How these rules align lines.
+    #[must_use]
+    pub const fn alignment(&self) -> TextAlignment {
+        self.alignment
     }
 
     /// Fill rules that hyphenate: [`BreakMode::Hyphenate`] with the English (US) patterns of
@@ -411,10 +472,13 @@ pub struct WrappedLine {
     /// Byte offset after the last character of the content. Dropped spaces and the newline are
     /// not part of the content.
     pub end: usize,
-    /// First column of the line's area, counted from the left edge of the text block (0 is the
-    /// block's first cell, not the grid's).
+    /// Column of the line's first content cell, counted from the left edge of the text block (0 is
+    /// the block's first cell, not the grid's). It is the start of the line's area (after the
+    /// indent) for [`TextAlignment::Left`], and further right when the rules center or right
+    /// align the line.
     pub start_column: i32,
     /// Last column of the line's area, included, counted from the left edge of the text block.
+    /// Alignment does not move it.
     pub end_column: i32,
     /// Whether the line ends in a hyphen that hyphenation inserted. Drawing puts the hyphen in
     /// the cell right after the content, which always lies inside the line's columns. A split
@@ -508,9 +572,49 @@ impl WrapLayout {
         while position < self.glyphs.len() {
             if self.lines.len() >= rules.maximum_lines {
                 self.truncate_when_text_remains(position);
-                return;
+                break;
             }
             position = self.lay_out_line(rules, position, &mut word_cache);
+        }
+        self.align_lines(rules);
+    }
+
+    /// Moves each line's start column right by the alignment. It runs after truncation, so a
+    /// cut-off last line is aligned with its ellipsis. A line of rules without a width has no
+    /// right edge and stays where it is.
+    fn align_lines(&mut self, rules: &WrapRules) {
+        if rules.alignment == TextAlignment::Left {
+            return;
+        }
+        if rules.is_fill() {
+            if !WARNED_ABOUT_FILL_ALIGNMENT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                warn!(
+                    "a WrapLayout was laid out with fill rules that ask for {:?} alignment, but \
+                     fill rules have no width to align in, so the lines stay left. Use \
+                     WrapLayout::lay_out_for with a grid, or WrapRules::width",
+                    rules.alignment
+                );
+            }
+            return;
+        }
+        let last_line = self.lines.len().saturating_sub(1);
+        for (number, line) in self.lines.iter_mut().enumerate() {
+            if line.end_column == i32::MAX {
+                continue;
+            }
+            let content = self.text.get(line.start..line.end).unwrap_or_default();
+            let mut cells = rules.wide_characters.text_cells(content);
+            // The ellipsis or the hyphen takes the cell right after the content.
+            if line.hyphenated || (self.truncated && number == last_line) {
+                cells += 1;
+            }
+            let spare = column_width(line.start_column, line.end_column).saturating_sub(cells);
+            let shift = match rules.alignment {
+                TextAlignment::Left => 0,
+                TextAlignment::Center => spare / 2,
+                TextAlignment::Right => spare,
+            };
+            line.start_column = column_after(line.start_column, shift);
         }
     }
 
@@ -2139,5 +2243,95 @@ mod tests {
             let offset = offset_of(&scroll, seconds);
             assert!((offset as u64) < strip, "offset {offset} at {seconds}");
         }
+    }
+
+    fn first_start_column(text: &str, rules: &WrapRules) -> Option<i32> {
+        laid_out(text, rules).line(0).map(|line| line.start_column)
+    }
+
+    #[test]
+    fn lines_start_left_centered_or_right_aligned_in_cells() {
+        let rules = WrapRules::width(10);
+        assert_eq!(first_start_column("abc", &rules), Some(0));
+        let centered = rules.clone().aligned(TextAlignment::Center);
+        // Seven spare cells round down to three.
+        assert_eq!(first_start_column("abc", &centered), Some(3));
+        let right = rules.aligned(TextAlignment::Right);
+        assert_eq!(first_start_column("abc", &right), Some(7));
+    }
+
+    #[test]
+    fn each_wrapped_line_aligns_on_its_own() {
+        let rules = WrapRules::width(5).aligned(TextAlignment::Right);
+        let layout = laid_out("abcd e", &rules);
+        let columns: Vec<i32> = layout.lines().map(|line| line.start_column).collect();
+        assert_eq!(columns, vec![1, 4]);
+    }
+
+    #[test]
+    fn wide_characters_count_two_cells_when_aligning() {
+        let rules = WrapRules::width(10).with_wide_characters(WideCharacters::TwoCells);
+        let centered = rules.clone().aligned(TextAlignment::Center);
+        assert_eq!(first_start_column("中文", &centered), Some(3));
+        assert_eq!(
+            first_start_column("中文", &rules.aligned(TextAlignment::Right)),
+            Some(6)
+        );
+        let one_cell = WrapRules::width(10).aligned(TextAlignment::Right);
+        assert_eq!(first_start_column("中文", &one_cell), Some(8));
+    }
+
+    #[test]
+    fn an_indent_shrinks_the_area_the_text_is_aligned_in() {
+        let indented = WrapRules::width(10).with_first_line_indent(2);
+        let centered = indented.clone().aligned(TextAlignment::Center);
+        // The area is columns 2 to 9: eight cells, five spare, two before the text.
+        assert_eq!(first_start_column("abc", &centered), Some(4));
+        let right = indented.aligned(TextAlignment::Right);
+        assert_eq!(first_start_column("abc", &right), Some(7));
+    }
+
+    #[test]
+    fn a_truncated_last_line_aligns_with_its_ellipsis() {
+        let rules = WrapRules::width(8)
+            .with_maximum_lines(1)
+            .aligned(TextAlignment::Right);
+        let layout = laid_out("abcdefghijkl", &rules);
+        assert!(layout.is_truncated());
+        // Seven letters and the ellipsis fill the eight cells.
+        assert_eq!(layout.line(0).map(|line| line.start_column), Some(0));
+    }
+
+    #[test]
+    fn rules_without_a_width_do_not_align() {
+        let rules = WrapRules::fill().aligned(TextAlignment::Center);
+        assert_eq!(first_start_column("abc", &rules), Some(0));
+        let mut layout = WrapLayout::default();
+        let grid = crate::terminal::TerminalGrid::new(9, 1, crate::terminal::Cell::default());
+        layout.lay_out_for(&grid, "abc", &rules);
+        assert_eq!(layout.line(0).map(|line| line.start_column), Some(3));
+    }
+
+    #[test]
+    fn carets_follow_the_aligned_line() {
+        let rules = WrapRules::width(10).aligned(TextAlignment::Center);
+        let layout = laid_out("abc", &rules);
+        assert_eq!(layout.column_of_index(0, WrapAffinity::default()), Some(3));
+        assert_eq!(layout.column_of_index(3, WrapAffinity::default()), Some(6));
+        assert_eq!(layout.index_at(0, 4), Some(1));
+    }
+
+    #[test]
+    fn the_alignment_is_saved_with_the_rules() {
+        let mut app = App::new();
+        app.register_type::<WrapRules>()
+            .register_type::<TextAlignment>();
+        let saved = WrapRules::width(6).aligned(TextAlignment::Right);
+        let loaded = crate::terminal::wrapped_text::reflect_round_trip(&app, &saved);
+        assert_eq!(loaded.alignment(), TextAlignment::Right);
+        assert_eq!(loaded, saved);
+        let mut changed = loaded;
+        changed.set_alignment(TextAlignment::Left);
+        assert_eq!(changed.alignment(), TextAlignment::Left);
     }
 }

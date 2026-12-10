@@ -167,6 +167,17 @@ Savestates also save `WrappedText` and `PagedText`. They keep the text, the rule
 
 Rules that use a custom hyphenator save only its name. Add the hyphenator under that name at every start with `Hyphenators::add`, and pass the value it returns to `with_hyphenator`. The built-in English patterns are named `"en-US"`. An unknown name hyphenates nothing and logs one warning. A custom hyphenator that was never added with a name is not saved, so after a load it also hyphenates nothing and logs one warning.
 
+Text can be centered or right aligned: `WrapRules::fill().aligned(TextAlignment::Center)` aligns every line inside the text area, which is the width of the layer minus the line's indent, and counts a wide character as two cells. Centering rounds down. The alignment is saved with the rules, and rules made with `WrapRules::width` align inside that exact width.
+
+```rust
+commands.spawn((
+    score_panel,
+    WrappedText::new("Score: 0").with_rules(WrapRules::fill().aligned(TextAlignment::Center)),
+));
+```
+
+A glyph that should disappear after its effects carries `DespawnWhenDone`. It is despawned once it has no timed effect and no slide left, so `commands.entity(piece).insert((GridPop::new(0.15), GridFade::out(0.15), DespawnWhenDone))` pops, fades, and removes the piece. An effect that runs forever keeps the glyph. The marker waits for the glyph's first effect or slide, so it can be added before them, and a marker that never gets one keeps its glyph. `then_despawn` on a fade or a slide does the same for that one effect.
+
 ## Glyphs the drawing helpers rely on
 
 To restyle the drawing helpers, give your sheet glyphs for these characters. Anything you leave out comes from Saiksistt.
