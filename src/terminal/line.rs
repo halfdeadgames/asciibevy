@@ -238,7 +238,7 @@ fn horizontal_steps_before(horizontal: u64, vertical: u64, steps_taken: u64) -> 
 /// For "all cells within distance `r` of a center", each measure makes a different shape:
 /// [`Euclidean`](Self::Euclidean) a circle, [`Manhattan`](Self::Manhattan) a diamond, and
 /// [`Chebyshev`](Self::Chebyshev) a square.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DistanceMeasure {
     /// Straight-line distance, `sqrt(x difference squared + y difference squared)`. Cells within
     /// a distance form a circle.

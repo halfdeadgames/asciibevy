@@ -51,7 +51,7 @@ pub trait CellShape {
 ///
 /// A negative or NaN radius, or a `cell_aspect` that is NaN, infinite, zero, or negative, makes an
 /// empty shape: no cell is inside it. An infinite radius covers every cell.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Reflect, Clone, Copy, Debug, PartialEq)]
 pub struct CenteredShape {
     /// The middle cell of the shape. May lie outside the grid it is drawn on.
     pub center: IVec2,
@@ -162,7 +162,7 @@ impl CellShape for CenteredShape {
 /// full square, and a rectangle one cell wide or tall is a full column or row. A rectangle with
 /// width or height 0 has no cells. The rectangle may lie partly or wholly outside a grid, and
 /// [`bounds`](CellShape::bounds) is the rectangle itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FittedShape {
     /// The rectangle the shape is fitted into.
     pub rectangle: CellRectangle,
@@ -200,6 +200,146 @@ impl CellShape for FittedShape {
 
     fn bounds(&self) -> CellRectangle {
         self.rectangle
+    }
+}
+
+/// A set of cells stored as a bounding rectangle and one flag per cell inside it, so
+/// [`contains`](CellShape::contains) is a single lookup and the set can be saved.
+///
+/// Make one from any [`CellShape`] with [`from_shape`](Self::from_shape), or collect cells into
+/// it. Use it as a [`ZoneShape::Cells`](super::ZoneShape::Cells) to give an effect zone a shape of
+/// your own.
+///
+/// A set stores one flag per cell of its bounding box, so build it once (when you spawn the zone
+/// or when the shape changes) and never every frame.
+///
+/// ```ignore
+/// let cone: CellSet = [IVec2::new(4, 4), IVec2::new(5, 3), IVec2::new(5, 4), IVec2::new(5, 5)]
+///     .into_iter()
+///     .collect();
+/// commands.spawn(CellEffectZone::new(cone, [CellEffect::flash(RED)]));
+/// ```
+#[derive(Reflect, Clone, Debug, PartialEq)]
+pub struct CellSet {
+    bounds: CellRectangle,
+    mask: Vec<bool>,
+}
+
+/// Lends a shape to [`shape_cells`] without giving it up.
+struct BorrowedShape<'a, S>(&'a S);
+
+impl<S: CellShape> CellShape for BorrowedShape<'_, S> {
+    fn contains(&self, cell: IVec2) -> bool {
+        self.0.contains(cell)
+    }
+
+    fn bounds(&self) -> CellRectangle {
+        self.0.bounds()
+    }
+}
+
+/// `rectangle` moved by `offset` cells. A coordinate that would pass the `i32` range stays at its
+/// end.
+pub(super) fn moved_rectangle(rectangle: CellRectangle, offset: IVec2) -> CellRectangle {
+    CellRectangle::new(
+        rectangle.x.saturating_add(offset.x),
+        rectangle.y.saturating_add(offset.y),
+        rectangle.width,
+        rectangle.height,
+    )
+}
+
+impl CellSet {
+    /// The cells of `shape`, found by testing every cell of its bounds once.
+    ///
+    /// The set keeps one flag per cell of the shape's bounds, so a shape with huge bounds (such as
+    /// a circle of infinite radius) needs a huge amount of memory.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the memory for the bounds cannot be allocated.
+    pub fn from_shape(shape: &impl CellShape) -> Self {
+        let bounds = shape.bounds();
+        let mut set = Self {
+            bounds,
+            mask: vec![false; Self::cell_count(bounds)],
+        };
+        for cell in shape_cells(BorrowedShape(shape), ShapeFill::Filled) {
+            if let Some(slot) = set.index_of(cell).and_then(|index| set.mask.get_mut(index)) {
+                *slot = true;
+            }
+        }
+        set
+    }
+
+    fn cell_count(bounds: CellRectangle) -> usize {
+        usize::try_from(u64::from(bounds.width) * u64::from(bounds.height)).unwrap_or(usize::MAX)
+    }
+
+    fn index_of(&self, cell: IVec2) -> Option<usize> {
+        let column = u64::try_from(i64::from(cell.x) - i64::from(self.bounds.x)).ok()?;
+        let row = u64::try_from(i64::from(cell.y) - i64::from(self.bounds.y)).ok()?;
+        let width = u64::from(self.bounds.width);
+        if column >= width || row >= u64::from(self.bounds.height) {
+            return None;
+        }
+        usize::try_from(row * width + column).ok()
+    }
+
+    /// The same set moved by `offset` cells, with the saturating rule of
+    /// [`ZoneShape::shifted_by`](super::ZoneShape::shifted_by).
+    pub(super) fn shifted_by(&self, offset: IVec2) -> Self {
+        Self {
+            bounds: moved_rectangle(self.bounds, offset),
+            mask: self.mask.clone(),
+        }
+    }
+}
+
+impl FromIterator<IVec2> for CellSet {
+    /// The set of the given cells, in any order, repeats allowed.
+    ///
+    /// The set keeps one flag per cell of the box around the cells, so cells that lie far apart
+    /// need a lot of memory.
+    fn from_iter<I: IntoIterator<Item = IVec2>>(cells: I) -> Self {
+        let cells: Vec<IVec2> = cells.into_iter().collect();
+        let Some(&first) = cells.first() else {
+            return Self {
+                bounds: CellRectangle::new(0, 0, 0, 0),
+                mask: Vec::new(),
+            };
+        };
+        let (low, high) = cells.iter().fold((first, first), |(low, high), cell| {
+            (low.min(*cell), high.max(*cell))
+        });
+        let bounds = CellRectangle::from_inclusive_edges(
+            i64::from(low.x),
+            i64::from(low.y),
+            i64::from(high.x),
+            i64::from(high.y),
+        );
+        let mut set = Self {
+            bounds,
+            mask: vec![false; Self::cell_count(bounds)],
+        };
+        for cell in cells {
+            if let Some(slot) = set.index_of(cell).and_then(|index| set.mask.get_mut(index)) {
+                *slot = true;
+            }
+        }
+        set
+    }
+}
+
+impl CellShape for CellSet {
+    fn contains(&self, cell: IVec2) -> bool {
+        self.index_of(cell)
+            .and_then(|index| self.mask.get(index))
+            .is_some_and(|&flag| flag)
+    }
+
+    fn bounds(&self) -> CellRectangle {
+        self.bounds
     }
 }
 
@@ -360,6 +500,33 @@ mod tests {
     ];
     const RADII: [f32; 7] = [0.0, 1.0, 2.0, 2.5, 3.0, 5.0, 7.0];
     const ASPECTS: [f32; 2] = [1.0, 0.5];
+
+    #[test]
+    fn a_cell_set_collects_from_an_iterator() {
+        let cells = [IVec2::new(4, -2), IVec2::new(6, 0), IVec2::new(4, -2)];
+        let set: CellSet = cells.into_iter().collect();
+        assert_eq!(set.bounds(), CellRectangle::new(4, -2, 3, 3));
+        assert!(set.contains(IVec2::new(4, -2)));
+        assert!(set.contains(IVec2::new(6, 0)));
+        assert!(!set.contains(IVec2::new(5, -1)));
+        assert!(!set.contains(IVec2::new(7, 0)));
+        let empty: CellSet = std::iter::empty().collect();
+        assert_eq!(empty.bounds().width, 0);
+        assert!(!empty.contains(IVec2::ZERO));
+    }
+
+    #[test]
+    fn a_cell_set_from_a_shape_has_the_same_cells() {
+        for measure in MEASURES {
+            let shape = CenteredShape::new(IVec2::new(1, 2), 3.0, measure);
+            let set = CellSet::from_shape(&shape);
+            assert_eq!(
+                shape_cells(set, ShapeFill::Filled).collect::<Vec<_>>(),
+                shape_cells(shape, ShapeFill::Filled).collect::<Vec<_>>(),
+                "{measure:?}"
+            );
+        }
+    }
 
     fn cell_set<S: CellShape>(shape: S, fill: ShapeFill) -> HashSet<IVec2> {
         shape_cells(shape, fill).collect()

@@ -33,9 +33,8 @@
 //! - D5, projectile as a glyph: the projectile is a `GridGlyph` with a `GridCell` and
 //!   `GridSlide::at_speed(target, 20.0).then_despawn()`, not a `GlyphProjectile` entity.
 //! - D6, burst as a zone: the burst is a `CellEffectZone` with `CellEffect::ripple` and a
-//!   lifetime of 0.6 seconds, not a `BurstEffect`. The zone's shape is `ZoneShape::Circle { .. }`,
-//!   because a `CenteredShape` can also be a square or a diamond, so it has no lossless
-//!   conversion to a `ZoneShape` (follow-up: let effect zones take any `CellShape`).
+//!   lifetime of 0.6 seconds, not a `BurstEffect`. The zone takes the same `CenteredShape` value
+//!   that the damage test uses, so the burst, the damage, and the lit cells agree.
 //! - A5, saved payload instead of `OnArrive`: the projectile carries its own saved
 //!   `Fireball { target, radius }` component, and one global observer of `GridSlideFinished`
 //!   reads it (the glyph is despawned only after the observers ran) to spawn the burst, damage
@@ -53,9 +52,7 @@
 //!   `CenteredShape`, which is one pass over all of them, not a lookup by cell.
 //! - Every goblin takes 6 damage and has 8 hit points, so one fireball wounds and a second kills.
 
-use asciibevy::{
-    CellShape, CenteredShape, DropShadowStyle, ZoneShape, save_state::SaveStateAppExt,
-};
+use asciibevy::{CellShape, CenteredShape, DropShadowStyle, save_state::SaveStateAppExt};
 use asciibevy_ui::prelude::*;
 use bevy::{
     ecs::reflect::{ReflectComponent, ReflectResource},
@@ -419,14 +416,11 @@ fn on_fireball_finished(
     let map = maps.single()?;
     let terminal = screens.single()?;
     let mut log = logs.single_mut()?;
+    let blast = CenteredShape::circle(fireball.target, fireball.radius);
     commands.spawn((
         Name::new("Fireball burst"),
         CellEffectZone::new(
-            ZoneShape::Circle {
-                center: fireball.target,
-                radius: fireball.radius,
-                cell_aspect: 1.0,
-            },
+            blast,
             [CellEffect::ripple(
                 fireball.target.as_vec2(),
                 FIREBALL_COLOR,
@@ -436,7 +430,6 @@ fn on_fireball_finished(
         ChildOf(map),
         Saved,
     ));
-    let blast = CenteredShape::circle(fireball.target, fireball.radius);
     let mut hit_count = 0;
     let mut deaths = Vec::new();
     for (entity, cell, name, mut goblin) in &mut goblins {

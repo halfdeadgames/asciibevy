@@ -23,7 +23,7 @@
 use std::fmt;
 
 use asciibevy::{
-    CellEffectParseError, CellEffectRegistry, TweenClock, ZoneShape, prelude::*,
+    CellEffectParseError, CellEffectRegistry, CenteredShape, TweenClock, ZoneShape, prelude::*,
     save_state::SaveStateAppExt,
 };
 use bevy::{input::common_conditions::input_just_pressed, prelude::*};
@@ -131,11 +131,7 @@ static BLOCKS: [BlockDefinition; 9] = [
     },
     BlockDefinition {
         name: "Stacked zone",
-        shape: ZoneShape::Circle {
-            center: IVec2::new(4, 26),
-            radius: 3.0,
-            cell_aspect: 1.0,
-        },
+        shape: ZoneShape::Centered(CenteredShape::circle(IVec2::new(4, 26), 3.0)),
         effects: &[
             "pulse period=3 color=#4488ff strength=0.8",
             "glyph_cycle glyphs=o0O rate=3 spread=1",
@@ -369,7 +365,7 @@ fn spawn_zones(
         let effects =
             parse_effects(&registry, block.effects).map_err(CellEffectsSceneError::from)?;
         // Distinct orders keep the application order the same after a savestate load.
-        let zone = CellEffectZone::new(block.shape, effects)
+        let zone = CellEffectZone::new(block.shape.clone(), effects)
             .with_order(i32::try_from(index)?)
             .with_map_anchored(block.map_anchored)
             .with_hash_seed(block.hash_seed);

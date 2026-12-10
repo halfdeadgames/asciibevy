@@ -123,7 +123,9 @@ pub use shadow::{
     CellSizeMismatch, DropShadowCorners, DropShadowLayer, DropShadowSides, DropShadowStyle,
     DropShadowWriter, DropShadowWriterItem,
 };
-pub use shape::{CellShape, CenteredShape, FittedShape, ShapeCells, ShapeFill, shape_cells};
+pub use shape::{
+    CellSet, CellShape, CenteredShape, FittedShape, ShapeCells, ShapeFill, shape_cells,
+};
 pub use stack::{
     GridStack, GridStackCommands, LAYER_DEPTH_STEP, LayerPosition, StackError, StackLayers,
 };

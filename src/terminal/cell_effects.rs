@@ -50,7 +50,10 @@ use super::{
     layers::{CellPatch, CellPatcher},
     line::DistanceMeasure,
     map_view::MapView,
-    shape::{CellShape, CenteredShape, FittedShape, ShapeFill, shape_cells_within},
+    shape::{
+        CellSet, CellShape, CenteredShape, FittedShape, ShapeFill, moved_rectangle,
+        shape_cells_within,
+    },
     tween::{TweenClock, TweenError},
 };
 
@@ -635,28 +638,58 @@ fn id_for_index(index: usize) -> CellEffectId {
         .unwrap_or(CellEffectId::INERT)
 }
 
-/// The cells a [`CellEffectZone`] covers. Unlike [`CellShape`] implementations elsewhere, it can
-/// be saved, so it is a plain list of shapes.
-///
-/// Coordinates are grid cells, or map cells for a map-anchored zone.
-#[derive(Reflect, Clone, Copy, Debug, PartialEq)]
-pub enum ZoneShape {
-    /// Every cell of a rectangle. One row or column makes a line.
-    Rectangle(CellRectangle),
-    /// An oval fitted into a rectangle (see [`FittedShape`]).
-    Oval(CellRectangle),
-    /// A diamond fitted into a rectangle (see [`FittedShape`]).
-    Diamond(CellRectangle),
-    /// A circle around a center cell (see [`CenteredShape`]).
-    Circle {
-        /// The middle cell.
-        center: IVec2,
-        /// The reach in columns.
-        radius: f32,
-        /// Cell width divided by cell height. Use 1.0 for square cells.
-        cell_aspect: f32,
-    },
+/// Holds [`ZoneShape`] apart, so the code its derives generate may name the deprecated
+/// `Circle` variant.
+mod zone_shape_definition {
+    #![allow(deprecated, reason = "the derives name the old Circle variant")]
+
+    use bevy::prelude::{IVec2, Reflect};
+
+    use super::{CellRectangle, CellSet, CenteredShape};
+
+    /// The cells a [`CellEffectZone`](super::CellEffectZone) covers. Unlike
+    /// [`CellShape`](super::CellShape) implementations elsewhere, it can
+    /// be saved, so it is a plain list of shapes.
+    ///
+    /// Every built-in shape converts into one with `From`, and [`ZoneShape::cells`] takes any
+    /// [`CellShape`](super::CellShape) of your own, so you can write the same value for the
+    /// tint and the zone:
+    ///
+    /// ```ignore
+    /// let area = CenteredShape::circle(center, radius);
+    /// commands.spawn(CellEffectZone::new(area, [CellEffect::flash(RED)]));
+    /// // A shape of your own:
+    /// commands.spawn(CellEffectZone::new(ZoneShape::cells(&my_cone), [CellEffect::flash(RED)]));
+    /// ```
+    ///
+    /// Coordinates are grid cells, or map cells for a map-anchored zone.
+    #[derive(Reflect, Clone, Debug, PartialEq)]
+    pub enum ZoneShape {
+        /// Every cell of a rectangle. One row or column makes a line.
+        Rectangle(CellRectangle),
+        /// An oval fitted into a rectangle (see [`FittedShape`](super::FittedShape)).
+        Oval(CellRectangle),
+        /// A diamond fitted into a rectangle (see [`FittedShape`](super::FittedShape)).
+        Diamond(CellRectangle),
+        /// A circle, diamond, or square around a center cell (see [`CenteredShape`]).
+        Centered(CenteredShape),
+        /// Any set of cells, for shapes the other variants cannot say (see [`CellSet`]).
+        Cells(CellSet),
+        /// A circle around a center cell. Kept so savestates written with it still load; write
+        /// [`ZoneShape::Centered`] (or pass a [`CenteredShape`] to [`CellEffectZone::new`](super::CellEffectZone::new)) instead.
+        #[deprecated(note = "use ZoneShape::Centered(CenteredShape::circle(center, radius))")]
+        Circle {
+            /// The middle cell.
+            center: IVec2,
+            /// The reach in columns.
+            radius: f32,
+            /// Cell width divided by cell height. Use 1.0 for square cells.
+            cell_aspect: f32,
+        },
+    }
 }
+
+pub use zone_shape_definition::ZoneShape;
 
 impl From<CellRectangle> for ZoneShape {
     /// The rectangle as a [`ZoneShape::Rectangle`].
@@ -665,27 +698,71 @@ impl From<CellRectangle> for ZoneShape {
     }
 }
 
-enum ResolvedShape {
-    Fitted(FittedShape),
-    Centered(CenteredShape),
+impl From<CenteredShape> for ZoneShape {
+    /// The shape as a [`ZoneShape::Centered`].
+    fn from(shape: CenteredShape) -> Self {
+        Self::Centered(shape)
+    }
 }
 
+impl From<FittedShape> for ZoneShape {
+    /// The shape as a [`ZoneShape::Rectangle`], [`ZoneShape::Oval`], or [`ZoneShape::Diamond`],
+    /// by its [`DistanceMeasure`].
+    fn from(shape: FittedShape) -> Self {
+        match shape.measure {
+            DistanceMeasure::Chebyshev => Self::Rectangle(shape.rectangle),
+            DistanceMeasure::Euclidean => Self::Oval(shape.rectangle),
+            DistanceMeasure::Manhattan => Self::Diamond(shape.rectangle),
+        }
+    }
+}
+
+impl From<CellSet> for ZoneShape {
+    /// The set as a [`ZoneShape::Cells`].
+    fn from(set: CellSet) -> Self {
+        Self::Cells(set)
+    }
+}
+
+enum ResolvedShape<'a> {
+    Fitted(FittedShape),
+    Centered(CenteredShape),
+    Cells(&'a CellSet),
+}
+
+#[allow(
+    deprecated,
+    reason = "the old Circle variant is still handled so old saves load"
+)]
 impl ZoneShape {
-    fn resolve(self) -> ResolvedShape {
+    /// A zone shape with the cells of any [`CellShape`]. It copies the shape into a [`CellSet`] so
+    /// the zone can be saved, so call it once, not every frame. Use it for shapes of your own;
+    /// built-in shapes convert with `From`.
+    ///
+    /// # Panics
+    ///
+    /// Panics like [`CellSet::from_shape`] when the shape's bounds are too big for memory.
+    pub fn cells(shape: &impl CellShape) -> Self {
+        Self::Cells(CellSet::from_shape(shape))
+    }
+
+    fn resolve(&self) -> ResolvedShape<'_> {
         match self {
             Self::Rectangle(rectangle) => {
-                ResolvedShape::Fitted(FittedShape::new(rectangle, DistanceMeasure::Chebyshev))
+                ResolvedShape::Fitted(FittedShape::new(*rectangle, DistanceMeasure::Chebyshev))
             }
-            Self::Oval(rectangle) => ResolvedShape::Fitted(FittedShape::oval(rectangle)),
+            Self::Oval(rectangle) => ResolvedShape::Fitted(FittedShape::oval(*rectangle)),
             Self::Diamond(rectangle) => {
-                ResolvedShape::Fitted(FittedShape::new(rectangle, DistanceMeasure::Manhattan))
+                ResolvedShape::Fitted(FittedShape::new(*rectangle, DistanceMeasure::Manhattan))
             }
+            Self::Centered(shape) => ResolvedShape::Centered(*shape),
+            Self::Cells(set) => ResolvedShape::Cells(set),
             Self::Circle {
                 center,
                 radius,
                 cell_aspect,
             } => ResolvedShape::Centered(
-                CenteredShape::circle(center, radius).with_cell_aspect(cell_aspect),
+                CenteredShape::circle(*center, *radius).with_cell_aspect(*cell_aspect),
             ),
         }
     }
@@ -693,28 +770,31 @@ impl ZoneShape {
     /// The same shape moved by `offset` cells. A coordinate that would pass the `i32` range stays
     /// at its end.
     #[must_use]
-    pub fn shifted_by(self, offset: IVec2) -> Self {
-        let moved = |x: i32, y: i32| (x.saturating_add(offset.x), y.saturating_add(offset.y));
-        let moved_rectangle = |rectangle: CellRectangle| {
-            let (x, y) = moved(rectangle.x, rectangle.y);
-            CellRectangle::new(x, y, rectangle.width, rectangle.height)
+    pub fn shifted_by(&self, offset: IVec2) -> Self {
+        let moved_center = |center: IVec2| {
+            IVec2::new(
+                center.x.saturating_add(offset.x),
+                center.y.saturating_add(offset.y),
+            )
         };
         match self {
-            Self::Rectangle(rectangle) => Self::Rectangle(moved_rectangle(rectangle)),
-            Self::Oval(rectangle) => Self::Oval(moved_rectangle(rectangle)),
-            Self::Diamond(rectangle) => Self::Diamond(moved_rectangle(rectangle)),
+            Self::Rectangle(rectangle) => Self::Rectangle(moved_rectangle(*rectangle, offset)),
+            Self::Oval(rectangle) => Self::Oval(moved_rectangle(*rectangle, offset)),
+            Self::Diamond(rectangle) => Self::Diamond(moved_rectangle(*rectangle, offset)),
+            Self::Centered(shape) => Self::Centered(CenteredShape {
+                center: moved_center(shape.center),
+                ..*shape
+            }),
+            Self::Cells(set) => Self::Cells(set.shifted_by(offset)),
             Self::Circle {
                 center,
                 radius,
                 cell_aspect,
-            } => {
-                let (x, y) = moved(center.x, center.y);
-                Self::Circle {
-                    center: IVec2::new(x, y),
-                    radius,
-                    cell_aspect,
-                }
-            }
+            } => Self::Circle {
+                center: moved_center(*center),
+                radius: *radius,
+                cell_aspect: *cell_aspect,
+            },
         }
     }
 }
@@ -724,6 +804,7 @@ impl CellShape for ZoneShape {
         match self.resolve() {
             ResolvedShape::Fitted(shape) => shape.contains(cell),
             ResolvedShape::Centered(shape) => shape.contains(cell),
+            ResolvedShape::Cells(set) => set.contains(cell),
         }
     }
 
@@ -731,7 +812,26 @@ impl CellShape for ZoneShape {
         match self.resolve() {
             ResolvedShape::Fitted(shape) => shape.bounds(),
             ResolvedShape::Centered(shape) => shape.bounds(),
+            ResolvedShape::Cells(set) => set.bounds(),
         }
+    }
+}
+
+/// A [`ZoneShape`] seen through a map-anchor offset, so the per-frame walk borrows the shape
+/// instead of moving a copy of it.
+struct OffsetShape<'a> {
+    shape: &'a ZoneShape,
+    offset: IVec2,
+}
+
+impl CellShape for OffsetShape<'_> {
+    fn contains(&self, cell: IVec2) -> bool {
+        cell.checked_sub(self.offset)
+            .is_some_and(|source| self.shape.contains(source))
+    }
+
+    fn bounds(&self) -> CellRectangle {
+        moved_rectangle(self.shape.bounds(), self.offset)
     }
 }
 
@@ -776,9 +876,12 @@ pub struct CellEffectZone {
 impl CellEffectZone {
     /// A zone over `shape` that runs `effects` in order from clock time 0, in grid cells, running.
     ///
-    /// `shape` is a [`ZoneShape`] or a [`CellRectangle`], and `effects` any collection of
-    /// [`CellEffect`]s. A zone runs forever unless it gets a lifetime with
-    /// [`with_lifetime_seconds`](Self::with_lifetime_seconds).
+    /// `shape` is a [`ZoneShape`], a [`CellRectangle`], a [`CenteredShape`], a [`FittedShape`], or
+    /// a [`CellSet`], and `effects` any collection of [`CellEffect`]s. A zone runs forever unless
+    /// it gets a lifetime with [`with_lifetime_seconds`](Self::with_lifetime_seconds).
+    ///
+    /// A shape of your own (any [`CellShape`]) becomes a zone through [`ZoneShape::cells`]:
+    /// `CellEffectZone::new(ZoneShape::cells(&my_cone), effects)`.
     ///
     /// ```ignore
     /// // A spell radius flashes for just over half a second, then removes itself.
@@ -883,8 +986,8 @@ impl CellEffectZone {
     }
 
     /// The cells the zone covers.
-    pub const fn shape(&self) -> ZoneShape {
-        self.shape
+    pub const fn shape(&self) -> &ZoneShape {
+        &self.shape
     }
 
     /// The effects, in the order they apply.
@@ -1050,9 +1153,10 @@ impl EffectedLayer {
         for active in zones {
             let zone = active.zone;
             let anchor = map_origin.filter(|_| zone.is_map_anchored());
-            let shape = anchor.map_or(zone.shape(), |origin| {
-                zone.shape().shifted_by(negated(origin))
-            });
+            let shape = OffsetShape {
+                shape: zone.shape(),
+                offset: anchor.map_or(IVec2::ZERO, negated),
+            };
             for grid_cell in shape_cells_within(shape, ShapeFill::Filled, width, grid.height()) {
                 let (Ok(x), Ok(y)) = (u32::try_from(grid_cell.x), u32::try_from(grid_cell.y))
                 else {
@@ -1998,6 +2102,7 @@ mod tests {
     use crate::terminal::{
         cell_data::{CELL_BYTES, pack_cells, rewrite_cell},
         font::roomy_test_font_with_atlas,
+        shape::shape_cells,
     };
 
     const RED: Color = Color::srgb(1.0, 0.0, 0.0);
@@ -2140,7 +2245,7 @@ mod tests {
     fn a_rectangle_makes_a_rectangle_zone_and_effects_come_from_any_collection() {
         let rectangle = CellRectangle::new(2, 3, 10, 1);
         let zone = CellEffectZone::new(rectangle, [CellEffect::flash(RED)]);
-        assert_eq!(zone.shape(), ZoneShape::Rectangle(rectangle));
+        assert_eq!(zone.shape(), &ZoneShape::Rectangle(rectangle));
         assert_eq!(zone.effects(), [CellEffect::flash(RED)]);
         assert_eq!(zone.lifetime_seconds(), None);
     }
@@ -2794,6 +2899,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated, reason = "the old Circle variant must keep working")]
     fn shapes_cover_their_cells_and_shift() {
         let rectangle = ZoneShape::Rectangle(CellRectangle::new(2, 1, 2, 2));
         assert!(rectangle.contains(IVec2::new(3, 2)));
@@ -3543,13 +3649,14 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated, reason = "the old Circle variant must still be settable")]
     fn a_zone_reads_back_what_it_was_built_with() {
         let shape = ZoneShape::Oval(CellRectangle::new(0, 0, 4, 3));
-        let mut zone = CellEffectZone::new(shape, vec![pulse(RED)])
+        let mut zone = CellEffectZone::new(shape.clone(), vec![pulse(RED)])
             .with_start_seconds(1.5)
             .with_map_anchored(true)
             .with_hash_seed(9);
-        assert_eq!(zone.shape(), shape);
+        assert_eq!(zone.shape(), &shape);
         assert_eq!(zone.effects().len(), 1);
         assert_eq!(zone.start_seconds(), 1.5);
         assert!(zone.is_map_anchored());
@@ -3569,5 +3676,131 @@ mod tests {
         });
         assert!(zone.is_paused());
         assert!(zone.effects().is_empty());
+    }
+
+    fn cells_of(shape: impl CellShape) -> Vec<IVec2> {
+        shape_cells(shape, ShapeFill::Filled).collect()
+    }
+
+    /// A shape written by a caller: the cells at or left of the diagonal of a square.
+    struct Triangle {
+        corner: IVec2,
+        size: i32,
+    }
+
+    impl CellShape for Triangle {
+        fn contains(&self, cell: IVec2) -> bool {
+            let offset = cell - self.corner;
+            (0..self.size).contains(&offset.x) && (0..=offset.x).contains(&offset.y)
+        }
+
+        fn bounds(&self) -> CellRectangle {
+            let side = u32::try_from(self.size).unwrap();
+            CellRectangle::new(self.corner.x, self.corner.y, side, side)
+        }
+    }
+
+    #[test]
+    fn built_in_shapes_convert_to_zone_shapes_with_the_same_cells() {
+        let rectangle = CellRectangle::new(-2, 1, 7, 5);
+        for measure in [
+            DistanceMeasure::Euclidean,
+            DistanceMeasure::Manhattan,
+            DistanceMeasure::Chebyshev,
+        ] {
+            let fitted = FittedShape::new(rectangle, measure);
+            let zone_shape = ZoneShape::from(fitted);
+            assert_eq!(cells_of(zone_shape), cells_of(fitted), "{measure:?}");
+            let centered =
+                CenteredShape::new(IVec2::new(3, -1), 3.5, measure).with_cell_aspect(2.0);
+            let zone_shape = ZoneShape::from(centered);
+            assert!(matches!(zone_shape, ZoneShape::Centered(_)));
+            assert_eq!(cells_of(zone_shape), cells_of(centered), "{measure:?}");
+        }
+        assert_eq!(
+            ZoneShape::from(FittedShape::oval(rectangle)),
+            ZoneShape::Oval(rectangle)
+        );
+        assert_eq!(
+            ZoneShape::from(FittedShape::new(rectangle, DistanceMeasure::Manhattan)),
+            ZoneShape::Diamond(rectangle)
+        );
+        assert_eq!(
+            ZoneShape::from(FittedShape::new(rectangle, DistanceMeasure::Chebyshev)),
+            ZoneShape::Rectangle(rectangle)
+        );
+    }
+
+    #[test]
+    fn a_cell_set_from_a_custom_shape_has_its_cells_and_bounds() {
+        let triangle = || Triangle {
+            corner: IVec2::new(-1, 2),
+            size: 4,
+        };
+        let set = CellSet::from_shape(&triangle());
+        assert_eq!(set.bounds(), triangle().bounds());
+        assert_eq!(cells_of(set.clone()), cells_of(triangle()));
+        assert!(set.contains(IVec2::new(2, 5)));
+        assert!(!set.contains(IVec2::new(-1, 3)));
+        assert!(!set.contains(IVec2::new(-2, 2)));
+        assert!(!set.contains(IVec2::new(3, 2)));
+        assert_eq!(ZoneShape::cells(&triangle()), ZoneShape::Cells(set));
+    }
+
+    #[test]
+    fn a_shifted_cell_set_moves_its_cells() {
+        let set: CellSet = [IVec2::new(1, 1), IVec2::new(2, 1)].into_iter().collect();
+        let moved = ZoneShape::Cells(set).shifted_by(IVec2::new(10, -1));
+        assert!(moved.contains(IVec2::new(11, 0)));
+        assert!(moved.contains(IVec2::new(12, 0)));
+        assert!(!moved.contains(IVec2::new(1, 1)));
+        assert_eq!(moved.bounds(), CellRectangle::new(11, 0, 2, 1));
+    }
+
+    #[test]
+    fn a_map_anchored_zone_walks_a_cells_shape_with_the_offset() {
+        let grid = TerminalGrid::new(10, 10, plain_cell());
+        let set: CellSet = [IVec2::new(102, 51), IVec2::new(103, 51)]
+            .into_iter()
+            .collect();
+        let zone = CellEffectZone::new(set, vec![pulse(RED)]).with_map_anchored(true);
+        let active = [ActiveZone {
+            zone: &zone,
+            seconds: 0.0,
+        }];
+        let mut layer = EffectedLayer::default();
+        layer.compute(&grid, Some(IVec2::new(100, 50)), active);
+        assert_eq!(layer.touched, [12, 13]);
+    }
+
+    #[test]
+    fn a_zone_with_a_cells_shape_survives_a_save_and_load() {
+        use bevy::reflect::{
+            FromReflect, TypeRegistry,
+            serde::{TypedReflectDeserializer, TypedReflectSerializer},
+        };
+        use serde::de::DeserializeSeed;
+
+        let mut registry = TypeRegistry::default();
+        registry.register::<CellEffectZone>();
+        let original = CellEffectZone::new(
+            ZoneShape::cells(&Triangle {
+                corner: IVec2::new(2, 3),
+                size: 5,
+            }),
+            [pulse(RED)],
+        );
+        let text = ron::ser::to_string(&TypedReflectSerializer::new(&original, &registry))
+            .expect("the zone serializes");
+        let registration = registry
+            .get(std::any::TypeId::of::<CellEffectZone>())
+            .expect("the zone is registered");
+        let mut deserializer = ron::de::Deserializer::from_str(&text).expect("the text is RON");
+        let partial = TypedReflectDeserializer::new(registration, &registry)
+            .deserialize(&mut deserializer)
+            .expect("the zone deserializes");
+        let loaded = CellEffectZone::from_reflect(partial.as_ref()).expect("the zone rebuilds");
+        assert_eq!(loaded, original);
+        assert!(loaded.shape().contains(IVec2::new(4, 5)));
     }
 }

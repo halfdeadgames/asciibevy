@@ -245,7 +245,9 @@
 //! cells (wave, pulse, flash, rainbow, glyph cycle, ripple) as they are packed for the GPU, so the
 //! grid's own cells never change and removing the zone needs no cleanup. See [`CellEffect`] and
 //! [`CellEffectRegistry`], which builds effects from text. Every effect that changes colors has a
-//! `target` ([`CellColorPart`]): the glyph color, the background, or both.
+//! `target` ([`CellColorPart`]): the glyph color, the background, or both. A [`CenteredShape`] or
+//! [`FittedShape`] converts into a [`ZoneShape`], and a [`CellSet`] holds any [`CellShape`] of
+//! your own.
 //!
 //! A single cell can run an effect with no zone: [`CellEffects::add`] stores an effect and returns
 //! a [`CellEffectId`], and `Cell::with_effect(id)` (or `CellPaint::with_effect(id)`) puts it on
