@@ -7,7 +7,8 @@
 //! stay.
 
 use asciibevy::{
-    DropShadowSides, DropShadowStyle, WrapAffinity, prelude::*, save_state::SaveStateAppExt,
+    DropShadowSides, DropShadowStyle, TerminalSystems, WrapAffinity, prelude::*,
+    save_state::SaveStateAppExt,
 };
 use bevy::{
     camera::visibility::VisibilitySystems,
@@ -748,7 +749,10 @@ pub(super) fn add_popup_support(app: &mut App) {
                 plan_popups
                     .after(PanelSystems::Bounds)
                     .before(PanelSystems::Sizing),
-                draw_popups.after(plan_popups).after(PanelSystems::Sizing),
+                draw_popups
+                    .after(plan_popups)
+                    .after(PanelSystems::Sizing)
+                    .before(TerminalSystems::SyncGrids),
             ),
         );
 }

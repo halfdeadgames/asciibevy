@@ -14,7 +14,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, CellPaint, CellRectangle, DrawTarget, GridCellSize, GridStack, GridWriter,
-    cell_layout::StackCellUnits, panel::PanelSystems,
+    TerminalSystems, cell_layout::StackCellUnits, panel::PanelSystems,
 };
 
 /// The glyph a shadow cell holds: a space, so only the background shows.
@@ -564,7 +564,8 @@ pub(super) fn add_shadow_systems(app: &mut App) {
             PostUpdate,
             (update_shadow_ratios, draw_queued_shadows)
                 .chain()
-                .after(PanelSystems::Bounds),
+                .after(PanelSystems::Bounds)
+                .before(TerminalSystems::SyncGrids),
         );
 }
 

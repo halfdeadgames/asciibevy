@@ -327,7 +327,8 @@ pub(super) struct CellPatch {
 /// only when a byte really changed. To undo a patch, patch the same index with the grid's own
 /// cell. A patch is not remembered: a later redraw of that cell (the cell was edited, or the
 /// drawing was rebuilt) writes the grid's own value again, so a caller that wants a patch to stay
-/// patches every frame, after [`sync_changed_grids`]. The cell effects use this; a later per-cell
+/// patches every frame, after [`TerminalSystems::SyncGrids`](super::TerminalSystems::SyncGrids)
+/// in `PostUpdate`. The cell effects use this; a later per-cell
 /// overrides feature can reuse it.
 ///
 /// This is visible across the terminal module only, because its fields use module-private types.
@@ -828,6 +829,15 @@ pub(super) fn apply_layer_offsets(
     }
 }
 
+/// Registers the copy of changed cells to the drawings in `PostUpdate`, in
+/// [`TerminalSystems::SyncGrids`](super::TerminalSystems::SyncGrids).
+pub(super) fn add_grid_sync_systems(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        sync_changed_grids.in_set(super::TerminalSystems::SyncGrids),
+    );
+}
+
 /// Saves [`LayerOffset`] with savestates and keeps drawings at their layer's offset.
 pub(super) fn add_layer_offset_systems(app: &mut App) {
     app.register_saved_component::<LayerOffset>().add_systems(
@@ -1107,6 +1117,73 @@ mod tests {
         let drawn_children = world.get::<Children>(grid).map(|children| children.len());
         assert_eq!(drawn_children, Some(1));
         assert!(world.get::<Children>(other_grid).is_none());
+    }
+
+    fn app_with_a_drawn_grid() -> App {
+        let mut app = App::new();
+        app.init_resource::<GlyphFonts>()
+            .init_resource::<FontAtlases>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<GridMaterial>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<crate::terminal::ScreenEffect>();
+        add_grid_sync_systems(&mut app);
+        let font = GridFont::named("sync-font");
+        app.world_mut()
+            .spawn((TerminalGrid::new(2, 1, plain_cell('a')), font.clone()));
+        let (loaded, atlas) = test_font();
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_loaded_for_test(font.clone(), loaded);
+        app.world_mut()
+            .resource_mut::<FontAtlases>()
+            .insert(font.clone(), atlas);
+        rebuild_grids_with_fonts(app.world_mut(), &[font]).unwrap();
+        app.update();
+        app
+    }
+
+    fn drawn_glyph_spots(app: &mut App) -> Vec<u8> {
+        let world = app.world_mut();
+        let handle = world
+            .query::<&CellDataImage>()
+            .single(world)
+            .unwrap()
+            .0
+            .clone();
+        let image = world.resource::<Assets<Image>>().get(&handle).unwrap();
+        glyph_spots(image.data.as_ref().unwrap())
+    }
+
+    fn write_second_cell(mut grids: Query<&mut TerminalGrid>) {
+        for mut grid in &mut grids {
+            grid.set(IVec2::new(1, 0), plain_cell('d'));
+        }
+    }
+
+    #[test]
+    fn a_cell_written_in_update_is_drawn_after_one_update() {
+        let mut app = app_with_a_drawn_grid();
+        let before = drawn_glyph_spots(&mut app);
+        app.add_systems(Update, write_second_cell);
+        app.update();
+        let after = drawn_glyph_spots(&mut app);
+        assert_eq!(after[0], before[0]);
+        assert_ne!(after[1], before[1]);
+    }
+
+    #[test]
+    fn a_cell_written_in_post_update_before_the_sync_is_drawn_after_one_update() {
+        let mut app = app_with_a_drawn_grid();
+        let before = drawn_glyph_spots(&mut app);
+        app.add_systems(
+            PostUpdate,
+            write_second_cell.before(crate::terminal::TerminalSystems::SyncGrids),
+        );
+        app.update();
+        let after = drawn_glyph_spots(&mut app);
+        assert_eq!(after[0], before[0]);
+        assert_ne!(after[1], before[1]);
     }
 
     #[test]

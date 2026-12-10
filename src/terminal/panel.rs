@@ -26,7 +26,9 @@ use super::{
 /// and wants it applied this frame runs `.before(PanelSystems::Placement)`.
 /// A system that needs the new size of a [`Panel`] layer this frame runs
 /// `.after(PanelSystems::Sizing)`; a system that changes a panel's rectangle and wants it applied
-/// this frame runs `.after(PanelSystems::Bounds).before(PanelSystems::Sizing)`:
+/// this frame runs `.after(PanelSystems::Bounds).before(PanelSystems::Sizing)`. A `PostUpdate`
+/// system that writes cells runs `.before(TerminalSystems::SyncGrids)` (see
+/// [`TerminalSystems`](super::TerminalSystems)), or its cells show a frame late:
 ///
 /// ```ignore
 /// app.add_systems(
@@ -35,7 +37,9 @@ use super::{
 ///         move_panel
 ///             .after(PanelSystems::Bounds)
 ///             .before(PanelSystems::Sizing),
-///         draw_into_panel.after(PanelSystems::Sizing),
+///         draw_into_panel
+///             .after(PanelSystems::Sizing)
+///             .before(TerminalSystems::SyncGrids),
 ///     ),
 /// );
 /// ```

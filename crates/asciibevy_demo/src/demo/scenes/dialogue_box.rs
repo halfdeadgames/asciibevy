@@ -50,7 +50,7 @@
 //! - `TweenClock` is a root import of `asciibevy`, not in the prelude; the blink zone's clock is
 //!   read from it.
 
-use asciibevy::{TweenClock, save_state::SaveStateAppExt};
+use asciibevy::{TweenClock, TypewriterSystems, save_state::SaveStateAppExt};
 use asciibevy_ui::prelude::*;
 use bevy::prelude::*;
 
@@ -194,7 +194,7 @@ pub fn register(app: &mut App) {
         .add_systems(
             Update,
             (
-                handle_keys,
+                handle_keys.before(TypewriterSystems),
                 draw_choices_panel,
                 draw_screen,
                 place_prompt_zone,

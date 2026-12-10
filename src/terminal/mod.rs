@@ -162,12 +162,30 @@ pub(crate) mod dev_support {
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TerminalStartup;
 
-/// Ordering labels for the terminal's startup work in [`TerminalStartup`].
+/// Ordering labels for the terminal's own work: the startup font loading in [`TerminalStartup`]
+/// and the per-frame copy of cells to the screen in `PostUpdate`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TerminalSystems {
     /// Loads the built-in and generated fonts into [`GlyphFonts`] and starts the loads of the
     /// fonts with files.
     LoadFonts,
+    /// Copies the cells that changed this frame to what is drawn, in `PostUpdate`. It runs after
+    /// [`PanelSystems::Sizing`], so a panel that was resized this frame draws too.
+    ///
+    /// Cells written in `Update` (or any earlier schedule) show in the same frame, with no ordering
+    /// to add: `app.add_systems(Update, draw_stats_panel);` is enough. A system that writes cells
+    /// in `PostUpdate` runs `.before(TerminalSystems::SyncGrids)`, or its cells show a frame
+    /// late:
+    ///
+    /// ```ignore
+    /// app.add_systems(
+    ///     PostUpdate,
+    ///     draw_into_panel
+    ///         .after(PanelSystems::Sizing)
+    ///         .before(TerminalSystems::SyncGrids),
+    /// );
+    /// ```
+    SyncGrids,
 }
 
 /// Everything the terminal does without a window, a renderer, or an asset server, shared by
@@ -212,6 +230,15 @@ fn add_headless_parts(app: &mut App) {
                 .after(font::finish_font_loads)
                 .run_if(font::fonts_await_announcement),
         );
+    app.configure_sets(
+        PostUpdate,
+        TerminalSystems::SyncGrids
+            .after(PanelSystems::Sizing)
+            // Drawings the sync rebuilds are spawned through commands, and they must get their
+            // visibility this frame, or a resized grid blinks out for one frame.
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+            .before(AssetEventSystems),
+    );
     stack::add_stack_systems(app);
     layer_placement::add_layer_placement_systems(app);
     layer_bounds::add_layer_bounds_systems(app);
@@ -270,10 +297,8 @@ impl Plugin for TerminalPlugin {
                 Update,
                 (font::start_font_loads, font::finish_font_loads)
                     .chain()
-                    .run_if(font::fonts_are_loading)
-                    .before(layers::sync_changed_grids),
+                    .run_if(font::fonts_are_loading),
             )
-            .add_systems(Update, layers::sync_changed_grids)
             .add_systems(
                 PostUpdate,
                 (
@@ -283,17 +308,20 @@ impl Plugin for TerminalPlugin {
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(AssetEventSystems),
             );
+        layers::add_grid_sync_systems(app);
         layer_bounds::add_clip_uniform_systems(app);
         cell_effects::add_cell_effect_drawing_systems(app);
         effects::add_effect_systems(app);
         glyph_art::add_glyph_art_systems(app);
         app
-            // After every drawing system of the frame (commands from Update are applied by now),
-            // and before the asset events the renderer extracts are sent.
+            // After every system that adds glyphs to the atlases (the grid sync, glyph drawings,
+            // and cell effects order themselves before this), and before the asset events the
+            // renderer extracts are sent.
             .add_systems(
                 PostUpdate,
                 font_atlas::resize_grown_atlases
                     .run_if(font_atlas::any_atlas_grew)
+                    .after(TerminalSystems::SyncGrids)
                     .before(AssetEventSystems),
             );
     }

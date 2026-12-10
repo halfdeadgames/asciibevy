@@ -45,13 +45,14 @@ use unicode_width::UnicodeWidthChar;
 
 use super::{
     GlyphFonts, GridCellSize, GridFont, LAYER_DEPTH_STEP, LayerBounds, LayerOffset, TerminalGrid,
+    TerminalSystems,
     atlas::AtlasLayout,
     font::LoadedFont,
     font_atlas::{FontAtlas, FontAtlases, GlyphHalf},
     grid_glyph_effects::GridGlyphEffectsPlugin,
     grid_material::{GridMaterialClip, GridMaterialEffects, GridMaterialSettings},
     layer_bounds::{LayerClip, LayerClips},
-    layers::{self, DrawnDepth},
+    layers::DrawnDepth,
 };
 
 /// How far above its layer's drawing a glyph sits, in z. Half a layer step, so a glyph is above
@@ -600,17 +601,17 @@ impl Plugin for GridGlyphPlugin {
         .register_rebuilt_component::<GlyphDrawnCell>()
         .register_rebuilt_component::<GlyphDrawing>()
         .register_rebuilt_component::<MeshMaterial2d<GridGlyphMaterial>>()
-        .add_systems(
-            Update,
-            (
-                advance_grid_slides,
-                warn_orphan_glyphs,
-                sync_glyph_drawings.after(layers::sync_changed_grids),
-            ),
-        )
+        .add_systems(Update, (advance_grid_slides, warn_orphan_glyphs))
         .add_systems(
             PostUpdate,
             (
+                // Glyph drawings look glyphs up in atlases that the grid sync fills, and the atlas
+                // resize must see what they add. New quads must get their visibility this frame.
+                sync_glyph_drawings
+                    .after(TerminalSystems::SyncGrids)
+                    .before(super::font_atlas::resize_grown_atlases)
+                    .before(TransformSystems::Propagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
                 place_grid_glyphs.before(TransformSystems::Propagate),
                 update_glyph_clips
                     .after(TransformSystems::Propagate)

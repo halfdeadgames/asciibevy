@@ -33,18 +33,21 @@
 use std::{f32::consts::TAU, fmt};
 
 use bevy::{
+    asset::AssetEventSystems,
     ecs::reflect::{ReflectComponent, ReflectResource},
     prelude::*,
 };
 use bevy_save_state::SaveStateAppExt;
 
 use super::{
+    TerminalSystems,
     cell_style::CellEffectId,
     color::{CellColorPart, PerceptualMix, oklch_in_srgb_gamut},
     draw::CellRectangle,
     font::GridFont,
+    font_atlas::resize_grown_atlases,
     grid::{Cell, TerminalGrid},
-    layers::{self, CellPatch, CellPatcher},
+    layers::{CellPatch, CellPatcher},
     line::DistanceMeasure,
     map_view::MapView,
     shape::{CellShape, CenteredShape, FittedShape, ShapeFill, shape_cells_within},
@@ -1385,21 +1388,21 @@ pub(super) fn add_cell_effect_systems(app: &mut App) {
             FixedUpdate,
             (advance_zone_clocks, advance_cell_effect_clock),
         )
-        .add_systems(
-            Update,
-            // Judged on the clock that is about to be drawn, so a burst ends on the frame its
-            // clock reaches the end, not on the next fixed step.
-            end_finished_zones.before(apply_cell_effects),
-        );
+        // Judged on the clock that is about to be drawn (`apply_cell_effects` runs later, in
+        // `PostUpdate`), so a burst ends on the frame its clock reaches the end, not on the next
+        // fixed step.
+        .add_systems(Update, end_finished_zones);
 }
 
 /// Registers the system that draws the effected cells into the grid drawings. It needs `Assets`
 /// of images and of the grid material, so only the drawing plugin adds it.
 pub(super) fn add_cell_effect_drawing_systems(app: &mut App) {
     app.add_systems(
-        Update,
+        PostUpdate,
         apply_cell_effects
-            .after(layers::sync_changed_grids)
+            .after(TerminalSystems::SyncGrids)
+            .before(resize_grown_atlases)
+            .before(AssetEventSystems)
             .run_if(effects_are_active),
     );
 }

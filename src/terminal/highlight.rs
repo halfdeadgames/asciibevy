@@ -5,7 +5,7 @@ use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, DirtyCells, GridCanvas, GridFont, LayerBounds, LayerPlacement, OverlayLayer,
-    TerminalGrid, panel::PanelSystems, stack::place_stack_layers,
+    TerminalGrid, TerminalSystems, panel::PanelSystems, stack::place_stack_layers,
 };
 #[cfg(debug_assertions)]
 use bevy::ecs::entity::EntityHashSet;
@@ -175,7 +175,8 @@ pub(super) fn add_highlight_systems(app: &mut App) {
             follow_highlight_targets
                 .after(PanelSystems::Bounds)
                 .after(PanelSystems::Sizing)
-                .before(place_stack_layers),
+                .before(place_stack_layers)
+                .before(TerminalSystems::SyncGrids),
         );
     #[cfg(debug_assertions)]
     app.add_systems(PostUpdate, warn_highlights_below_targets);

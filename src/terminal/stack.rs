@@ -13,6 +13,7 @@ use bevy_save_state::Saved;
 
 use super::{
     Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, Panel, StackCellFont, TerminalGrid,
+    TerminalSystems,
     font::{FontStatus, LoadedFont},
 };
 
@@ -809,7 +810,7 @@ pub(super) fn add_stack_systems(app: &mut App) {
     app.add_systems(
         PostUpdate,
         (
-            place_stack_layers,
+            place_stack_layers.before(TerminalSystems::SyncGrids),
             save_stack_layers.after(place_stack_layers),
             warn_grids_without_font,
         )

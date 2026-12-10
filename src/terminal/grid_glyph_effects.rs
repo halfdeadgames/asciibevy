@@ -766,9 +766,7 @@ impl Plugin for GridGlyphEffectsPlugin {
             .add_systems(
                 Update,
                 (
-                    begin_fades
-                        .after(sync_glyph_drawings)
-                        .before(advance_effects::<GridFade>),
+                    begin_fades.before(advance_effects::<GridFade>),
                     advance_effects::<GridPop>,
                     advance_effects::<GridFlash>,
                     advance_effects::<GridFade>,
@@ -781,6 +779,7 @@ impl Plugin for GridGlyphEffectsPlugin {
             .add_systems(
                 PostUpdate,
                 apply_glyph_effects
+                    .after(sync_glyph_drawings)
                     .before(TransformSystems::Propagate)
                     .before(AssetEventSystems),
             );
@@ -788,7 +787,8 @@ impl Plugin for GridGlyphEffectsPlugin {
 }
 
 /// Fixes the start of each fade that has not run yet to the alpha its glyph is drawn with now, so
-/// a fade that replaces a fade carries on from where the first one was.
+/// a fade that replaces a fade carries on from where the first one was. It runs in `Update`, before
+/// the frame's drawing sync in `PostUpdate`, so "now" is the alpha shown on the last frame.
 fn begin_fades(
     mut fades: Query<(&mut GridFade, &GridGlyph, Option<&Children>)>,
     drawings: Query<&MeshMaterial2d<GridGlyphMaterial>, With<GlyphDrawing>>,
