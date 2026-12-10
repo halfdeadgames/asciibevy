@@ -433,19 +433,19 @@ fn seek_forward(
 /// Moves the view by `step` columns without scrolling the layer's cells (they are fixed art), and
 /// [`redraw_map_block`] writes the map block's pattern for the new origin. The writer's change
 /// flags the `MapView`, which is what `redraw_map_block` filters on.
-fn scroll_map_by(views: &mut Query<MapViewWriter>, step: i32) -> Result {
+fn scroll_map_by(mut views: Query<MapViewWriter>, step: i32) -> Result {
     let mut view = views.single_mut()?;
     let origin = view.origin();
     view.set_origin_in_place(IVec2::new(origin.x.saturating_add(step), origin.y));
     Ok(())
 }
 
-fn scroll_map_left(mut views: Query<MapViewWriter>) -> Result {
-    scroll_map_by(&mut views, -1)
+fn scroll_map_left(views: Query<MapViewWriter>) -> Result {
+    scroll_map_by(views, -1)
 }
 
-fn scroll_map_right(mut views: Query<MapViewWriter>) -> Result {
-    scroll_map_by(&mut views, 1)
+fn scroll_map_right(views: Query<MapViewWriter>) -> Result {
+    scroll_map_by(views, 1)
 }
 
 fn redraw_map_block(mut grids: Query<(&MapView, GridWriter), Changed<MapView>>) -> Result {
