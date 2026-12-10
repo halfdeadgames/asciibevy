@@ -6,8 +6,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-asciibevy = { path = "../.." }
-asciibevy_ui = { path = "../asciibevy_ui" }
+asciibevy = { path = "../..", features = ["save_state"] }
+asciibevy_ui = { path = "../asciibevy_ui", features = ["save_state"] }
 bevy = "0.20.1"
 rand = { version = "0.10.4", features = ["chacha"] }
 serde = { version = "1", features = ["derive"] }

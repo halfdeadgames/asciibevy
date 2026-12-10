@@ -51,7 +51,6 @@ use bevy::{
     prelude::*,
     transform::TransformSystems,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     GridStack, LAYER_DEPTH_STEP, TerminalGrid,
@@ -62,6 +61,7 @@ use super::{
     },
     grid_material::GridMaterialEffects,
 };
+use crate::save_support::SaveStateAppExt;
 
 /// How many times a second a shake picks a new jitter.
 const SHAKE_STEPS_PER_SECOND: f32 = 30.0;

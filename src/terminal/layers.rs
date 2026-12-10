@@ -9,7 +9,6 @@ use bevy::{
     prelude::*,
     sprite_render::Material2d,
 };
-use bevy_save_state::{RebuiltChild, SaveStateAppExt};
 
 use super::{
     atlas::AtlasLayout,
@@ -23,6 +22,7 @@ use super::{
     highlight::HighlightLayer,
     panel::Panel,
 };
+use crate::save_support::{SaveStateAppExt, rebuilt_child};
 
 /// Largest width or height, in cells, that a grid may have and still be drawn.
 pub const MAXIMUM_DRAWN_GRID_SIDE: u32 = 1024;
@@ -625,7 +625,7 @@ fn spawn_drawing(
         .map_or(Vec2::ZERO, LayerOffset::effective_pixels);
     world.spawn((
         ChildOf(grid_entity),
-        RebuiltChild,
+        rebuilt_child(),
         GridDrawing,
         // The grid entity is what picking reports; the mesh must not be hit by mesh picking.
         Pickable::IGNORE,

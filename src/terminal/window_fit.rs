@@ -8,13 +8,13 @@ use bevy::{
     transform::TransformSystems,
     window::{PrimaryWindow, WindowRef},
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, GridStackCommands, Panel, PanelPlacement,
     cell_layout::StackCellUnits,
     pixel_fit::{fractional_scale_below_one, largest_whole_scale},
 };
+use crate::save_support::SaveStateAppExt;
 
 /// Scales a [`GridStack`](super::GridStack) to the largest whole number that fits a minimum size of cells into the
 /// camera's view, and centers it there. Put it on the stack entity.

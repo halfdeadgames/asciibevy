@@ -10,12 +10,12 @@ use bevy::{
     ecs::{entity::EntityHashSet, query::QueryData, reflect::ReflectComponent},
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, CellPaint, CellRectangle, DrawTarget, GridCellSize, GridStack, GridWriter,
     TerminalSystems, cell_layout::StackCellUnits, panel::PanelSystems,
 };
+use crate::save_support::SaveStateAppExt;
 
 /// The glyph a shadow cell holds: a space, so only the background shows.
 const SHADOW_GLYPH: char = ' ';

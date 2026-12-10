@@ -12,12 +12,12 @@ use bevy::{
     image::ImageLoaderSettings,
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, CellPaint, DrawTarget, FontStatus, GlyphFonts, GridFont, GridWriter, Panel,
     panel::content_area,
 };
+use crate::save_support::SaveStateAppExt;
 
 const UPPER_HALF_BLOCK: char = '\u{2580}';
 const LOWER_HALF_BLOCK: char = '\u{2584}';

@@ -14,7 +14,6 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     grid::TerminalGrid,
@@ -24,6 +23,7 @@ use super::{
     layers::GridDrawing,
     stack::GridStack,
 };
+use crate::save_support::SaveStateAppExt;
 
 /// One color change: saturation, tint, mix, invert, and alpha.
 ///

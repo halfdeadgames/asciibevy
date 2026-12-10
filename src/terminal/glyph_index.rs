@@ -137,14 +137,16 @@ mod tests {
         picking::pointer::{PointerButton, PointerId},
         time::TimeUpdateStrategy,
     };
+    #[cfg(feature = "save_state")]
     use bevy_save_state::{
         SaveStateAppExt, SaveStatePlugin, Saved, load_from_string, save_to_string,
     };
 
     use super::*;
+    #[cfg(feature = "save_state")]
+    use crate::terminal::{Cell, TerminalGrid};
     use crate::terminal::{
-        Cell, CellClicked, GridFont, HeadlessTerminalPlugin, Terminal, TerminalGrid,
-        grid_glyph::advance_grid_slides,
+        CellClicked, GridFont, HeadlessTerminalPlugin, Terminal, grid_glyph::advance_grid_slides,
     };
 
     fn glyph_app() -> (App, Entity) {
@@ -278,6 +280,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "save_state")]
     #[test]
     fn a_savestate_load_keeps_the_glyphs_findable() {
         let mut app = App::new();
@@ -375,6 +378,7 @@ mod tests {
         assert_eq!(glyphs_at(app.world_mut(), layer, CELL), vec![upper, lower]);
     }
 
+    #[cfg(feature = "save_state")]
     #[test]
     fn a_savestate_round_trip_keeps_the_child_order_of_a_layer() {
         let mut app = App::new();

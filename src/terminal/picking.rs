@@ -68,12 +68,12 @@ use bevy::{
     prelude::*,
     window::{PrimaryWindow, WindowRef},
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, CellWidth, GlyphFonts, GridFont, GridStack, LayerBounds, LayerEffect, LayerOffset,
     MapView, TerminalGrid, effects::EffectHiding, layer_bounds::LayerClips,
 };
+use crate::save_support::SaveStateAppExt;
 
 /// The position of `world_point` on a layer, in pixels from the layer's top-left corner, with y
 /// growing downward.

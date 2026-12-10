@@ -40,7 +40,6 @@ use bevy::{
     sprite_render::{AlphaMode2d, Material2d, Material2dPlugin},
     transform::TransformSystems,
 };
-use bevy_save_state::{RebuiltChild, SaveStateAppExt};
 use unicode_width::UnicodeWidthChar;
 
 use super::{
@@ -54,6 +53,7 @@ use super::{
     layer_bounds::{LayerClip, LayerClips},
     layers::DrawnDepth,
 };
+use crate::save_support::{SaveStateAppExt, rebuilt_child};
 
 /// How far above its layer's drawing a glyph sits, in z. Half a layer step, so a glyph is above
 /// the cells of its own layer and below the next layer of the stack.
@@ -978,7 +978,7 @@ pub(super) fn sync_glyph_drawings(
             None => {
                 commands.spawn((
                     ChildOf(glyph_entity),
-                    RebuiltChild,
+                    rebuilt_child(),
                     GlyphDrawing { base_scale: scale },
                     // The glyph entity is what a caller works with; the quad must not be hit by
                     // mesh picking.

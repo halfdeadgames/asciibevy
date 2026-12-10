@@ -60,10 +60,10 @@ mod typewriter;
 mod window_fit;
 mod wrapped_text;
 
+use crate::save_support::SaveStateAppExt;
 use bevy::{
     app::MainScheduleOrder, asset::AssetEventSystems, ecs::schedule::ScheduleLabel, prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 pub use camera_framing::{MapAlignment, MapFraming, snap_to_pixels};
 pub use cell_effects::{

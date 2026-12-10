@@ -9,6 +9,7 @@ use bevy::{
     prelude::*,
     transform::TransformSystems,
 };
+#[cfg(feature = "save_state")]
 use bevy_save_state::Saved;
 
 use super::{
@@ -729,6 +730,7 @@ pub(super) fn place_stack_layers(
 }
 
 /// A saved stack whose layers changed, or that just became saved.
+#[cfg(feature = "save_state")]
 type SavedStackToMarkFilter = (
     With<GridStack>,
     With<Saved>,
@@ -746,6 +748,7 @@ type GridWithoutFontFilter = (With<TerminalGrid>, Without<GridFont>, Without<Pan
 /// This runs in `PostUpdate`, so a layer gets `Saved` at the end of the frame it is spawned in. A
 /// savestate taken earlier in that same frame misses it; put `Saved` on the layer yourself when
 /// you save in the spawn frame.
+#[cfg(feature = "save_state")]
 fn save_stack_layers(
     stacks: Query<&Children, SavedStackToMarkFilter>,
     layers: Query<Has<Saved>, With<TerminalGrid>>,
@@ -805,15 +808,22 @@ fn grids_not_yet_warned(
         .collect()
 }
 
-/// Registers the stack placement, `Saved` propagation, and missing-font warning systems.
+/// Registers the stack placement, `Saved` propagation (with the `save_state` feature), and
+/// missing-font warning systems.
 pub(super) fn add_stack_systems(app: &mut App) {
     app.add_systems(
         PostUpdate,
         (
             place_stack_layers.before(TerminalSystems::SyncGrids),
-            save_stack_layers.after(place_stack_layers),
             warn_grids_without_font,
         )
+            .before(TransformSystems::Propagate),
+    );
+    #[cfg(feature = "save_state")]
+    app.add_systems(
+        PostUpdate,
+        save_stack_layers
+            .after(place_stack_layers)
             .before(TransformSystems::Propagate),
     );
 }
@@ -962,10 +972,12 @@ mod tests {
         assert!(found.iter().all(|entry| *entry == (None, None, None)));
     }
 
+    #[cfg(feature = "save_state")]
     fn has_saved(app: &App, entity: Entity) -> bool {
         app.world().get::<Saved>(entity).is_some()
     }
 
+    #[cfg(feature = "save_state")]
     #[test]
     fn a_saved_stack_gives_each_grid_layer_saved_but_not_other_children() {
         let (mut app, _) = test_app();
@@ -985,6 +997,7 @@ mod tests {
         assert!(has_saved(&app, children[2]));
     }
 
+    #[cfg(feature = "save_state")]
     #[test]
     fn a_saved_stack_gives_a_pushed_layer_saved() {
         let (mut app, _) = test_app();
@@ -994,6 +1007,7 @@ mod tests {
         assert!(has_saved(&app, layer));
     }
 
+    #[cfg(feature = "save_state")]
     #[test]
     fn a_stack_that_gains_saved_later_gives_its_layers_saved() {
         let (mut app, _) = test_app();
@@ -1009,6 +1023,7 @@ mod tests {
         assert!(layers.iter().all(|&layer| has_saved(&app, layer)));
     }
 
+    #[cfg(feature = "save_state")]
     #[test]
     fn a_stack_without_saved_leaves_its_layers_unsaved() {
         let (mut app, _) = test_app();

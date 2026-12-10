@@ -19,7 +19,6 @@ use bevy::{
     prelude::*,
     transform::TransformSystems,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     CellRectangle, LayerPlacement, TerminalGrid,
@@ -30,6 +29,7 @@ use super::{
     panel::PanelSystems,
     stack::place_stack_layers,
 };
+use crate::save_support::SaveStateAppExt;
 
 /// Where a stack layer sits and what part of it shows, as a rectangle of cells.
 ///

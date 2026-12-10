@@ -4,13 +4,13 @@ use bevy::{
     ecs::{lifecycle::HookContext, reflect::ReflectComponent, world::DeferredWorld},
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, DirtyCells, GridCanvas, GridFont, LayerBounds, LayerOffset, LayerPlacement, MapView,
     MapViewWriter, OverlayLayer, TerminalGrid, TerminalSystems, follow_target::FollowTargetSystems,
     layers, panel::PanelSystems, stack::place_stack_layers,
 };
+use crate::save_support::SaveStateAppExt;
 #[cfg(debug_assertions)]
 use bevy::ecs::entity::EntityHashSet;
 
@@ -291,6 +291,7 @@ pub(super) fn add_highlight_systems(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
+    #[cfg(feature = "save_state")]
     use bevy_save_state::{Saved, load_from_string, save_to_string};
 
     use super::*;
@@ -477,6 +478,7 @@ mod tests {
         assert_eq!(grid_size(&app, highlight), Some(UVec2::new(4, 4)));
     }
 
+    #[cfg(feature = "save_state")]
     #[test]
     fn loading_a_savestate_remaps_the_target_to_the_new_board() {
         let mut app = App::new();

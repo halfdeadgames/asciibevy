@@ -15,17 +15,16 @@
 //! `ColorPalette`), the picking helpers (`layer_point_from_world`, `cell_at_layer_point`), and
 //! the font and glyph sheet setup (`GlyphSheetSource`, `GlyphSheetLayout`, `TrueTypeSettings`).
 //!
-//! A first program is a plugin, a camera, one grid, and one written cell. `SaveStatePlugin` is not
-//! needed to draw: `TerminalPlugin` registers its types for savestates either way, and the plugin
-//! only matters when you save or load a state.
+//! A first program is a plugin, a camera, one grid, and one written cell. Savestates are optional
+//! (see "Savestates" below) and not needed to draw.
 //!
 //! ```ignore
-//! use asciibevy::{prelude::*, save_state::SaveStatePlugin};
+//! use asciibevy::prelude::*;
 //! use bevy::prelude::*;
 //!
 //! fn main() -> AppExit {
 //!     App::new()
-//!         .add_plugins((DefaultPlugins, SaveStatePlugin, TerminalPlugin))
+//!         .add_plugins((DefaultPlugins, TerminalPlugin))
 //!         .add_systems(Startup, spawn_grid)
 //!         .add_systems(Update, write_one_cell)
 //!         .run()
@@ -50,8 +49,8 @@
 //!
 //! Build a grid with [`GridCanvas`], then spawn an entity with `TerminalGrid::from(canvas)` and a
 //! [`GridFont`]; the grid brings its own `Transform` and `Visibility`, so add a `Transform` only to
-//! move its top-left corner, and the [`Saved`](prelude::Saved) marker when savestates should keep
-//! it. The plugin gives it one drawing child and keeps it in sync with the cells. The child
+//! move its top-left corner, and the `Saved` marker (with the `save_state` feature) when savestates
+//! should keep it. The plugin gives it one drawing child and keeps it in sync with the cells. The child
 //! is a `Mesh2d` painted by a custom material: a cell data texture holds each cell's glyph spot
 //! and colors, and a font atlas holds the glyphs, many to each array layer, so fonts fit GPUs with
 //! only 256 texture layers and 2048-pixel textures (WebGL2, phones). An atlas starts with only
@@ -64,10 +63,14 @@
 //!
 //! # Savestates
 //!
-//! Games that save their state add `SaveStatePlugin` from [`save_state`], the re-export of the
-//! `bevy_save_state` crate: `use asciibevy::save_state::SaveStatePlugin;`. Use that re-export
-//! instead of a `bevy_save_state` dependency of your own, so the `Saved` marker is the same type
-//! that Asciibevy registers.
+//! Savestates need the `save_state` feature, which is off by default: `asciibevy = { version = "..",
+//! features = ["save_state"] }`. Without it the library registers nothing for savestates, and
+//! `Saved` and the `save_state` module do not exist. With it, `TerminalPlugin` registers its types
+//! for savestates whether or not `SaveStatePlugin` is added; the plugin only matters when you save
+//! or load a state. Games that save add `SaveStatePlugin` from `asciibevy::save_state`, the
+//! re-export of the `bevy_save_state` crate: `use asciibevy::save_state::SaveStatePlugin;`. Use
+//! that re-export instead of a `bevy_save_state` dependency of your own, so the `Saved` marker is
+//! the same type that Asciibevy registers.
 //!
 //! # Errors
 //!
@@ -333,14 +336,17 @@
 //! arithmetic as plain functions. Mouse and touch pointers both arrive through picking. A point
 //! outside a layer's [`LayerBounds`] clip finds no cell on that layer, from every method.
 
+mod save_support;
 mod terminal;
 
+#[cfg(feature = "save_state")]
 pub use bevy_save_state as save_state;
 pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 106 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 106 names with the `save_state` feature (the `Saved` marker is one of them) and 105
+/// without: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// move glyphs between cells, pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -355,6 +361,7 @@ pub mod prelude {
         FontSettled, FontStatus, GlyphFontRegistry, GlyphFonts, GlyphSheetAppExt, GridFont,
         HeadlessTerminalPlugin, TerminalPlugin, fonts_settled,
     };
+    #[cfg(feature = "save_state")]
     pub use bevy_save_state::Saved;
 
     // Drawing

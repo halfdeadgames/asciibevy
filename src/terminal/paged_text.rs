@@ -3,9 +3,9 @@
 use std::ops::Range;
 
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
-use bevy_save_state::SaveStateAppExt;
 
 use super::{WrappedText, WrappedTextSystems};
+use crate::save_support::SaveStateAppExt;
 
 /// Ordering label for the system that applies [`PagedText`]. It runs in `Update`, after
 /// [`WrappedTextSystems::Layout`] and before [`WrappedTextSystems::Draw`]. Order a system that turns

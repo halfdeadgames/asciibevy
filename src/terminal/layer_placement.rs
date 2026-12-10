@@ -9,12 +9,12 @@ use bevy::{
     prelude::*,
     transform::TransformSystems,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     LayerBounds, cell_layout::StackCellUnits, layer_bounds::bounds_offset_pixels,
     stack::place_stack_layers,
 };
+use crate::save_support::SaveStateAppExt;
 
 /// Turns layer points (origin at the layer's top-left corner, y down) into the y-up space of
 /// the transform, and back. It is its own inverse.

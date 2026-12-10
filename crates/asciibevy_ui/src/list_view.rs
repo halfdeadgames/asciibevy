@@ -1,7 +1,9 @@
 //! The selection and scroll position of a list that is longer than its window.
 
-use asciibevy::{CellRectangle, save_state::SaveStateAppExt};
+use asciibevy::CellRectangle;
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
+
+use crate::save_support::SaveStateAppExt;
 
 /// Which rows of a long list show in a window, and which row is selected.
 ///

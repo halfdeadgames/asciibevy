@@ -19,7 +19,7 @@ swash = "0.2"
 unicode-width = "0.2.3"
 # Shared crate (see its README). Cargo.lock pins the commit; run
 # `cargo update -p bevy_save_state` to take newer pushes.
-bevy_save_state = { git = "https://github.com/halfdeadgames/bevy_save_state" }
+bevy_save_state = { git = "https://github.com/halfdeadgames/bevy_save_state", optional = true }
 
 # Light optimizations for local code (fast compile times)
 [profile.dev]
@@ -35,6 +35,9 @@ opt-level = 3
 # variables, and the hidden `dev` module used by the drive checks).
 dev_tools = []
 input_driver = []
+# Savestate support: registers the library's types with `bevy_save_state`, and adds the
+# `asciibevy::save_state` re-export and the `Saved` marker in the prelude. Off by default.
+save_state = ["dep:bevy_save_state"]
 
 # Bevy-specific lint settings, read by bevy_lint (not plain cargo). The pedantic
 # group is off by default; it gives picky but usually sound Bevy advice.

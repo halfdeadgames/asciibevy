@@ -17,12 +17,12 @@ use bevy::{
     prelude::*,
     transform::TransformSystems,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     GlyphFonts, GridFont, GridStack, LayerPlacement, TerminalGrid,
     layer_placement::apply_layer_placements, panel::PanelSystems, stack::place_stack_layers,
 };
+use crate::save_support::SaveStateAppExt;
 
 /// Fixes the cell unit of a [`GridStack`] to the cell size of one font.
 ///

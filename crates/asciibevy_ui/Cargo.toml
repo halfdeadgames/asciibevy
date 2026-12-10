@@ -13,6 +13,8 @@ bevy = "0.20.1"
 # workspace's `--features dev_tools,input_driver` runs accept this crate.
 dev_tools = ["asciibevy/dev_tools"]
 input_driver = ["asciibevy/input_driver"]
+# Registers the widgets for savestates. Needs the engine's `save_state` feature, which this turns on.
+save_state = ["asciibevy/save_state"]
 
 # Bevy-specific lint settings, read by bevy_lint (not plain cargo). The pedantic
 # group is off by default; it gives picky but usually sound Bevy advice.

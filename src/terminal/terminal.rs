@@ -6,9 +6,9 @@ use bevy::{
     ecs::{lifecycle::HookContext, world::DeferredWorld},
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{Cell, GridCanvas, GridFont, GridStack, StackCellFont, TerminalGrid};
+use crate::save_support::SaveStateAppExt;
 
 /// A grid you draw on that is also a [`GridStack`]: one entity with a base grid of its own and
 /// [`Panel`](super::Panel) layers drawn above it.

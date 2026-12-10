@@ -8,9 +8,9 @@ use bevy::{
     ecs::{entity::EntityHashSet, reflect::ReflectComponent},
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{MapView, MapViewWriter, PanelSystems, TerminalSystems, layers};
+use crate::save_support::SaveStateAppExt;
 
 /// How many times the remaining distance shrinks by a factor of `e` per smoothing time, chosen so
 /// that about 95 percent of a distance is covered in the smoothing time (1 - e^-3 is 0.95).

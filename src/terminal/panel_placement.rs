@@ -14,13 +14,13 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     CellRectangle, GridCellSize, GridStack, Panel, PanelSystems, StackCellUnits, TerminalGrid,
     stack::cells_for_pixel_size,
     window_fit::{FitState, fit_stacks_to_window},
 };
+use crate::save_support::SaveStateAppExt;
 
 /// Which edge of the source panel a [`PanelPlacement::right_of`] style placement sits against.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]

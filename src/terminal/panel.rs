@@ -11,7 +11,6 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     Cell, CellPaint, CellRectangle, CellWidth, DirtyCells, DrawTarget, FontStatus, GlyphFonts,
@@ -21,6 +20,7 @@ use super::{
     font::LoadedFont,
     stack::{cells_for_pixel_size, place_stack_layers},
 };
+use crate::save_support::SaveStateAppExt;
 
 /// Ordering labels for the `PostUpdate` systems that keep panels current. Order your own system
 /// against them when it must see a panel's final size, or change a panel before it is applied.

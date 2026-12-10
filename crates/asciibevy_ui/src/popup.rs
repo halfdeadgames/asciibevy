@@ -6,15 +6,14 @@
 //! layer has to be set up, and a shadow goes away with its popup while the shadows of other popups
 //! stay.
 
-use asciibevy::{
-    DropShadowSides, DropShadowStyle, TerminalSystems, WrapAffinity, prelude::*,
-    save_state::SaveStateAppExt,
-};
+use asciibevy::{DropShadowSides, DropShadowStyle, TerminalSystems, WrapAffinity, prelude::*};
 use bevy::{
     camera::visibility::VisibilitySystems,
     ecs::{entity::EntityHashSet, reflect::ReflectComponent, system::SystemParam},
     prelude::*,
 };
+
+use crate::save_support::SaveStateAppExt;
 
 /// The width a popup wraps at when the caller gives none, in columns of the popup's own font.
 const DEFAULT_MAXIMUM_WIDTH: u32 = 40;
@@ -761,6 +760,7 @@ pub(super) fn add_popup_support(app: &mut App) {
 mod tests {
     use std::time::Duration;
 
+    #[cfg(feature = "save_state")]
     use asciibevy::save_state::{SaveStatePlugin, load_from_string, save_to_string};
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
 
@@ -1505,6 +1505,7 @@ mod tests {
         assert_eq!(rectangle_of(&app, popup), placed);
     }
 
+    #[cfg(feature = "save_state")]
     #[test]
     fn a_popup_saves_its_anchor_and_remaps_it_on_load() {
         let mut app = App::new();

@@ -2,8 +2,10 @@
 
 use std::collections::VecDeque;
 
-use asciibevy::{WrappedTextSystems, prelude::*, save_state::SaveStateAppExt};
+use asciibevy::{WrappedTextSystems, prelude::*};
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
+
+use crate::save_support::SaveStateAppExt;
 
 /// The last messages of a game, drawn newest at the bottom of its layer, with old rows scrolling
 /// off the top.

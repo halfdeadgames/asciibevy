@@ -11,13 +11,13 @@ use bevy::{
     prelude::*,
     reflect::{ReflectDeserialize, ReflectSerialize},
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, Hyphenators,
     Panel, StyledText, StyledTextParser, TerminalGrid, TextPaint, TextStyles, WrapLayout,
     WrapRules, panel::content_area, text_layout::HyphenatorLookup,
 };
+use crate::save_support::SaveStateAppExt;
 
 /// The text given to [`WrappedText::new`] and [`WrappedText::set_text`]: markup that the game's
 /// [`TextStyles`] parse, or a [`StyledText`] that is used exactly as given.

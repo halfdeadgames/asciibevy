@@ -40,7 +40,6 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     TerminalSystems,
@@ -59,6 +58,7 @@ use super::{
     },
     tween::{TweenClock, TweenError},
 };
+use crate::save_support::SaveStateAppExt;
 
 /// What one effect knows about one cell.
 #[derive(Clone, Copy, Debug, PartialEq)]

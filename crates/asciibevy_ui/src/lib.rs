@@ -35,6 +35,7 @@
 
 mod list_view;
 mod popup;
+mod save_support;
 mod text_caret;
 mod text_log;
 

@@ -40,7 +40,6 @@ use bevy::{
     ecs::{entity::EntityHashSet, query::QueryData, reflect::ReflectComponent},
     prelude::*,
 };
-use bevy_save_state::SaveStateAppExt;
 
 use super::{
     camera_framing::{MapAlignment, clamp_axis, snap_to_pixels},
@@ -51,6 +50,7 @@ use super::{
     layer_placement::LayerPlacement,
     layers::{self, LayerOffset},
 };
+use crate::save_support::SaveStateAppExt;
 
 /// The extra cells a [`MapView`] grid has on every side unless [`MapView::with_margin`] says
 /// otherwise.
