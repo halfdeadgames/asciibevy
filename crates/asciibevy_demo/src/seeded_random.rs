@@ -179,13 +179,17 @@ fn reseed_when_driver_seed_changes(
     driver_seed: Res<DriverSeed>,
     mut streams: ResMut<RandomStreams>,
 ) {
-    // The first change is the driver inserting the launch seed, which PreStartup already used.
-    if driver_seed.is_added() {
-        return;
-    }
     let Some(new_seed) = driver_seed.0 else {
         return;
     };
+    // On this system's first run everything counts as added, so a seed the driver set in frame
+    // one looks the same as the launch seed. Only a seed equal to the one the streams were
+    // built from is the launch seed that PreStartup already used; any other seed is a real set.
+    // So a frame-one set_seed equal to the launch seed does not rewind draws made in Startup;
+    // a later re-send of the same seed does.
+    if driver_seed.is_added() && new_seed == streams.master_seed {
+        return;
+    }
     *streams = RandomStreams::from_master_seed(new_seed);
     log_master_seed(new_seed);
 }
@@ -285,6 +289,64 @@ mod tests {
             saved_text
         );
         Ok(())
+    }
+
+    #[cfg(feature = "input_driver")]
+    fn app_with_launch_seed(launch_seed: u64) -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy_save_state::SaveStatePlugin,
+            SeededRandomPlugin,
+        ))
+        .insert_resource(DriverSeed(Some(launch_seed)));
+        app
+    }
+
+    #[cfg(feature = "input_driver")]
+    fn master_seed_of(app: &App) -> u64 {
+        app.world().resource::<RandomStreams>().master_seed()
+    }
+
+    #[cfg(feature = "input_driver")]
+    #[test]
+    fn seed_set_before_first_update_reseeds_the_streams() {
+        let mut app = app_with_launch_seed(7);
+        // Startup runs after PreStartup, like a driver command applied in frame one.
+        app.add_systems(Startup, |mut driver_seed: ResMut<DriverSeed>| {
+            driver_seed.0 = Some(42);
+        });
+        app.update();
+        assert_eq!(master_seed_of(&app), 42);
+    }
+
+    #[cfg(feature = "input_driver")]
+    #[test]
+    fn launch_seed_alone_does_not_reseed() {
+        let mut app = app_with_launch_seed(7);
+        app.update();
+        assert_eq!(master_seed_of(&app), 7);
+        let _ = next_three_general_values(&mut app);
+        app.update();
+        assert_eq!(master_seed_of(&app), 7);
+        assert!(
+            !app.world()
+                .resource::<RandomStreams>()
+                .generators
+                .is_empty()
+        );
+    }
+
+    #[cfg(feature = "input_driver")]
+    #[test]
+    fn live_resend_of_the_same_seed_replays_the_sequence() {
+        let mut app = app_with_launch_seed(7);
+        app.update();
+        let first_run = next_three_general_values(&mut app);
+        app.world_mut().insert_resource(DriverSeed(Some(7)));
+        app.update();
+        assert_eq!(master_seed_of(&app), 7);
+        assert_eq!(next_three_general_values(&mut app), first_run);
     }
 
     #[test]

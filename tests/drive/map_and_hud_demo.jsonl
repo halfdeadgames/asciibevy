@@ -1,5 +1,5 @@
-{"command":"wait_until_drawn"}
 {"command":"set_seed","seed":42}
+{"command":"wait_until_drawn"}
 {"command":"wait_until","check":"fonts_loaded","timeout_seconds":10}
 {"command":"time_fixed_step","milliseconds":20}
 {"command":"key_tap","key":"ArrowDown"}
