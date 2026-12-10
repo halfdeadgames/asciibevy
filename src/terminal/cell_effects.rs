@@ -34,7 +34,10 @@ use std::{f32::consts::TAU, fmt};
 
 use bevy::{
     asset::AssetEventSystems,
-    ecs::reflect::{ReflectComponent, ReflectResource},
+    ecs::{
+        query::QueryData,
+        reflect::{ReflectComponent, ReflectResource},
+    },
     prelude::*,
 };
 use bevy_save_state::SaveStateAppExt;
@@ -51,8 +54,8 @@ use super::{
     line::DistanceMeasure,
     map_view::MapView,
     shape::{
-        CellSet, CellShape, CenteredShape, FittedShape, ShapeFill, moved_rectangle,
-        shape_cells_within,
+        CellSet, CellSetTooLarge, CellShape, CenteredShape, FittedShape, ShapeFill,
+        moved_rectangle, shape_cells_within,
     },
     tween::{TweenClock, TweenError},
 };
@@ -651,7 +654,8 @@ mod zone_shape_definition {
     /// [`CellShape`](super::CellShape) implementations elsewhere, it can
     /// be saved, so it is a plain list of shapes.
     ///
-    /// Every built-in shape converts into one with `From`, and [`ZoneShape::cells`] takes any
+    /// Every built-in shape converts into one with `From`, and
+    /// [`CellEffectZone::from_shape`](super::CellEffectZone::from_shape) takes any
     /// [`CellShape`](super::CellShape) of your own, so you can write the same value for the
     /// tint and the zone:
     ///
@@ -659,7 +663,7 @@ mod zone_shape_definition {
     /// let area = CenteredShape::circle(center, radius);
     /// commands.spawn(CellEffectZone::new(area, [CellEffect::flash(RED)]));
     /// // A shape of your own:
-    /// commands.spawn(CellEffectZone::new(ZoneShape::cells(&my_cone), [CellEffect::flash(RED)]));
+    /// commands.spawn(CellEffectZone::from_shape(&my_cone, [CellEffect::flash(RED)]));
     /// ```
     ///
     /// Coordinates are grid cells, or map cells for a map-anchored zone.
@@ -741,9 +745,21 @@ impl ZoneShape {
     ///
     /// # Panics
     ///
-    /// Panics like [`CellSet::from_shape`] when the shape's bounds are too big for memory.
+    /// Panics like [`CellSet::from_shape`] when the memory for the shape's bounds cannot be
+    /// reserved. Use [`try_cells`](Self::try_cells) for shapes whose size you do not control. Bounds
+    /// that fit in memory are still slow to fill when they are huge.
     pub fn cells(shape: &impl CellShape) -> Self {
         Self::Cells(CellSet::from_shape(shape))
+    }
+
+    /// Like [`cells`](Self::cells), but returns an error when the memory for the shape's bounds
+    /// cannot be reserved, instead of panicking.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CellSetTooLarge`] when the flags for the bounds do not fit in memory.
+    pub fn try_cells(shape: &impl CellShape) -> Result<Self, CellSetTooLarge> {
+        CellSet::try_from_shape(shape).map(Self::Cells)
     }
 
     fn resolve(&self) -> ResolvedShape<'_> {
@@ -880,8 +896,8 @@ impl CellEffectZone {
     /// a [`CellSet`], and `effects` any collection of [`CellEffect`]s. A zone runs forever unless
     /// it gets a lifetime with [`with_lifetime_seconds`](Self::with_lifetime_seconds).
     ///
-    /// A shape of your own (any [`CellShape`]) becomes a zone through [`ZoneShape::cells`]:
-    /// `CellEffectZone::new(ZoneShape::cells(&my_cone), effects)`.
+    /// A shape of your own (any [`CellShape`]) becomes a zone through
+    /// [`from_shape`](Self::from_shape).
     ///
     /// ```ignore
     /// // A spell radius flashes for just over half a second, then removes itself.
@@ -905,6 +921,28 @@ impl CellEffectZone {
             was_empty: false,
             lifetime_seconds: None,
         }
+    }
+
+    /// A zone over the cells of any [`CellShape`] of your own, equal to
+    /// `CellEffectZone::new(ZoneShape::cells(shape), effects)`.
+    ///
+    /// It copies the shape's cells once, so the zone can be saved; call it when you spawn the zone,
+    /// not every frame.
+    ///
+    /// ```ignore
+    /// commands.spawn(CellEffectZone::from_shape(&my_cone, [CellEffect::blink(RED)]));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics like [`ZoneShape::cells`] when the memory for the shape's bounds cannot be reserved.
+    /// Build the [`ZoneShape`] with [`ZoneShape::try_cells`] first for shapes whose size you do not
+    /// control.
+    pub fn from_shape(
+        shape: &impl CellShape,
+        effects: impl IntoIterator<Item = CellEffect>,
+    ) -> Self {
+        Self::new(ZoneShape::cells(shape), effects)
     }
 
     /// The zone that despawns itself `lifetime_seconds` after its start time, on the zone's own
@@ -1031,7 +1069,9 @@ impl CellEffectZone {
     ///
     /// Calling it every frame is fine: a shape equal to the current one is not written again.
     /// Bevy still marks the zone changed whenever this is called through `Mut`, so a system
-    /// that watches `Changed<CellEffectZone>` sees a change even for an equal shape.
+    /// that watches `Changed<CellEffectZone>` sees a change even for an equal shape. A system that
+    /// sets the shape every frame should query a [`CellEffectZoneWriter`] instead, which marks the
+    /// zone changed only when the shape differs.
     ///
     /// Going from an empty shape (zero width or height) to a non-empty one restarts the effects
     /// from the zone's clock time, so a prompt that appears blinks from shown. A zone spawned
@@ -1046,6 +1086,26 @@ impl CellEffectZone {
         if self.shape != shape {
             self.shape = shape;
         }
+    }
+
+    /// Whether the zone's shape equals `shape`, by the rule [`set_shape`](Self::set_shape) uses to
+    /// skip a write. `shape` is anything [`new`](Self::new) takes.
+    ///
+    /// The comparison is structural: a [`ZoneShape::Rectangle`] and a [`ZoneShape::Cells`] that
+    /// cover the same cells are different shapes, and so are a rectangle and an oval of the same
+    /// rectangle.
+    ///
+    /// Through a `Mut<CellEffectZone>`, this check before [`set_shape`](Self::set_shape) keeps
+    /// `Changed<CellEffectZone>` quiet for an equal shape, because `is_shape` only reads.
+    /// [`CellEffectZoneWriter`] does the same in one call.
+    ///
+    /// ```ignore
+    /// if !zone.is_shape(rectangle) {
+    ///     zone.set_shape(rectangle);
+    /// }
+    /// ```
+    pub fn is_shape(&self, shape: impl Into<ZoneShape>) -> bool {
+        self.shape == shape.into()
     }
 
     /// Replaces the effects.
@@ -1411,6 +1471,52 @@ fn advance_zone_clocks(time: Res<Time>, mut zones: Query<(&CellEffectZone, &mut 
         if !zone.is_paused() {
             clock.advance(time.delta_secs());
         }
+    }
+}
+
+/// Query data for a zone whose shape a system sets every frame: use
+/// `Query<CellEffectZoneWriter, With<Selection>>`.
+///
+/// Unlike a `&mut CellEffectZone`, it marks the zone changed only when the shape really differs, so
+/// `Changed<CellEffectZone>` does not fire for an unchanged shape.
+///
+/// It only sets the shape and reads the zone ([`zone`](CellEffectZoneWriterItem::zone)). Make other
+/// edits, such as new effects, through a `&mut CellEffectZone` in a separate system. Do not query
+/// `&mut CellEffectZone` and `CellEffectZoneWriter` for the same zones in one system: Bevy stops
+/// with a query conflict error (B0001). If both are needed in one system, put them in a `ParamSet`.
+///
+/// ```ignore
+/// fn follow_cursor(
+///     cursor: Res<CursorCells>,
+///     mut zones: Query<CellEffectZoneWriter, With<Selection>>,
+/// ) {
+///     for mut zone in &mut zones {
+///         zone.set_shape(cursor.rectangle);
+///     }
+/// }
+/// ```
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub struct CellEffectZoneWriter {
+    zone: &'static mut CellEffectZone,
+}
+
+impl CellEffectZoneWriterItem<'_, '_> {
+    /// The zone, for reading.
+    pub fn zone(&self) -> &CellEffectZone {
+        &self.zone
+    }
+
+    /// Replaces the covered cells, like [`CellEffectZone::set_shape`] (restart rule included), and
+    /// returns whether the shape changed. A shape equal to the current one touches nothing, so the
+    /// zone is not marked changed.
+    pub fn set_shape(&mut self, shape: impl Into<ZoneShape>) -> bool {
+        let shape = shape.into();
+        if self.zone.shape == shape {
+            return false;
+        }
+        self.zone.set_shape(shape);
+        true
     }
 }
 
@@ -2363,6 +2469,94 @@ mod tests {
         let other = CellRectangle::new(0, 0, 1, 1);
         zone.set_shape(other);
         assert_eq!(zone.shape().bounds(), other);
+    }
+
+    #[test]
+    fn is_shape_compares_structurally() {
+        let rectangle = CellRectangle::new(1, 1, 2, 2);
+        let zone = CellEffectZone::new(rectangle, [CellEffect::blink(0.5)]);
+        assert!(zone.is_shape(rectangle));
+        assert!(zone.is_shape(ZoneShape::Rectangle(rectangle)));
+        assert!(!zone.is_shape(CellRectangle::new(0, 0, 2, 2)));
+        assert!(!zone.is_shape(FittedShape::oval(rectangle)));
+        let same_cells = CellSet::from_shape(&rectangle_shape(rectangle));
+        assert!(!zone.is_shape(same_cells));
+    }
+
+    fn rectangle_shape(rectangle: CellRectangle) -> FittedShape {
+        FittedShape::new(rectangle, DistanceMeasure::Chebyshev)
+    }
+
+    #[test]
+    fn try_cells_and_from_shape_agree_with_cells_and_new() {
+        let shape = rectangle_shape(CellRectangle::new(1, 2, 3, 2));
+        let zone_shape = ZoneShape::try_cells(&shape).unwrap();
+        assert_eq!(zone_shape, ZoneShape::cells(&shape));
+        let effects = [CellEffect::blink(0.5)];
+        assert_eq!(
+            CellEffectZone::from_shape(&shape, effects.clone()),
+            CellEffectZone::new(ZoneShape::cells(&shape), effects)
+        );
+    }
+
+    #[test]
+    fn try_cells_reports_bounds_too_large_for_memory() {
+        let huge = FittedShape::oval(CellRectangle::new(0, 0, u32::MAX, u32::MAX));
+        assert!(ZoneShape::try_cells(&huge).is_err());
+    }
+
+    fn changed_zones(world: &mut World, detector: bevy::ecs::system::SystemId<(), usize>) -> usize {
+        world.run_system(detector).unwrap()
+    }
+
+    fn count_changed_zones(zones: Query<Entity, Changed<CellEffectZone>>) -> usize {
+        zones.iter().count()
+    }
+
+    fn set_through_writer(world: &mut World, shape: CellRectangle) -> bool {
+        use bevy::ecs::system::RunSystemOnce;
+
+        world
+            .run_system_once(move |mut zones: Query<CellEffectZoneWriter>| {
+                zones
+                    .iter_mut()
+                    .map(|mut zone| zone.set_shape(shape))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+            .into_iter()
+            .all(|changed| changed)
+    }
+
+    #[test]
+    fn the_writer_marks_the_zone_changed_only_for_a_different_shape() {
+        let shape = CellRectangle::new(1, 1, 2, 2);
+        let (mut world, entity) = restart_world(shape);
+        let detector = world.register_system(count_changed_zones);
+        // The first run sees the spawn.
+        assert_eq!(changed_zones(&mut world, detector), 1);
+        assert_eq!(changed_zones(&mut world, detector), 0);
+
+        assert!(!set_through_writer(&mut world, shape));
+        assert_eq!(changed_zones(&mut world, detector), 0);
+
+        let other = CellRectangle::new(0, 0, 1, 1);
+        assert!(set_through_writer(&mut world, other));
+        assert_eq!(changed_zones(&mut world, detector), 1);
+        let zone = world.get::<CellEffectZone>(entity).unwrap();
+        assert!(zone.is_shape(other));
+    }
+
+    #[test]
+    fn a_zone_set_from_empty_to_shown_through_the_writer_restarts() {
+        let (mut world, entity) = restart_world(CellRectangle::new(0, 0, 0, 0));
+        run_restart(&mut world, 1.0);
+        assert!(set_through_writer(
+            &mut world,
+            CellRectangle::new(2, 1, 5, 1)
+        ));
+        run_restart(&mut world, 2.5);
+        assert_eq!(start_of(&world, entity), 2.5);
     }
 
     #[test]

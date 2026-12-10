@@ -67,9 +67,9 @@ use bevy_save_state::SaveStateAppExt;
 
 pub use camera_framing::{MapAlignment, MapFraming, snap_to_pixels};
 pub use cell_effects::{
-    CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellEffects,
-    EffectContext, EffectParameters, EffectSpecification, ParameterKind, ParameterSpecification,
-    ParameterValue, ZoneShape,
+    CellEffect, CellEffectParseError, CellEffectRegistry, CellEffectZone, CellEffectZoneWriter,
+    CellEffectZoneWriterItem, CellEffects, EffectContext, EffectParameters, EffectSpecification,
+    ParameterKind, ParameterSpecification, ParameterValue, ZoneShape,
 };
 pub use cell_layout::{GridCellSize, PlacedAtCell, StackCellFont, StackCellUnits};
 pub use cell_pointer::{
@@ -124,7 +124,8 @@ pub use shadow::{
     DropShadowWriter, DropShadowWriterItem,
 };
 pub use shape::{
-    CellSet, CellShape, CenteredShape, FittedShape, ShapeCells, ShapeFill, shape_cells,
+    CellSet, CellSetTooLarge, CellShape, CenteredShape, FittedShape, ShapeCells, ShapeFill,
+    shape_cells,
 };
 pub use stack::{
     GridStack, GridStackCommands, LAYER_DEPTH_STEP, LayerPosition, StackError, StackLayers,

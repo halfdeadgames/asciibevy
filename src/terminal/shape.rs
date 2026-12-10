@@ -225,6 +225,27 @@ pub struct CellSet {
     mask: Vec<bool>,
 }
 
+/// Why a [`CellSet`] could not be made: the flags for the bounds of the shape do not fit in memory.
+/// The message names the bounds. It is not in the prelude: name it as `asciibevy::CellSetTooLarge`.
+///
+/// Returned by [`CellSet::try_from_shape`] and [`ZoneShape::try_cells`](super::ZoneShape::try_cells).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellSetTooLarge {
+    bounds: CellRectangle,
+}
+
+impl std::fmt::Display for CellSetTooLarge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "could not reserve memory for a cell set covering {} by {} cells at {},{}",
+            self.bounds.width, self.bounds.height, self.bounds.x, self.bounds.y
+        )
+    }
+}
+
+impl std::error::Error for CellSetTooLarge {}
+
 /// Lends a shape to [`shape_cells`] without giving it up.
 struct BorrowedShape<'a, S>(&'a S);
 
@@ -253,23 +274,51 @@ impl CellSet {
     /// The cells of `shape`, found by testing every cell of its bounds once.
     ///
     /// The set keeps one flag per cell of the shape's bounds, so a shape with huge bounds (such as
-    /// a circle of infinite radius) needs a huge amount of memory.
+    /// a circle of infinite radius) needs a huge amount of memory. Even bounds that fit in memory
+    /// are slow to fill, because every cell of them is tested.
     ///
     /// # Panics
     ///
-    /// Panics when the memory for the bounds cannot be allocated.
+    /// Panics when the memory for the bounds cannot be reserved, which is exactly when
+    /// [`try_from_shape`](Self::try_from_shape) returns an error. Use that version for shapes
+    /// whose size you do not control.
     pub fn from_shape(shape: &impl CellShape) -> Self {
+        match Self::try_from_shape(shape) {
+            Ok(set) => set,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Like [`from_shape`](Self::from_shape), but returns an error when the memory for the shape's
+    /// bounds cannot be reserved, instead of panicking.
+    ///
+    /// ```ignore
+    /// let Ok(cells) = CellSet::try_from_shape(&blast) else {
+    ///     warn!("blast too large");
+    ///     return;
+    /// };
+    /// ```
+    ///
+    /// The check is only about memory: bounds that fit are still slow to fill when they are huge,
+    /// because every cell of them is tested.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CellSetTooLarge`] when the flags for the bounds do not fit in memory.
+    pub fn try_from_shape(shape: &impl CellShape) -> Result<Self, CellSetTooLarge> {
         let bounds = shape.bounds();
-        let mut set = Self {
-            bounds,
-            mask: vec![false; Self::cell_count(bounds)],
-        };
+        let cell_count = Self::cell_count(bounds);
+        let mut mask = Vec::new();
+        mask.try_reserve_exact(cell_count)
+            .map_err(|_| CellSetTooLarge { bounds })?;
+        mask.resize(cell_count, false);
+        let mut set = Self { bounds, mask };
         for cell in shape_cells(BorrowedShape(shape), ShapeFill::Filled) {
             if let Some(slot) = set.index_of(cell).and_then(|index| set.mask.get_mut(index)) {
                 *slot = true;
             }
         }
-        set
+        Ok(set)
     }
 
     fn cell_count(bounds: CellRectangle) -> usize {
@@ -513,6 +562,21 @@ mod tests {
         let empty: CellSet = std::iter::empty().collect();
         assert_eq!(empty.bounds().width, 0);
         assert!(!empty.contains(IVec2::ZERO));
+    }
+
+    #[test]
+    fn try_from_shape_makes_the_set_of_a_normal_shape() {
+        let shape = FittedShape::oval(CellRectangle::new(2, 3, 7, 5));
+        let set = CellSet::try_from_shape(&shape).unwrap();
+        assert_eq!(set, CellSet::from_shape(&shape));
+    }
+
+    #[test]
+    fn try_from_shape_reports_bounds_too_large_for_memory() {
+        let bounds = CellRectangle::new(0, 0, u32::MAX, u32::MAX);
+        let error = CellSet::try_from_shape(&FittedShape::oval(bounds)).unwrap_err();
+        assert_eq!(error, CellSetTooLarge { bounds });
+        assert!(error.to_string().contains(&u32::MAX.to_string()));
     }
 
     #[test]
