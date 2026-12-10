@@ -20,6 +20,8 @@ use super::{
     font_atlas::{FontAtlas, FontAtlases},
     grid::{Cell, DirtyCells, PendingCells, TerminalGrid},
     grid_material::GridMaterial,
+    highlight::HighlightLayer,
+    panel::Panel,
 };
 
 /// Largest width or height, in cells, that a grid may have and still be drawn.
@@ -689,7 +691,9 @@ fn plan_with_atlases(
         return Ok(DrawingRebuild::ClearDrawing);
     };
     if let Some(problem) = undrawable_grid_problem(grid) {
-        warn!("grid {grid_entity} is not drawn: {problem}");
+        if !awaits_sizing(world, grid_entity, grid) {
+            warn!("grid {grid_entity} is not drawn: {problem}");
+        }
         return Ok(DrawingRebuild::ClearDrawing);
     }
     let (Some(loaded), Some(font_atlas)) = (glyph_fonts.get(font), font_atlases.get_mut(font))
@@ -708,6 +712,17 @@ fn plan_with_atlases(
         return Ok(DrawingRebuild::ClearDrawing);
     };
     Ok(DrawingRebuild::Replace(Box::new(specification)))
+}
+
+/// Whether a zero-sided grid is a panel or highlight layer that starts empty on purpose.
+///
+/// Those layers are sized in `PostUpdate`, after the rebuild queued at spawn, so the zero side is
+/// expected and a later rebuild draws them. A bare zero-sized grid is still a caller mistake.
+fn awaits_sizing(world: &World, grid_entity: Entity, grid: &TerminalGrid) -> bool {
+    let has_zero_side = grid.width() == 0 || grid.height() == 0;
+    has_zero_side
+        && (world.get::<Panel>(grid_entity).is_some()
+            || world.get::<HighlightLayer>(grid_entity).is_some())
 }
 
 /// Why a grid cannot be drawn, or `None` if it can.
@@ -985,6 +1000,29 @@ mod tests {
     fn zero_sized_grids_are_not_drawn() {
         assert!(undrawable_grid_problem(&TerminalGrid::new(0, 5, Cell::default())).is_some());
         assert!(undrawable_grid_problem(&TerminalGrid::new(5, 0, Cell::default())).is_some());
+    }
+
+    #[test]
+    fn only_empty_panel_and_highlight_layers_await_sizing() {
+        let mut world = World::new();
+        let empty = || TerminalGrid::new(0, 0, Cell::default());
+        let panel = world.spawn((Panel::default(), empty())).id();
+        let highlight = world.spawn((HighlightLayer::over(panel), empty())).id();
+        let plain = world.spawn(empty()).id();
+        let oversized_panel = world
+            .spawn((
+                Panel::default(),
+                TerminalGrid::new(MAXIMUM_DRAWN_GRID_SIDE + 1, 1, Cell::default()),
+            ))
+            .id();
+        let awaits = |entity: Entity| {
+            let grid = world.get::<TerminalGrid>(entity).expect("grid was spawned");
+            awaits_sizing(&world, entity, grid)
+        };
+        assert!(awaits(panel));
+        assert!(awaits(highlight));
+        assert!(!awaits(plain));
+        assert!(!awaits(oversized_panel));
     }
 
     #[test]
