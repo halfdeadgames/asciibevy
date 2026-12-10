@@ -11,6 +11,9 @@
 //!
 //! Mocks caller tasks P1 (a match puzzle: pieces pop and vanish), P2 (a capture flash), and R2 (a
 //! hit shake and an attack bump).
+//!
+//! The piece under a click, under the cursor, or beside a vanishing piece is found with
+//! `GlyphsOnCells::top_at` on the board layer, so the scene scans no pieces.
 
 use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
@@ -209,22 +212,10 @@ fn inside_board(cell: IVec2) -> bool {
     cell.cmpge(IVec2::ZERO).all() && cell.cmplt(IVec2::new(BOARD_COLUMNS, BOARD_ROWS)).all()
 }
 
-/// The piece at `cell`, if there is one.
-fn piece_at(pieces: &Query<(Entity, &GridCell), With<Piece>>, cell: IVec2) -> Option<Entity> {
-    pieces
-        .iter()
-        .find(|(_, piece_cell)| piece_cell.cell() == cell)
-        .map(|(piece, _)| piece)
-}
-
-/// Pops the piece at `cell` and fades it out (the fade despawns it), and bumps each neighbor
-/// toward it.
-fn vanish_piece_at(
-    cell: IVec2,
-    pieces: &Query<(Entity, &GridCell), With<Piece>>,
-    mut commands: Commands,
-) {
-    let Some(piece) = piece_at(pieces, cell) else {
+/// Pops the piece at `cell` of `board` and fades it out (the fade despawns it), and bumps each
+/// neighbor toward it.
+fn vanish_piece_at(cell: IVec2, board: Entity, glyphs: &GlyphsOnCells, mut commands: Commands) {
+    let Some(piece) = glyphs.top_at(board, cell) else {
         return;
     };
     commands.entity(piece).insert((
@@ -232,7 +223,7 @@ fn vanish_piece_at(
         GridFade::out(FADE_SECONDS).then_despawn(),
     ));
     for step in NEIGHBOR_STEPS {
-        if let Some(neighbor) = piece_at(pieces, cell + step) {
+        if let Some(neighbor) = glyphs.top_at(board, cell + step) {
             commands
                 .entity(neighbor)
                 .insert(GridBump::toward(-step, BUMP_SECONDS));
@@ -244,7 +235,7 @@ fn vanish_piece_at(
 fn on_board_click(
     click: On<CellClicked>,
     boards: Query<(), With<EffectsBoard>>,
-    pieces: Query<(Entity, &GridCell), With<Piece>>,
+    glyphs: GlyphsOnCells,
     mut demo: ResMut<PieceEffectsDemo>,
     mut commands: Commands,
 ) {
@@ -253,7 +244,7 @@ fn on_board_click(
         return;
     }
     demo.cursor = click.cell;
-    vanish_piece_at(click.cell, &pieces, commands.reborrow());
+    vanish_piece_at(click.cell, click.layer, &glyphs, commands.reborrow());
 }
 
 /// Counts every effect that ran to its end, for the status line.
@@ -280,24 +271,26 @@ fn move_cursor(keys: Res<ButtonInput<KeyCode>>, mut demo: ResMut<PieceEffectsDem
 fn vanish_at_cursor(
     keys: Res<ButtonInput<KeyCode>>,
     demo: Res<PieceEffectsDemo>,
-    pieces: Query<(Entity, &GridCell), With<Piece>>,
+    board: Single<Entity, With<EffectsBoard>>,
+    glyphs: GlyphsOnCells,
     mut commands: Commands,
 ) {
     if keys.just_pressed(KeyCode::Enter) {
-        vanish_piece_at(demo.cursor, &pieces, commands.reborrow());
+        vanish_piece_at(demo.cursor, *board, &glyphs, commands.reborrow());
     }
 }
 
 fn shake_and_flash_at_cursor(
     keys: Res<ButtonInput<KeyCode>>,
     demo: Res<PieceEffectsDemo>,
-    pieces: Query<(Entity, &GridCell), With<Piece>>,
+    board: Single<Entity, With<EffectsBoard>>,
+    glyphs: GlyphsOnCells,
     mut commands: Commands,
 ) {
     if !keys.just_pressed(KeyCode::KeyF) {
         return;
     }
-    if let Some(piece) = piece_at(&pieces, demo.cursor) {
+    if let Some(piece) = glyphs.top_at(*board, demo.cursor) {
         commands.entity(piece).insert((
             GridShake::new(SHAKE_PIXELS, SHAKE_SECONDS),
             GridFlash::new(Color::WHITE, FLASH_SECONDS),

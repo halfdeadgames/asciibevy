@@ -439,7 +439,7 @@ pub struct GridSlideFinished {
 /// Where a glyph was drawn last frame, in cells, so a new slide can start from there. It is NaN
 /// until the glyph has been placed once. Derived each frame, so savestates do not keep it.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
-struct GlyphDrawnCell(Vec2);
+pub(super) struct GlyphDrawnCell(Vec2);
 
 impl Default for GlyphDrawnCell {
     fn default() -> Self {
@@ -630,7 +630,11 @@ type SlidingGlyphs = (
 
 /// Moves every running slide on by the frame's virtual time, and ends the ones that are done:
 /// the glyph gets its target cell, loses the slide, and gets a [`GridSlideFinished`].
-fn advance_grid_slides(time: Res<Time>, mut glyphs: Query<SlidingGlyphs>, mut commands: Commands) {
+pub(super) fn advance_grid_slides(
+    time: Res<Time>,
+    mut glyphs: Query<SlidingGlyphs>,
+    mut commands: Commands,
+) {
     let delta_seconds = if time.delta_secs().is_finite() {
         time.delta_secs().max(0.0)
     } else {
@@ -702,21 +706,41 @@ fn warn_orphan_glyphs(
     }
 }
 
+/// The z step between two sibling glyphs of one layer: later children draw above earlier ones.
+const GLYPH_SIBLING_STEP: f32 = LAYER_DEPTH_STEP / 4096.0;
+
+/// How many sibling glyphs get distinct depths. With `GLYPH_SIBLING_STEP`, the last one still
+/// sits below three quarters of a layer step, so no glyph reaches the next layer. Glyphs after
+/// that many siblings share the depth of the last one.
+const DISTINCT_GLYPH_SIBLINGS: usize = 1024;
+
+/// The depth of the glyph that is the `sibling_index`-th child of its layer (0 for the first):
+/// `GLYPH_DEPTH + min(sibling_index, 1023) * GLYPH_SIBLING_STEP`. It always lies inside
+/// (0, `LAYER_DEPTH_STEP`), above the layer's cells and below the next layer.
+fn glyph_depth(sibling_index: usize) -> f32 {
+    let capped = sibling_index.min(DISTINCT_GLYPH_SIBLINGS - 1);
+    // The cap is below `u16::MAX`, so the conversion cannot fail.
+    GLYPH_DEPTH + f32::from(u16::try_from(capped).unwrap_or(u16::MAX)) * GLYPH_SIBLING_STEP
+}
+
 /// The glyph's translation inside its layer: the center of the cell at `cells` (fractional while
-/// sliding), moved by the glyph's and the layer's pixel offsets. The layer's origin is its top-left
-/// corner, so `y` grows down in cells and up in the world.
+/// sliding), moved by the glyph's and the layer's pixel offsets, at the depth of its place among
+/// the layer's children. The layer's origin is its top-left corner, so `y` grows down in cells and
+/// up in the world.
 fn glyph_translation(
     cells: Vec2,
     pixel_offset: Vec2,
     cell_size: UVec2,
     layer_pixel_offset: Vec2,
+    sibling_index: usize,
 ) -> Vec3 {
     let center =
         (cells + Vec2::splat(0.5)) * cell_size.as_vec2() + pixel_offset + layer_pixel_offset;
-    Vec3::new(center.x, -center.y, GLYPH_DEPTH)
+    Vec3::new(center.x, -center.y, glyph_depth(sibling_index))
 }
 
 type PlacedGlyphs = (
+    Entity,
     &'static GridCell,
     Option<&'static GridSlide>,
     &'static mut GlyphDrawnCell,
@@ -724,16 +748,34 @@ type PlacedGlyphs = (
     &'static mut Transform,
 );
 
-/// Puts every glyph at its drawn position in its layer. Runs before transform propagation, and
-/// writes only when the wanted value differs.
+/// Puts every glyph at its drawn position in its layer, and at the depth of its place among the
+/// layer's children (see [`glyph_depth`]). Runs before transform propagation, and writes only
+/// when the wanted value differs.
+///
+/// The places are worked out again whenever the children of any layer changed (a spawn, a despawn,
+/// a reparent, or a reorder all change them), or an entity became a layer (it may have had
+/// children before), so a glyph's depth follows its place at once. Watching only the entities
+/// that are layers keeps the check cheap: glyph drawings and other entities with children are
+/// not visited.
 ///
 /// A glyph whose parent is not a layer, or whose layer's font is not loaded yet (so its cell size
 /// is unknown), is left alone. [`sync_glyph_drawings`] warns about a parent that is not a layer.
 fn place_grid_glyphs(
     mut glyphs: Query<PlacedGlyphs, With<GridGlyph>>,
     layers: Query<(&GridCellSize, Option<&LayerOffset>), With<TerminalGrid>>,
+    families: Query<Ref<Children>, With<TerminalGrid>>,
+    new_layers: Query<(), Added<TerminalGrid>>,
+    mut sibling_indices: Local<EntityHashMap<usize>>,
 ) {
-    for (cell, slide, mut drawn, parent, mut transform) in &mut glyphs {
+    if !new_layers.is_empty() || families.iter().any(|children| children.is_changed()) {
+        sibling_indices.clear();
+        for children in &families {
+            for (index, child) in children.iter().enumerate() {
+                sibling_indices.insert(child, index);
+            }
+        }
+    }
+    for (entity, cell, slide, mut drawn, parent, mut transform) in &mut glyphs {
         let Ok((cell_size, layer_offset)) = layers.get(parent.parent()) else {
             continue;
         };
@@ -750,6 +792,7 @@ fn place_grid_glyphs(
             cell.effective_pixel_offset(),
             cell_size,
             layer_pixel_offset,
+            sibling_indices.get(&entity).copied().unwrap_or_default(),
         );
         if transform.translation != translation {
             transform.translation = translation;
@@ -1245,7 +1288,8 @@ mod tests {
                 Vec2::new(1.0, 2.0),
                 Vec2::ZERO,
                 UVec2::new(16, 16),
-                Vec2::ZERO
+                Vec2::ZERO,
+                0
             ),
             Vec3::new(24.0, -40.0, GLYPH_DEPTH)
         );
@@ -1254,11 +1298,97 @@ mod tests {
                 Vec2::ZERO,
                 Vec2::new(1.0, 2.0),
                 UVec2::new(8, 16),
-                Vec2::new(-3.0, 4.0)
+                Vec2::new(-3.0, 4.0),
+                0
             ),
             Vec3::new(2.0, -14.0, GLYPH_DEPTH)
         );
         const { assert!(GLYPH_DEPTH > 0.0 && GLYPH_DEPTH < LAYER_DEPTH_STEP) };
+    }
+
+    #[test]
+    fn sibling_depths_grow_with_the_place_and_stay_inside_the_layer_step() {
+        assert_eq!(glyph_depth(0), GLYPH_DEPTH);
+        assert!(glyph_depth(1) > glyph_depth(0));
+        for index in [0, 1, 1023, 1024, 100_000] {
+            let depth = glyph_depth(index);
+            assert!(depth > 0.0 && depth < LAYER_DEPTH_STEP, "{index}");
+        }
+        assert_eq!(glyph_depth(1023), glyph_depth(100_000));
+    }
+
+    #[test]
+    fn the_later_child_draws_above_and_a_reparent_moves_a_glyph_to_the_top() {
+        let mut app = slide_app();
+        app.add_systems(PostUpdate, place_grid_glyphs);
+        let spawn_layer = |app: &mut App| {
+            app.world_mut()
+                .spawn((
+                    TerminalGrid::new(8, 8, Cell::default()),
+                    GridCellSize::known(UVec2::new(16, 16)),
+                ))
+                .id()
+        };
+        let layer = spawn_layer(&mut app);
+        let other = spawn_layer(&mut app);
+        let spawn_glyph = |app: &mut App| {
+            app.world_mut()
+                .spawn((
+                    GridGlyph::new('a', Color::WHITE),
+                    GridCell::at(IVec2::ZERO),
+                    ChildOf(layer),
+                ))
+                .id()
+        };
+        let first = spawn_glyph(&mut app);
+        let second = spawn_glyph(&mut app);
+        let depth = |app: &App, glyph: Entity| {
+            app.world()
+                .get::<Transform>(glyph)
+                .map(|transform| transform.translation.z)
+                .expect("the glyph was placed")
+        };
+        app.update();
+        assert!(depth(&app, second) > depth(&app, first));
+        app.world_mut().entity_mut(first).insert(ChildOf(other));
+        app.update();
+        app.world_mut().entity_mut(first).insert(ChildOf(layer));
+        app.update();
+        assert!(depth(&app, first) > depth(&app, second));
+    }
+
+    #[test]
+    fn a_layer_that_gains_its_grid_after_its_children_still_orders_their_depths() {
+        let mut app = slide_app();
+        app.add_systems(PostUpdate, place_grid_glyphs);
+        let layer = app
+            .world_mut()
+            .spawn(GridCellSize::known(UVec2::new(16, 16)))
+            .id();
+        let mut glyphs = Vec::new();
+        for _ in 0..2 {
+            glyphs.push(
+                app.world_mut()
+                    .spawn((
+                        GridGlyph::new('a', Color::WHITE),
+                        GridCell::at(IVec2::ZERO),
+                        ChildOf(layer),
+                    ))
+                    .id(),
+            );
+        }
+        app.update();
+        app.world_mut()
+            .entity_mut(layer)
+            .insert(TerminalGrid::new(8, 8, Cell::default()));
+        app.update();
+        let depth = |glyph: Entity| {
+            app.world()
+                .get::<Transform>(glyph)
+                .map(|transform| transform.translation.z)
+                .expect("the glyph has a transform")
+        };
+        assert!(depth(glyphs[1]) > depth(glyphs[0]));
     }
 
     #[test]

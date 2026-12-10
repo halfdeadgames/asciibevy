@@ -8,6 +8,10 @@
 //! from where each piece is drawn. A status line shows the last `GridSlideFinished` that an
 //! observer saw.
 //!
+//! A piece has no cell of its own: `GlyphsOnCells` finds the pieces on the selected cell and the
+//! target cell, counting a sliding piece at its slide's target, so a swap pressed mid-slide still
+//! picks the pieces that are heading to those cells.
+//!
 //! The panel at the bottom is a layer clipped by a `Panel`; the C key slides a glyph in and out of
 //! its right edge, so the glyph is cut off by the clip while it moves.
 //!
@@ -59,12 +63,11 @@ const PIECE_STYLES: [(char, Color); 4] = [
 ];
 const STATUS_PAINT: CellPaint = CellPaint::new(Color::WHITE, Color::BLACK);
 
-/// One piece. Its cell is where it is meant to be; the glyph's own `GridCell` follows when the
-/// piece's slide ends.
+/// One piece. Where it stands is its glyph's `GridCell`, or its slide's target while it moves,
+/// found with `GlyphsOnCells`.
 #[derive(Component, Reflect, Default, Debug)]
 #[reflect(Component, Default)]
 struct Piece {
-    cell: IVec2,
     kind: u32,
 }
 
@@ -199,7 +202,7 @@ fn spawn_piece(mut commands: Commands, board: Entity, cell: IVec2) {
     let kind = kind_at(cell);
     let (character, color) = style_of(kind);
     commands.spawn((
-        Piece { cell, kind },
+        Piece { kind },
         GridGlyph::new(character, color),
         GridCell::at(cell),
         ChildOf(board),
@@ -314,25 +317,20 @@ fn requested_swap(keys: &ButtonInput<KeyCode>, selected: IVec2) -> Option<SwapRe
 fn slide_selected_piece(
     keys: Res<ButtonInput<KeyCode>>,
     mut demo: ResMut<SlidingPiecesDemo>,
-    mut pieces: Query<(Entity, &mut Piece)>,
+    board: Single<Entity, With<PiecesBoard>>,
+    glyphs: GlyphsOnCells,
     mut commands: Commands,
 ) {
     let Some(request) = requested_swap(&keys, demo.selected) else {
         return;
     };
     let from = demo.selected;
-    for (entity, mut piece) in &mut pieces {
-        let to = if piece.cell == from {
-            request.target
-        } else if piece.cell == request.target {
-            from
-        } else {
-            continue;
-        };
-        piece.cell = to;
-        commands
-            .entity(entity)
-            .insert(GridSlide::to(to, request.seconds, request.easing));
+    for (cell, to) in [(from, request.target), (request.target, from)] {
+        if let Some(piece) = glyphs.top_at(*board, cell) {
+            commands
+                .entity(piece)
+                .insert(GridSlide::to(to, request.seconds, request.easing));
+        }
     }
     demo.selected = request.target;
 }
@@ -361,9 +359,15 @@ fn slide_clip_glyph(
 }
 
 /// Colors every piece by its kind, and the selected one in yellow.
-fn color_pieces(demo: Res<SlidingPiecesDemo>, mut pieces: Query<(&Piece, &mut GridGlyph)>) {
-    for (piece, mut glyph) in &mut pieces {
-        let color = if piece.cell == demo.selected {
+fn color_pieces(
+    demo: Res<SlidingPiecesDemo>,
+    board: Single<Entity, With<PiecesBoard>>,
+    glyphs: GlyphsOnCells,
+    mut pieces: Query<(Entity, &Piece, &mut GridGlyph)>,
+) {
+    let selected = glyphs.top_at(*board, demo.selected);
+    for (entity, piece, mut glyph) in &mut pieces {
+        let color = if selected == Some(entity) {
             SELECTED_COLOR
         } else {
             style_of(piece.kind).1

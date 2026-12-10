@@ -38,6 +38,9 @@
 //!   one system, instead of counting `GridSlideFinished` events.
 //! - `PieceKind::random(x, y)` is the `General` stream of the seeded random, and the matched pieces
 //!   also fade (`GridFade::out`) before `DespawnWhenDone` removes them.
+//! - The tapped or dragged piece is found with `GlyphsOnCells::top_at` on the board layer (a
+//!   sliding piece counts at its target). The `Board` model that finds runs and falls still reads
+//!   the `Piece` cells, because it must leave out the pieces that are fading.
 //! - The practice board (P) is an addition: it gives a drive script a known swap.
 //! - The score panel is one row tall, so the text sits in the middle of the rows above the board.
 
@@ -487,14 +490,27 @@ fn piece_entity_at(
         .ok_or(PuzzleError::NoPieceAt(cell))
 }
 
+/// The piece a tap or a drag named: the glyph on `cell` of the board layer. A piece that slides
+/// counts at its target, which is the cell of its `Piece`.
+fn glyph_at(
+    glyphs: &GlyphsOnCells,
+    board_layer: Entity,
+    cell: IVec2,
+) -> Result<Entity, PuzzleError> {
+    glyphs
+        .top_at(board_layer, cell)
+        .ok_or(PuzzleError::NoPieceAt(cell))
+}
+
 /// Removes the bounce of the tapped piece and forgets the tap.
 fn clear_selection(
     game: &mut MatchGame,
-    pieces: &Query<(Entity, &mut Piece)>,
+    glyphs: &GlyphsOnCells,
+    board_layer: Entity,
     mut commands: Commands<'_, '_>,
 ) -> Result {
     if let Some(cell) = game.selected.take() {
-        let entity = piece_entity_at(pieces, cell)?;
+        let entity = glyph_at(glyphs, board_layer, cell)?;
         commands.entity(entity).remove::<GridBounce>();
     }
     Ok(())
@@ -503,11 +519,12 @@ fn clear_selection(
 /// Makes the piece on `cell` bounce until the next tap.
 fn select_piece(
     game: &mut MatchGame,
-    pieces: &Query<(Entity, &mut Piece)>,
+    glyphs: &GlyphsOnCells,
+    board_layer: Entity,
     mut commands: Commands<'_, '_>,
     cell: IVec2,
 ) -> Result {
-    let entity = piece_entity_at(pieces, cell)?;
+    let entity = glyph_at(glyphs, board_layer, cell)?;
     commands.entity(entity).insert(GridBounce::forever(
         SELECTED_BOUNCE_PIXELS,
         SELECTED_BOUNCE_SECONDS,
@@ -541,12 +558,14 @@ fn exchange_cells(
 fn start_swap(
     game: &mut MatchGame,
     mut pieces: Query<'_, '_, (Entity, &mut Piece)>,
+    glyphs: &GlyphsOnCells,
+    board_layer: Entity,
     commands: Commands<'_, '_>,
     first: IVec2,
     second: IVec2,
 ) -> Result {
-    let first_entity = piece_entity_at(&pieces, first)?;
-    let second_entity = piece_entity_at(&pieces, second)?;
+    let first_entity = glyph_at(glyphs, board_layer, first)?;
+    let second_entity = glyph_at(glyphs, board_layer, second)?;
     let matched = !board_of(&pieces)
         .swapped(first, second)
         .matched_cells()
@@ -565,17 +584,20 @@ fn on_board_dragged(
     drag: On<CellDragEnd>,
     boards: Query<(), With<MatchBoard>>,
     mut game: ResMut<MatchGame>,
+    glyphs: GlyphsOnCells,
     mut pieces: Query<(Entity, &mut Piece)>,
     mut commands: Commands,
 ) -> Result {
     if !boards.contains(drag.layer) || game.phase != Phase::Idle {
         return Ok(());
     }
-    clear_selection(&mut game, &pieces, commands.reborrow())?;
+    clear_selection(&mut game, &glyphs, drag.layer, commands.reborrow())?;
     if are_neighbors(drag.start_cell, drag.end_cell) {
         start_swap(
             &mut game,
             pieces.reborrow(),
+            &glyphs,
+            drag.layer,
             commands.reborrow(),
             drag.start_cell,
             drag.end_cell,
@@ -590,21 +612,25 @@ fn on_board_clicked(
     click: On<CellClicked>,
     boards: Query<(), With<MatchBoard>>,
     mut game: ResMut<MatchGame>,
+    glyphs: GlyphsOnCells,
     mut pieces: Query<(Entity, &mut Piece)>,
     mut commands: Commands,
 ) -> Result {
     if !boards.contains(click.layer) || game.phase != Phase::Idle {
         return Ok(());
     }
+    let board_layer = click.layer;
     let tapped = click.cell;
     let Some(selected) = game.selected else {
-        return select_piece(&mut game, &pieces, commands.reborrow(), tapped);
+        return select_piece(&mut game, &glyphs, board_layer, commands.reborrow(), tapped);
     };
-    clear_selection(&mut game, &pieces, commands.reborrow())?;
+    clear_selection(&mut game, &glyphs, board_layer, commands.reborrow())?;
     if are_neighbors(selected, tapped) {
         start_swap(
             &mut game,
             pieces.reborrow(),
+            &glyphs,
+            board_layer,
             commands.reborrow(),
             selected,
             tapped,
@@ -612,7 +638,7 @@ fn on_board_clicked(
     } else if selected == tapped {
         Ok(())
     } else {
-        select_piece(&mut game, &pieces, commands.reborrow(), tapped)
+        select_piece(&mut game, &glyphs, board_layer, commands.reborrow(), tapped)
     }
 }
 

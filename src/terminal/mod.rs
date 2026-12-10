@@ -21,6 +21,7 @@ mod font;
 mod font_atlas;
 mod glyph_art;
 mod glyph_generator;
+mod glyph_index;
 mod glyph_sheet;
 mod grid;
 mod grid_glyph;
@@ -88,6 +89,7 @@ pub use font::{
 };
 pub use glyph_art::{GlyphArt, GlyphArtAnchor, GlyphArtFit, GlyphArtSystems};
 pub use glyph_generator::{GlyphGenerator, GlyphPixels};
+pub use glyph_index::GlyphsOnCells;
 pub use glyph_sheet::{
     CharacterOrder, DotShape, GlyphColors, GlyphSheetAppExt, GlyphSheetLayout, GlyphSheetSource,
 };

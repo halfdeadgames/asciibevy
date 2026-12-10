@@ -315,6 +315,12 @@
 //! commands.entity(piece).insert(GridPop::new(0.15));
 //! ```
 //!
+//! To find the glyph on a clicked cell, ask [`GlyphsOnCells`]: `glyphs.top_at(click.layer,
+//! click.cell)` gives the topmost glyph, and `glyphs.at(layer, cell)` every glyph on the cell,
+//! topmost first. It works like a `Query`: `GlyphsOnCells<(Entity, &ChessPiece)>` gives each
+//! glyph's entity and its `ChessPiece`, and a glyph without that data is skipped. A sliding glyph
+//! counts as sitting on its slide's target cell.
+//!
 //! # Pointers
 //!
 //! [`GridPointer`] turns a point in logical window pixels, such as the cursor or a touch, into the
@@ -332,7 +338,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 104 names: what most programs need to set up the plugin, draw into grids (with the
+/// It holds 105 names: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
 /// move glyphs between cells, pick cells, and run effects. Rarer items live at the crate root, flat, with
@@ -377,6 +383,7 @@ pub mod prelude {
     pub use crate::{GlyphArt, GlyphArtAnchor, GlyphArtFit};
 
     // Glyphs on cells
+    pub use crate::GlyphsOnCells;
     pub use crate::{
         GridBounce, GridBump, GridCell, GridEffectFinished, GridEffectKind, GridFade, GridFlash,
         GridGlyph, GridPop, GridShake, GridSlide, GridSlideFinished, GridSpin,

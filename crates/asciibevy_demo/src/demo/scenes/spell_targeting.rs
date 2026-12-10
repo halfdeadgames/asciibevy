@@ -48,6 +48,9 @@
 //!   font and a frame, and it is a layer of the terminal, not a child of a screen entity.
 //! - There is no `Position` component: monsters and the player are `GridGlyph`s with a `GridCell`,
 //!   and the goblins' `Goblin` component holds only their hit points.
+//! - The goblin under the hovered cell is found with `GlyphsOnCells<(&Name, &Goblin)>::top_at` on the map layer, not by
+//!   scanning every goblin. The fireball's area damage still tests each goblin against the
+//!   `CenteredShape`, which is one pass over all of them, not a lookup by cell.
 //! - Every goblin takes 6 damage and has 8 hit points, so one fireball wounds and a second kills.
 
 use asciibevy::{
@@ -346,15 +349,15 @@ fn tint_targeting_circle(
 /// Shows the tooltip beside a hovered goblin, and hides it everywhere else.
 fn show_tooltip(
     map: Single<(Entity, &HoveredCell), With<MapLayer>>,
-    goblins: Query<(&GridCell, &Name, &Goblin)>,
+    goblins: GlyphsOnCells<(&Name, &Goblin)>,
     mut tooltip: Single<&mut Popup, With<MonsterTooltip>>,
 ) {
     let (layer, hovered) = map.into_inner();
+    // The player or a fireball may be on the same cell; only glyphs that are goblins match.
     let goblin = hovered.cell().and_then(|cell| {
         goblins
-            .iter()
-            .find(|(goblin_cell, _, _)| goblin_cell.cell() == cell)
-            .map(|(_, name, goblin)| (cell, name, goblin))
+            .top_at(layer, cell)
+            .map(|(name, goblin)| (cell, name, goblin))
     });
     match goblin {
         Some((cell, name, goblin)) => {

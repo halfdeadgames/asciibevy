@@ -32,10 +32,11 @@
 //!   one field of `ChessGame`, which also holds whose turn it is and the captured letters, so a
 //!   savestate keeps them. `WrappedText` is saved too, so the captured panel needs no rebuild
 //!   system.
+//! - A piece has no cell of its own: the glyph's `GridCell` (or its slide's target while it moves)
+//!   says where it stands, and `GlyphsOnCells<(Entity, &ChessPiece)>::top_at` finds the piece on a clicked cell, so the
+//!   scene keeps no scan, no copy of the cells, and no map of the sides.
 //! - The squares are cells of the board layer and the pieces are letters (white ones in cream and
 //!   black ones in red, because dark glyphs vanish on the dark squares), not chess symbols.
-
-use std::collections::HashMap;
 
 use asciibevy::{prelude::*, save_state::SaveStateAppExt};
 use bevy::{
@@ -163,14 +164,12 @@ impl PieceKind {
     }
 }
 
-/// One piece. Its cell is where it is meant to be; the glyph's own `GridCell` follows when the
-/// piece's slide ends.
+/// One piece. Where it stands is its glyph's `GridCell`, found with `GlyphsOnCells`.
 #[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq)]
 #[reflect(Component, Default)]
 struct ChessPiece {
     kind: PieceKind,
     side: Side,
-    cell: IVec2,
 }
 
 /// Marks the board layer that the pieces sit on and that clicks land on.
@@ -256,36 +255,34 @@ fn spawn_chess_board(mut commands: Commands) {
         GridFont::SAIKSISTT_8X16,
         captured_text(&[]),
     ));
-    for piece in starting_pieces() {
-        spawn_piece(commands.reborrow(), board, piece);
+    for (piece, cell) in starting_pieces() {
+        spawn_piece(commands.reborrow(), board, piece, cell);
     }
 }
 
-fn spawn_piece(mut commands: Commands, board: Entity, piece: ChessPiece) {
+fn spawn_piece(mut commands: Commands, board: Entity, piece: ChessPiece, cell: IVec2) {
     commands.spawn((
         piece,
         GridGlyph::new(piece.kind.letter(), piece.side.color()),
-        GridCell::at(piece.cell),
+        GridCell::at(cell),
         ChildOf(board),
         Saved,
     ));
 }
 
-/// The 32 pieces of a new game.
-fn starting_pieces() -> Vec<ChessPiece> {
+/// The 32 pieces of a new game, each with its starting cell.
+fn starting_pieces() -> Vec<(ChessPiece, IVec2)> {
     let mut pieces = Vec::new();
     for (column, kind) in (0..).zip(BACK_RANK) {
         for (side, back_row) in [(Side::Black, 0), (Side::White, BOARD_SIDE - 1)] {
-            pieces.push(ChessPiece {
-                kind,
-                side,
-                cell: IVec2::new(column, back_row),
-            });
-            pieces.push(ChessPiece {
-                kind: PieceKind::Pawn,
-                side,
-                cell: IVec2::new(column, side.pawn_row()),
-            });
+            pieces.push((ChessPiece { kind, side }, IVec2::new(column, back_row)));
+            pieces.push((
+                ChessPiece {
+                    kind: PieceKind::Pawn,
+                    side,
+                },
+                IVec2::new(column, side.pawn_row()),
+            ));
         }
     }
     pieces
@@ -315,27 +312,33 @@ fn inside_board(cell: IVec2) -> bool {
     cell.cmpge(IVec2::ZERO).all() && cell.cmplt(IVec2::splat(BOARD_SIDE)).all()
 }
 
-/// The cells `piece` may move to, given `side_at`, which says which side has a piece on a cell.
-fn legal_moves(piece: ChessPiece, side_at: &impl Fn(IVec2) -> Option<Side>) -> Vec<IVec2> {
+/// The cells `piece` standing on `from` may move to, given `side_at`, which says which side has a
+/// piece on a cell.
+fn legal_moves(
+    piece: ChessPiece,
+    from: IVec2,
+    side_at: &impl Fn(IVec2) -> Option<Side>,
+) -> Vec<IVec2> {
     match piece.kind {
-        PieceKind::King => step_moves(piece, &ALL_STEPS, side_at),
-        PieceKind::Knight => step_moves(piece, &KNIGHT_JUMPS, side_at),
-        PieceKind::Rook => ray_moves(piece, &ORTHOGONAL_STEPS, side_at),
-        PieceKind::Bishop => ray_moves(piece, &DIAGONAL_STEPS, side_at),
-        PieceKind::Queen => ray_moves(piece, &ALL_STEPS, side_at),
-        PieceKind::Pawn => pawn_moves(piece, side_at),
+        PieceKind::King => step_moves(piece, from, &ALL_STEPS, side_at),
+        PieceKind::Knight => step_moves(piece, from, &KNIGHT_JUMPS, side_at),
+        PieceKind::Rook => ray_moves(piece, from, &ORTHOGONAL_STEPS, side_at),
+        PieceKind::Bishop => ray_moves(piece, from, &DIAGONAL_STEPS, side_at),
+        PieceKind::Queen => ray_moves(piece, from, &ALL_STEPS, side_at),
+        PieceKind::Pawn => pawn_moves(piece, from, side_at),
     }
 }
 
 /// One jump per step, onto the board and not onto a piece of the same side.
 fn step_moves(
     piece: ChessPiece,
+    from: IVec2,
     steps: &[IVec2],
     side_at: &impl Fn(IVec2) -> Option<Side>,
 ) -> Vec<IVec2> {
     steps
         .iter()
-        .map(|step| piece.cell + *step)
+        .map(|step| from + *step)
         .filter(|target| inside_board(*target) && side_at(*target) != Some(piece.side))
         .collect()
 }
@@ -343,12 +346,13 @@ fn step_moves(
 /// Every cell along each step direction, up to the first piece: an enemy there can be captured.
 fn ray_moves(
     piece: ChessPiece,
+    from: IVec2,
     steps: &[IVec2],
     side_at: &impl Fn(IVec2) -> Option<Side>,
 ) -> Vec<IVec2> {
     let mut moves = Vec::new();
     for step in steps {
-        let mut target = piece.cell + *step;
+        let mut target = from + *step;
         while inside_board(target) {
             match side_at(target) {
                 None => moves.push(target),
@@ -366,14 +370,18 @@ fn ray_moves(
 }
 
 /// A pawn steps forward onto an empty cell (two from its start row) and captures diagonally.
-fn pawn_moves(piece: ChessPiece, side_at: &impl Fn(IVec2) -> Option<Side>) -> Vec<IVec2> {
+fn pawn_moves(
+    piece: ChessPiece,
+    from: IVec2,
+    side_at: &impl Fn(IVec2) -> Option<Side>,
+) -> Vec<IVec2> {
     let mut moves = Vec::new();
     let forward = IVec2::new(0, piece.side.forward());
-    let one_step = piece.cell + forward;
+    let one_step = from + forward;
     if inside_board(one_step) && side_at(one_step).is_none() {
         moves.push(one_step);
         let two_steps = one_step + forward;
-        if piece.cell.y == piece.side.pawn_row() && side_at(two_steps).is_none() {
+        if from.y == piece.side.pawn_row() && side_at(two_steps).is_none() {
             moves.push(two_steps);
         }
     }
@@ -386,17 +394,6 @@ fn pawn_moves(piece: ChessPiece, side_at: &impl Fn(IVec2) -> Option<Side>) -> Ve
     moves
 }
 
-/// The piece on `cell`, with its entity, if there is one.
-fn piece_at(
-    pieces: &Query<(Entity, &mut ChessPiece)>,
-    cell: IVec2,
-) -> Option<(Entity, ChessPiece)> {
-    pieces
-        .iter()
-        .find(|(_, piece)| piece.cell == cell)
-        .map(|(entity, piece)| (entity, *piece))
-}
-
 /// A click on the board: a click on a tinted cell moves the selected piece there (and captures
 /// what stands on it), a click on a piece of the side to move selects it, and any other click
 /// clears the selection.
@@ -404,7 +401,7 @@ fn on_board_clicked(
     click: On<CellClicked>,
     boards: Query<(), With<ChessBoardLayer>>,
     mut game: ResMut<ChessGame>,
-    mut pieces: Query<(Entity, &mut ChessPiece)>,
+    glyphs: GlyphsOnCells<(Entity, &ChessPiece)>,
     mut highlight_layers: Query<GridWriter, With<ChessHighlights>>,
     panels: Query<Entity, With<CapturedPanel>>,
     mut commands: Commands,
@@ -417,24 +414,26 @@ fn on_board_clicked(
     let mut highlights = highlight_layers.single_mut()?;
     let panel = panels.single()?;
     let cell = click.cell;
-    let sides: HashMap<IVec2, Side> = pieces
-        .iter()
-        .map(|(_, piece)| (piece.cell, piece.side))
-        .collect();
-    let side_at = |position: IVec2| sides.get(&position).copied();
-    let selected = game.selected.and_then(|from| piece_at(&pieces, from));
+    let piece_at = |position: IVec2| {
+        glyphs
+            .top_at(click.layer, position)
+            .map(|(entity, piece)| (entity, *piece))
+    };
+    let side_at = |position: IVec2| piece_at(position).map(|(_, piece)| piece.side);
+    let selected = game
+        .selected
+        .and_then(|from| piece_at(from).map(|(entity, piece)| (entity, piece, from)));
     highlights.clear(Cell::TRANSPARENT);
-    if let Some((mover, piece)) = selected
-        && legal_moves(piece, &side_at).contains(&cell)
+    if let Some((mover, piece, from)) = selected
+        && legal_moves(piece, from, &side_at).contains(&cell)
     {
-        if let Some((victim, captured)) = piece_at(&pieces, cell) {
+        if let Some((victim, captured)) = piece_at(cell) {
             commands.entity(victim).despawn();
             commands.trigger(PieceCaptured {
                 panel,
                 glyph: captured.kind.letter(),
             });
         }
-        pieces.get_mut(mover)?.1.cell = cell;
         commands
             .entity(mover)
             .insert(GridSlide::to(cell, SLIDE_SECONDS, EaseFunction::CubicOut));
@@ -442,10 +441,10 @@ fn on_board_clicked(
         game.turn = game.turn.other();
         return Ok(());
     }
-    match piece_at(&pieces, cell) {
+    match piece_at(cell) {
         Some((_, piece)) if piece.side == game.turn => {
             highlights.set_background(cell, SELECTED_TINT);
-            highlights.tint_cells(legal_moves(piece, &side_at), MOVE_TINT);
+            highlights.tint_cells(legal_moves(piece, cell, &side_at), MOVE_TINT);
             game.selected = Some(cell);
         }
         _ => game.selected = None,
@@ -479,12 +478,15 @@ fn captured_text(glyphs: &[char]) -> WrappedText {
 mod tests {
     use super::*;
 
-    fn piece(kind: PieceKind, side: Side, x: i32, y: i32) -> ChessPiece {
-        ChessPiece {
-            kind,
-            side,
-            cell: IVec2::new(x, y),
-        }
+    fn piece(kind: PieceKind, side: Side, x: i32, y: i32) -> (ChessPiece, IVec2) {
+        (ChessPiece { kind, side }, IVec2::new(x, y))
+    }
+
+    fn moves_of(
+        (piece, from): (ChessPiece, IVec2),
+        side_at: &impl Fn(IVec2) -> Option<Side>,
+    ) -> Vec<IVec2> {
+        legal_moves(piece, from, side_at)
     }
 
     fn nobody(_: IVec2) -> Option<Side> {
@@ -493,24 +495,24 @@ mod tests {
 
     #[test]
     fn a_knight_in_the_corner_has_two_jumps() {
-        let mut moves = legal_moves(piece(PieceKind::Knight, Side::White, 0, 0), &nobody);
+        let mut moves = moves_of(piece(PieceKind::Knight, Side::White, 0, 0), &nobody);
         moves.sort_by_key(|cell| (cell.x, cell.y));
         assert_eq!(moves, [IVec2::new(1, 2), IVec2::new(2, 1)]);
     }
 
     #[test]
     fn a_king_steps_to_every_free_neighbor() {
-        let corner = legal_moves(piece(PieceKind::King, Side::White, 0, 0), &nobody);
+        let corner = moves_of(piece(PieceKind::King, Side::White, 0, 0), &nobody);
         assert_eq!(corner.len(), 3);
-        let middle = legal_moves(piece(PieceKind::King, Side::White, 3, 3), &nobody);
+        let middle = moves_of(piece(PieceKind::King, Side::White, 3, 3), &nobody);
         assert_eq!(middle.len(), 8);
     }
 
     #[test]
     fn a_queen_in_the_middle_reaches_27_cells_and_a_bishop_13() {
-        let queen = legal_moves(piece(PieceKind::Queen, Side::White, 3, 3), &nobody);
+        let queen = moves_of(piece(PieceKind::Queen, Side::White, 3, 3), &nobody);
         assert_eq!(queen.len(), 27);
-        let bishop = legal_moves(piece(PieceKind::Bishop, Side::White, 3, 3), &nobody);
+        let bishop = moves_of(piece(PieceKind::Bishop, Side::White, 3, 3), &nobody);
         assert_eq!(bishop.len(), 13);
     }
 
@@ -521,7 +523,7 @@ mod tests {
             (3, 0) => Some(Side::Black),
             _ => None,
         };
-        let moves = legal_moves(piece(PieceKind::Rook, Side::White, 0, 0), &sides);
+        let moves = moves_of(piece(PieceKind::Rook, Side::White, 0, 0), &sides);
         assert_eq!(moves.len(), 5);
         assert!(moves.contains(&IVec2::new(0, 2)));
         assert!(!moves.contains(&IVec2::new(0, 3)));
@@ -531,11 +533,11 @@ mod tests {
 
     #[test]
     fn a_pawn_steps_one_or_two_from_its_start_and_one_after() {
-        let start = legal_moves(piece(PieceKind::Pawn, Side::White, 4, 6), &nobody);
+        let start = moves_of(piece(PieceKind::Pawn, Side::White, 4, 6), &nobody);
         assert_eq!(start, [IVec2::new(4, 5), IVec2::new(4, 4)]);
-        let moved = legal_moves(piece(PieceKind::Pawn, Side::White, 4, 4), &nobody);
+        let moved = moves_of(piece(PieceKind::Pawn, Side::White, 4, 4), &nobody);
         assert_eq!(moved, [IVec2::new(4, 3)]);
-        let black = legal_moves(piece(PieceKind::Pawn, Side::Black, 3, 1), &nobody);
+        let black = moves_of(piece(PieceKind::Pawn, Side::Black, 3, 1), &nobody);
         assert_eq!(black, [IVec2::new(3, 2), IVec2::new(3, 3)]);
     }
 
@@ -546,13 +548,13 @@ mod tests {
             (5, 5) => Some(Side::White),
             _ => None,
         };
-        let moves = legal_moves(piece(PieceKind::Pawn, Side::White, 4, 6), &sides);
+        let moves = moves_of(piece(PieceKind::Pawn, Side::White, 4, 6), &sides);
         assert_eq!(moves, [IVec2::new(3, 5)]);
     }
 
     #[test]
     fn a_pawn_on_the_last_row_has_no_moves() {
-        assert!(legal_moves(piece(PieceKind::Pawn, Side::White, 4, 0), &nobody).is_empty());
+        assert!(moves_of(piece(PieceKind::Pawn, Side::White, 4, 0), &nobody).is_empty());
     }
 
     #[test]
@@ -562,11 +564,11 @@ mod tests {
         for side in [Side::White, Side::Black] {
             let kings = pieces
                 .iter()
-                .filter(|piece| piece.side == side && piece.kind == PieceKind::King)
+                .filter(|(piece, _)| piece.side == side && piece.kind == PieceKind::King)
                 .count();
             assert_eq!(kings, 1);
         }
-        assert!(pieces.iter().all(|piece| inside_board(piece.cell)));
+        assert!(pieces.iter().all(|(_, cell)| inside_board(*cell)));
     }
 
     #[test]
