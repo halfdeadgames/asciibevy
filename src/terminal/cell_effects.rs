@@ -1026,15 +1026,17 @@ impl CellEffectZone {
         self.order = order;
     }
 
-    /// Replaces the covered cells. `shape` is a [`ZoneShape`] or a [`CellRectangle`], as for
-    /// [`new`](Self::new).
+    /// Replaces the covered cells. `shape` is a [`ZoneShape`], a [`CellRectangle`], a
+    /// [`CenteredShape`], a [`FittedShape`], or a [`CellSet`], as for [`new`](Self::new).
     ///
     /// Calling it every frame is fine: a shape equal to the current one is not written again.
     /// Bevy still marks the zone changed whenever this is called through `Mut`, so a system
-    /// that watches `Changed<CellEffectZone>` sees a change even for an equal shape. Going from an empty shape (zero width or height) to a non-empty
-    /// one restarts the effects from the zone's clock time, so a prompt that appears blinks from
-    /// shown. A zone spawned already shown does not restart, and neither does a savestate load;
-    /// call [`restart`](Self::restart) for other cases.
+    /// that watches `Changed<CellEffectZone>` sees a change even for an equal shape.
+    ///
+    /// Going from an empty shape (zero width or height) to a non-empty one restarts the effects
+    /// from the zone's clock time, so a prompt that appears blinks from shown. A zone spawned
+    /// already shown does not restart, and neither does a savestate load; call
+    /// [`restart`](Self::restart) for other cases.
     ///
     /// ```ignore
     /// prompt_zone.set_shape(screen.write_row(area, 0, "Press a key", paint));
