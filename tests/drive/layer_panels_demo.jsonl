@@ -1,5 +1,5 @@
+{"command":"time_fixed_step","milliseconds":15.625}
 {"command":"wait_until_drawn"}
-{"command":"time_fixed_step","milliseconds":20}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}
 {"command":"key_tap","key":"ArrowDown"}
