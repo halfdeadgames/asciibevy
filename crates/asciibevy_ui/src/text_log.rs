@@ -571,6 +571,49 @@ mod tests {
     }
 
     #[test]
+    fn a_full_log_that_drops_its_oldest_message_keeps_typing_the_new_one() {
+        use std::time::Duration;
+
+        use bevy::time::TimeUpdateStrategy;
+
+        let mut log = TextLog::new(2);
+        log.push("one");
+        log.push("two");
+        let (mut app, layer) = app_with_log(8, 4, log);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        app.world_mut()
+            .entity_mut(layer)
+            .insert(TypewriterRun::per_second(10.0).expect("the speed is valid"));
+        for _ in 0..30 {
+            app.update();
+        }
+        let run = |app: &App| {
+            app.world()
+                .get::<TypewriterRun>(layer)
+                .expect("the layer has a run")
+                .is_done()
+        };
+        assert!(run(&app));
+        // "one" falls off the log, so the text "one\ntwo" becomes "two\nthree".
+        push_to(&mut app, layer, "three");
+        app.update();
+        let shown = app
+            .world()
+            .get::<WrappedText>(layer)
+            .expect("the layer has wrapped text")
+            .visible_characters();
+        // "two" stays shown, and only a character or two of the new message has typed.
+        assert!(matches!(shown, Some(3..=5)), "{shown:?}");
+        assert!(!run(&app));
+        for _ in 0..30 {
+            app.update();
+        }
+        assert!(run(&app));
+    }
+
+    #[test]
     fn inserting_the_log_again_rebuilds_the_wrapped_text() {
         let (mut app, layer) = app_with_log(8, 2, TextLog::new(5));
         push_to(&mut app, layer, "kept");

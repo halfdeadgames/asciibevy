@@ -30,7 +30,12 @@
 //! Save the zone and its clock (the plugin registers both) and the [`CellEffects`] store; the
 //! effect values are recomputed from the clocks each frame.
 
-use std::{f32::consts::TAU, fmt};
+use std::{
+    collections::HashMap,
+    f32::consts::TAU,
+    fmt,
+    hash::{DefaultHasher, Hasher},
+};
 
 use bevy::{
     asset::AssetEventSystems,
@@ -567,11 +572,90 @@ pub struct CellEffects {
     /// Not saved: the error about a full store is logged once per run.
     #[reflect(ignore)]
     full_reported: bool,
+    /// Not saved: finds a stored effect without scanning, and is rebuilt when it falls behind.
+    #[reflect(ignore)]
+    index: EffectIndex,
+}
+
+/// A lookup from the hash of an effect to the positions in the store that may hold it. The effect
+/// type has floats and colors, so it cannot implement `Hash`; its `Debug` text is hashed instead,
+/// and a match is confirmed with `PartialEq`. Two effects that are equal but print differently
+/// (`0.0` and `-0.0`) are stored twice, which only costs a slot.
+#[derive(Clone, Debug, Default)]
+struct EffectIndex {
+    buckets: HashMap<u64, Vec<usize>>,
+    /// How many of the store's effects are in `buckets`.
+    indexed: usize,
+}
+
+impl PartialEq for EffectIndex {
+    /// The index is a cache of the stored effects, so it never makes two stores differ.
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// Hashes what is written to it, so an effect's `Debug` text needs no string.
+struct HashingWriter(DefaultHasher);
+
+impl fmt::Write for HashingWriter {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0.write(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// The hash of an effect's `Debug` text, the same for effects that print the same.
+fn effect_hash(effect: &CellEffect) -> u64 {
+    let mut writer = HashingWriter(DefaultHasher::new());
+    // Writing into the hasher cannot fail.
+    fmt::Write::write_fmt(&mut writer, format_args!("{effect:?}")).ok();
+    writer.0.finish()
 }
 
 impl CellEffects {
     /// How many effects the store holds: every id but the inert one.
     pub const MAXIMUM_EFFECTS: usize = CellEffectId::INERT.index();
+
+    /// The position of an effect equal to `effect`, whose hash is `hash`, in an index that is in
+    /// step with the store.
+    fn stored_position(&self, hash: u64, effect: &CellEffect) -> Option<usize> {
+        self.index.buckets.get(&hash).and_then(|positions| {
+            positions
+                .iter()
+                .copied()
+                .find(|&position| self.effects.get(position) == Some(effect))
+        })
+    }
+
+    /// Whether an effect equal to `effect` is stored already, so that [`add`](Self::add) would
+    /// not use a new slot. The markup parser uses it to count the new effects of one text.
+    pub(super) fn is_stored(&mut self, effect: &CellEffect) -> bool {
+        self.refresh_index();
+        self.stored_position(effect_hash(effect), effect).is_some()
+    }
+
+    /// Brings the index in step with the stored effects: it indexes effects that were stored
+    /// without it (a loaded store, say), by rebuilding the whole index whenever the stored length
+    /// differs from what was indexed.
+    ///
+    /// Limit: a store replaced by one of the same length is not noticed. The stale index then
+    /// misses a stored effect or finds a wrong position, but every hit is confirmed with
+    /// `PartialEq`, so the cost is a duplicate slot, never a wrong id.
+    fn refresh_index(&mut self) {
+        if self.index.indexed == self.effects.len() {
+            return;
+        }
+        self.index = EffectIndex::default();
+        for (position, effect) in self.effects.iter().enumerate() {
+            self.index
+                .buckets
+                .entry(effect_hash(effect))
+                .or_default()
+                .push(position);
+        }
+        self.index.indexed = self.effects.len();
+    }
 
     /// Stores `effect` and returns its id, or returns the id of an equal effect that is already
     /// stored. Equal means [`PartialEq`], so an effect with a NaN number is never equal to
@@ -579,7 +663,9 @@ impl CellEffects {
     ///
     /// A full store logs an error once and returns an inert id, which draws nothing.
     pub fn add(&mut self, effect: CellEffect) -> CellEffectId {
-        if let Some(index) = self.effects.iter().position(|stored| *stored == effect) {
+        self.refresh_index();
+        let hash = effect_hash(&effect);
+        if let Some(index) = self.stored_position(hash, &effect) {
             return id_for_index(index);
         }
         if self.effects.len() >= Self::MAXIMUM_EFFECTS {
@@ -593,7 +679,10 @@ impl CellEffects {
             return CellEffectId::INERT;
         }
         self.effects.push(effect);
-        id_for_index(self.effects.len() - 1)
+        let position = self.effects.len() - 1;
+        self.index.buckets.entry(hash).or_default().push(position);
+        self.index.indexed = self.effects.len();
+        id_for_index(position)
     }
 
     /// The effect stored under `id`, or `None` for the inert id or an id from another store.
@@ -3652,6 +3741,24 @@ mod tests {
         assert_eq!(store.effects.len(), 2);
         assert_eq!(store.get(red), Some(&pulse(RED)));
         assert_eq!(store.get(blue), Some(&pulse(BLUE)));
+    }
+
+    #[test]
+    fn the_index_catches_up_with_effects_stored_without_it() {
+        let mut store = CellEffects {
+            effects: vec![pulse(RED), pulse(BLUE)],
+            ..CellEffects::default()
+        };
+        assert!(store.is_stored(&pulse(BLUE)));
+        assert_eq!(store.add(pulse(BLUE)).index(), 1);
+        assert_eq!(store.add(pulse(RED)).index(), 0);
+        assert_eq!(store.effects.len(), 2);
+        // A load that replaced the effects with a different number must not leave a stale index.
+        store.effects = vec![pulse(BLUE), pulse(RED), pulse(Color::WHITE)];
+        assert_eq!(store.add(pulse(RED)).index(), 1);
+        assert_eq!(store.add(pulse(BLUE)).index(), 0);
+        assert!(!store.is_stored(&pulse(Color::BLACK)));
+        assert_eq!(store.effects.len(), 3);
     }
 
     #[test]

@@ -38,8 +38,15 @@ const UNDERLINE_TAG: &str = "underline";
 const STRIKETHROUGH_TAG: &str = "strikethrough";
 const HIGHLIGHT_TAG: &str = "highlight";
 
+/// How many effects that the store does not hold yet one [`StyledTextParser::parse`] may add. The
+/// store never frees an effect, so this keeps one text from filling it.
+const MAXIMUM_NEW_EFFECTS_PER_PARSE: usize = 16;
+
 /// What was wrong with a tag that stayed in the text as written.
+///
+/// New kinds may be added in later versions, so a `match` on it needs a `_` arm.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MarkupProblemKind {
     /// A `[name=value]` tag whose name is not `color`, `background`, `gradient`, `wait`, or (with a
     /// [`StyledTextParser`]) `effect`, or an empty `[]`.
@@ -61,6 +68,10 @@ pub enum MarkupProblemKind {
     BadHex,
     /// The value of `wait=` is not a finite number of seconds that is zero or more.
     BadSeconds,
+    /// An `[effect=...]` tag that would add a seventeenth new effect to the store in one
+    /// [`StyledTextParser::parse`]. Effects the store already holds do not count. The tag stays in
+    /// the text as written, and the problem's [`detail`](MarkupProblem::detail) names the limit.
+    TooManyEffects,
     /// A closing tag with nothing open to close, or with a name no open tag has.
     UnmatchedClose,
     /// A `[` with no `]` after it before the next `[` or the end of the text.
@@ -416,8 +427,15 @@ impl TextStyles {
 /// ```
 ///
 /// A tag the registry does not understand stays in the text as a [`MarkupProblemKind::BadEffect`]
-/// problem. Parse the text once and keep the [`StyledText`], rather than every frame: each effect
-/// tag looks its effect up in the store, which compares against every stored effect.
+/// problem. Parse the text once and keep the [`StyledText`], rather than every frame.
+///
+/// The store keeps every effect for the rest of the run, so one `parse` call adds at most 16 effects
+/// that the store does not hold yet: further effect tags stay in the text as written, each with a
+/// [`MarkupProblemKind::TooManyEffects`] problem. An effect that is already stored does not count.
+///
+/// Text that a player or another untrusted source wrote must not go through this parameter, or it
+/// can spend the store's slots on effects. Parse it with [`TextStyles::parse`], which leaves
+/// effect tags as text, or escape it with [`StyledText::escape`].
 #[derive(SystemParam)]
 pub struct StyledTextParser<'w> {
     styles: Res<'w, TextStyles>,
@@ -432,6 +450,7 @@ impl StyledTextParser<'_> {
         let tags = EffectTags {
             registry: &self.registry,
             store: &mut self.effects,
+            new_effects: 0,
         };
         self.styles.parse_with(markup, Some(tags))
     }
@@ -447,6 +466,8 @@ impl StyledTextParser<'_> {
 struct EffectTags<'a> {
     registry: &'a CellEffectRegistry,
     store: &'a mut CellEffects,
+    /// How many effects this parse stored that the store did not hold before.
+    new_effects: usize,
 }
 
 /// Logs that effect tags need a [`StyledTextParser`], once per run, so a loop over many texts does
@@ -684,6 +705,21 @@ impl Parser<'_> {
         };
         match tags.registry.parse(value) {
             Ok(effect) => {
+                // The store never frees an effect, so one text may add only a few new ones.
+                if !tags.store.is_stored(&effect) {
+                    if tags.new_effects >= MAXIMUM_NEW_EFFECTS_PER_PARSE {
+                        self.keep_literal_with_detail(
+                            tag_text,
+                            MarkupProblemKind::TooManyEffects,
+                            position,
+                            Some(format!(
+                                "a text may add at most {MAXIMUM_NEW_EFFECTS_PER_PARSE} new effects"
+                            )),
+                        );
+                        return;
+                    }
+                    tags.new_effects += 1;
+                }
                 let id = tags.store.add(effect);
                 self.open_tag(EFFECT_TAG, HighlightChange::effect(id));
             }
@@ -1510,11 +1546,12 @@ mod tests {
         world
     }
 
-    fn parse_with_parser(world: &mut World, markup: &'static str) -> StyledText {
+    fn parse_with_parser(world: &mut World, markup: &str) -> StyledText {
         use bevy::ecs::system::RunSystemOnce;
 
+        let markup = markup.to_owned();
         world
-            .run_system_once(move |mut parser: StyledTextParser| parser.parse(markup))
+            .run_system_once(move |mut parser: StyledTextParser| parser.parse(&markup))
             .expect("the parser system runs")
     }
 
@@ -1575,6 +1612,50 @@ mod tests {
         let ids = effects_of(&text);
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn one_parse_adds_at_most_sixteen_new_effects_and_the_rest_stay_text() {
+        let mut world = world_with_effects();
+        let markup: String = (1..=40)
+            .map(|length| format!("[effect=rainbow length={length}]x[/effect]"))
+            .collect();
+        let text = parse_with_parser(&mut world, &markup);
+        let ids = effects_of(&text);
+        assert_eq!(ids.len(), 16);
+        let too_many = kinds(&text)
+            .into_iter()
+            .filter(|kind| *kind == MarkupProblemKind::TooManyEffects)
+            .count();
+        assert_eq!(too_many, 24);
+        assert!(
+            text.problems()
+                .iter()
+                .find(|problem| problem.kind() == MarkupProblemKind::TooManyEffects)
+                .and_then(MarkupProblem::detail)
+                .is_some_and(|detail| detail.contains("16"))
+        );
+        // A legitimate effect after that parse still gets a real id, not the inert one.
+        let later = parse_with_parser(&mut world, "[effect=rainbow length=0.5]y[/effect]");
+        let later_ids = effects_of(&later);
+        assert_eq!(later_ids.len(), 1);
+        assert!(later_ids[0].is_some_and(|id| world.resource::<CellEffects>().get(id).is_some()));
+    }
+
+    #[test]
+    fn effects_the_store_already_holds_do_not_count_toward_the_limit() {
+        let mut world = world_with_effects();
+        let first: String = (1..=16)
+            .map(|length| format!("[effect=rainbow length={length}]x[/effect]"))
+            .collect();
+        let _ = parse_with_parser(&mut world, &first);
+        let again: String = (1..=20)
+            .map(|length| format!("[effect=rainbow length={length}]x[/effect]"))
+            .collect();
+        let text = parse_with_parser(&mut world, &again);
+        // Sixteen are stored already, so four are new and fit.
+        assert_eq!(effects_of(&text).len(), 20);
+        assert!(text.problems().is_empty());
     }
 
     #[test]

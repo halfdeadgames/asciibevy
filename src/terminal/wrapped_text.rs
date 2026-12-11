@@ -14,8 +14,8 @@ use bevy::{
 
 use super::{
     CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, Hyphenators,
-    Panel, StyledText, StyledTextParser, TerminalGrid, TextPaint, TextStyles, WrapLayout,
-    WrapRules, panel::content_area, text_layout::HyphenatorLookup,
+    Panel, PanelSystems, StyledText, StyledTextParser, TerminalGrid, TerminalSystems, TextPaint,
+    TextStyles, WrapLayout, WrapRules, panel::content_area, text_layout::HyphenatorLookup,
 };
 use crate::save_support::SaveStateAppExt;
 
@@ -78,6 +78,9 @@ impl From<String> for StyledText {
 
 /// Ordering labels for the systems that lay out and draw [`WrappedText`]. Both run in `Update`;
 /// order your own systems `.before(WrappedTextSystems::Layout)` to have a change drawn this frame.
+/// A text whose layer was resized later in the frame (a panel sized in `PostUpdate`) is wrapped,
+/// paged, revealed, and drawn again in `PostUpdate`, after [`PanelSystems::Sizing`] and before
+/// [`TerminalSystems::SyncGrids`], so the resize shows in the same frame.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WrappedTextSystems {
     /// Wraps the text again when the text, the rules, or the layer width changed.
@@ -306,6 +309,13 @@ impl WrappedText {
     /// Replaces the text (see [`new`](Self::new) for what is accepted). It wraps and draws again.
     /// For a markup string, [`text`](Self::text) keeps showing the previous text until
     /// [`WrappedTextSystems::Layout`] runs; [`is_parsed`](Self::is_parsed) is `false` until then.
+    ///
+    /// A [`TypewriterRun`](super::TypewriterRun) on the same entity types the new text from the
+    /// start, unless the new plain text continues the old one: it starts with the old text, or
+    /// with the old text minus its first whole lines. Then a run in progress keeps going, and a
+    /// finished run keeps the old characters shown, types only the new ones, and finishes again.
+    /// Call [`TypewriterRun::restart`](super::TypewriterRun::restart) to type it again. A text
+    /// that is unchanged neither retypes nor finishes again.
     pub fn set_text(&mut self, text: impl Into<TextSource>) {
         self.pending_lines.clear();
         match text.into().0 {
@@ -338,6 +348,11 @@ impl WrappedText {
     /// a file name) goes through [`push_plain_line`](Self::push_plain_line) or
     /// [`StyledText::escape`] first. Pushing an empty line onto text that is not empty adds a blank
     /// line.
+    ///
+    /// A [`TypewriterRun`](super::TypewriterRun) on the same entity does not retype the old text:
+    /// a run in progress continues, and a finished run keeps the old text shown, types only the
+    /// new line, and finishes again. A push that leaves the plain text unchanged neither retypes
+    /// nor finishes again.
     ///
     /// The change shows at the next [`WrappedTextSystems::Layout`] pass, not at once. Until then
     /// [`text`](Self::text) is the old text and [`is_parsed`](Self::is_parsed) is `false`. After a
@@ -378,10 +393,28 @@ impl WrappedText {
         self.push_line(StyledText::escape(line));
     }
 
-    /// How many times the text was replaced. A [`TypewriterRun`](super::TypewriterRun) restarts
-    /// when it changes.
+    /// How many times the text was replaced. A [`TypewriterRun`](super::TypewriterRun) looks at
+    /// the new text when it changes, and restarts unless the text only grew.
     pub(super) const fn text_revision(&self) -> u64 {
         self.text_revision
+    }
+
+    /// The wrapped line drawn on the content's top row, for a content `content_height` rows
+    /// tall. Negative when the text is anchored to the bottom and shorter than the content, so
+    /// blank rows stay above it. The draw pass and the typewriter share this.
+    pub(super) fn first_drawn_line(&self, content_height: u32) -> i64 {
+        if self.anchored_to_bottom {
+            let line_count = i64::try_from(self.layout.line_count()).unwrap_or(i64::MAX);
+            line_count - i64::from(content_height)
+        } else {
+            i64::try_from(self.first_line).unwrap_or(i64::MAX)
+        }
+    }
+
+    /// [`first_drawn_line`](Self::first_drawn_line) for the content size of the last layout
+    /// pass.
+    pub(super) fn first_drawn_line_in_layout(&self) -> i64 {
+        self.first_drawn_line(self.layer_size.y)
     }
 
     /// The wrap rules.
@@ -550,39 +583,83 @@ fn lay_out_wrapped_text(mut texts: Query<WrappedTextLayoutData>) {
         if panel.as_ref().is_some_and(DetectChanges::is_changed) {
             wrapped.needs_draw = true;
         }
+        lay_out_one_text(wrapped, grid, panel.as_deref());
+    }
+}
+
+/// Wraps one text again when its text, rules, or content width changed, and notes the content
+/// size.
+fn lay_out_one_text(wrapped: &mut WrappedText, grid: &TerminalGrid, panel: Option<&Panel>) {
+    let area = CellRectangle::new(0, 0, grid.width(), grid.height());
+    let size = content_area(panel, area).size();
+    if size.x == 0 {
+        // A framed layer so narrow that nothing is left inside still draws its frame: note the
+        // empty content size and skip only the wrap, which runs when the width returns.
+        if grid.width() > 0 && size != wrapped.layer_size {
+            wrapped.layer_size = size;
+            wrapped.needs_draw = true;
+        }
+        // A panel layer is 0 cells wide until its first sizing pass; laying out at the minimum
+        // width of 1 would run a pointless hyphenation pass. Wait, keeping the pending flags.
+        return;
+    }
+    if size == wrapped.layer_size && !wrapped.needs_layout {
+        return;
+    }
+    if wrapped.needs_layout || size.x != wrapped.layer_size.x {
+        let WrappedText {
+            layout,
+            text,
+            rules,
+            ..
+        } = &mut *wrapped;
+        // Fill rules wrap at the content width; the grid still decides how wide characters count.
+        let rules = rules.clone().resolved_in(size.x);
+        layout.lay_out(
+            text.plain_text(),
+            &rules.with_wide_characters(grid.wide_characters()),
+        );
+        wrapped.needs_layout = false;
+    }
+    wrapped.layer_size = size;
+    wrapped.needs_draw = true;
+}
+
+/// The texts that [`relay_out_resized_wrapped_text`] laid out again in this frame's `PostUpdate`,
+/// for the paging and typewriter passes that follow it.
+#[derive(Resource, Default)]
+pub(super) struct RelaidOutTexts(pub(super) Vec<Entity>);
+
+/// Orders the second pass of `PostUpdate`, which shows a resize of this frame at once: after the
+/// panels were sized, before the grids are copied to the screen.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum RelayoutPass {
+    /// Wraps again the texts whose layer size changed.
+    Layout,
+    /// Applies the paging of those texts.
+    Paging,
+    /// Sets the visible characters of the typewriters of those texts.
+    Reveal,
+    /// Redraws the texts that changed.
+    Draw,
+}
+
+/// Wraps again every text whose content size differs from the size it was wrapped for, which
+/// happens when a panel was sized after the `Update` pass, and lists them in [`RelaidOutTexts`].
+fn relay_out_resized_wrapped_text(
+    mut relaid_out: ResMut<RelaidOutTexts>,
+    mut texts: Query<(Entity, &mut WrappedText, &TerminalGrid, Option<&Panel>)>,
+) {
+    relaid_out.0.clear();
+    for (entity, mut wrapped, grid, panel) in &mut texts {
         let area = CellRectangle::new(0, 0, grid.width(), grid.height());
-        let size = content_area(panel.as_deref(), area).size();
-        if size.x == 0 {
-            // A framed layer so narrow that nothing is left inside still draws its frame: note the
-            // empty content size and skip only the wrap, which runs when the width returns.
-            if grid.width() > 0 && size != wrapped.layer_size {
-                wrapped.layer_size = size;
-                wrapped.needs_draw = true;
-            }
-            // A panel layer is 0 cells wide until its first sizing pass; laying out at the minimum
-            // width of 1 would run a pointless hyphenation pass. Wait, keeping the pending flags.
+        let size = content_area(panel, area).size();
+        // A text with no content width can never be laid out, so it would be listed every frame.
+        if size == wrapped.layer_size || size.x == 0 {
             continue;
         }
-        if size == wrapped.layer_size && !wrapped.needs_layout {
-            continue;
-        }
-        if wrapped.needs_layout || size.x != wrapped.layer_size.x {
-            let WrappedText {
-                layout,
-                text,
-                rules,
-                ..
-            } = &mut *wrapped;
-            // Fill rules wrap at the content width; the grid still decides how wide characters count.
-            let rules = rules.clone().resolved_in(size.x);
-            layout.lay_out(
-                text.plain_text(),
-                &rules.with_wide_characters(grid.wide_characters()),
-            );
-            wrapped.needs_layout = false;
-        }
-        wrapped.layer_size = size;
-        wrapped.needs_draw = true;
+        lay_out_one_text(wrapped.bypass_change_detection(), grid, panel);
+        relaid_out.0.push(entity);
     }
 }
 
@@ -604,13 +681,7 @@ fn draw_wrapped_text(mut texts: Query<WrappedTextDrawData>) {
         let content = content_area(panel, area);
         // Lines above the content's top row fall off the grid or onto the frame's cells, which
         // the frame drawing blanks again.
-        let first_line = if wrapped.anchored_to_bottom {
-            // Negative when the text is shorter than the content: blank rows stay above it.
-            let line_count = i64::try_from(wrapped.layout.line_count()).unwrap_or(i64::MAX);
-            line_count - i64::from(content.height)
-        } else {
-            i64::try_from(wrapped.first_line).unwrap_or(i64::MAX)
-        };
+        let first_line = wrapped.first_drawn_line(content.height);
         let top = content.top() - i32::try_from(first_line).unwrap_or(i32::MAX);
         let position = IVec2::new(content.left(), top);
         let paint = wrapped.text.paint(wrapped.paint.clone());
@@ -681,9 +752,29 @@ pub(super) fn add_wrapped_text_systems(app: &mut App) {
         .init_resource::<CellEffectRegistry>()
         .init_resource::<CellEffects>()
         .init_resource::<Hyphenators>()
+        .init_resource::<RelaidOutTexts>()
         .configure_sets(
             Update,
             (WrappedTextSystems::Layout, WrappedTextSystems::Draw).chain(),
+        )
+        .configure_sets(
+            PostUpdate,
+            (
+                RelayoutPass::Layout,
+                RelayoutPass::Paging,
+                RelayoutPass::Reveal,
+                RelayoutPass::Draw,
+            )
+                .chain()
+                .after(PanelSystems::Sizing)
+                .before(TerminalSystems::SyncGrids),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                relay_out_resized_wrapped_text.in_set(RelayoutPass::Layout),
+                draw_wrapped_text.in_set(RelayoutPass::Draw),
+            ),
         )
         .add_systems(
             Update,
@@ -901,6 +992,50 @@ mod tests {
         app.update();
         assert_eq!(wrapped(&app, layer).layout().line_count(), 3);
         assert_eq!(row_text(&app, layer, 2, 3), "ccc");
+    }
+
+    #[test]
+    fn a_layer_resized_in_post_update_wraps_and_draws_in_the_same_frame() {
+        let (mut app, layer) = app_with_layer(11, 4, WrappedText::new("aaa bbb ccc"));
+        app.update();
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 1);
+        app.add_systems(
+            PostUpdate,
+            (|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    if writer.width() != 5 {
+                        writer.resize(5, 4, Cell::default());
+                    }
+                }
+            })
+            .in_set(PanelSystems::Sizing),
+        );
+        app.update();
+        assert_eq!(wrapped(&app, layer).layout().line_count(), 3);
+        assert_eq!(row_text(&app, layer, 0, 5), "aaa  ");
+        assert_eq!(row_text(&app, layer, 2, 3), "ccc");
+    }
+
+    #[test]
+    fn a_text_whose_layer_did_not_change_size_is_not_listed_as_relaid_out() {
+        let (mut app, _layer) = app_with_layer(11, 4, WrappedText::new("aaa bbb ccc"));
+        app.update();
+        app.update();
+        assert!(app.world().resource::<RelaidOutTexts>().0.is_empty());
+    }
+
+    #[test]
+    fn the_first_drawn_line_counts_from_the_bottom_when_anchored() {
+        let (mut app, layer) = app_with_layer(3, 2, WrappedText::new("aaa bbb ccc ddd"));
+        app.update();
+        assert_eq!(wrapped(&app, layer).first_drawn_line_in_layout(), 0);
+        let mut text = app
+            .world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text");
+        text.set_anchored_to_bottom(true);
+        assert_eq!(text.first_drawn_line(2), 2);
+        assert_eq!(text.first_drawn_line(6), -2);
     }
 
     #[test]
@@ -1191,6 +1326,37 @@ mod tests {
         assert_eq!(row_text(&app, layer, 2, 10), "║ccc ddd ║");
         assert_eq!(wrapped(&app, layer).visible_line_count(), 3);
         assert_eq!(wrapped(&app, layer).layout().line_count(), 2);
+    }
+
+    /// The relayout pass redraws the text, which clears the whole layer, so the frame system must
+    /// run after it (`.after(RelayoutPass::Draw)` in `add_panel_frame_system`). Without that
+    /// ordering the two systems are unordered, and when the frame system runs first the clear
+    /// wipes the frame for this frame, so the corner and edge asserts below fail.
+    #[test]
+    fn a_framed_panel_resized_in_post_update_keeps_its_frame_and_wraps_in_the_same_frame() {
+        let text = WrappedText::new("aaa bbb ccc ddd");
+        let (mut app, layer) = app_with_panel_layer(10, 5, framed(10, 5), text);
+        app.update();
+        app.add_systems(
+            PostUpdate,
+            (|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    if writer.width() != 6 {
+                        writer.resize(6, 4, Cell::default());
+                    }
+                }
+            })
+            .in_set(crate::terminal::PanelSystems::Sizing),
+        );
+        app.update();
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some('╔'));
+        assert_eq!(glyph_at(&app, layer, 5, 0), Some('╗'));
+        assert_eq!(glyph_at(&app, layer, 0, 3), Some('╚'));
+        assert_eq!(glyph_at(&app, layer, 5, 3), Some('╝'));
+        assert_eq!(glyph_at(&app, layer, 2, 0), Some('═'));
+        assert_eq!(glyph_at(&app, layer, 0, 1), Some('║'));
+        assert_eq!(row_text(&app, layer, 1, 6), "║aaa ║");
+        assert_eq!(wrapped(&app, layer).visible_line_count(), 2);
     }
 
     #[test]

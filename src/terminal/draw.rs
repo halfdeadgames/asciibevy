@@ -30,7 +30,10 @@ use super::{
     paint::CellPaint,
     shadow::CellSizeMismatch,
     shape::{CellShape, ShapeFill, shape_cells_within},
-    text_layout::{DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules},
+    text_layout::{
+        DEFAULT_ELLIPSIS, HYPHEN, TextLine, TextScroll, WrapLayout, WrapRules,
+        is_zero_cell_character,
+    },
     text_markup::StyledText,
     text_paint::{PlacedCharacter, TextPaint, number_placements},
 };
@@ -1448,13 +1451,17 @@ fn write_laid_out_text<T: DrawTarget + ?Sized>(
         let mut column = left + i64::from(line.start_column);
         let mut next_index = first;
         for glyph in content.chars() {
+            next_index += 1;
+            // A soft hyphen or zero-width space only marks a place to break: no cell, no drawing.
+            if is_zero_cell_character(glyph) {
+                continue;
+            }
             let glyph_cells = wide_characters.character_cells(glyph);
             placements.push(
-                PlacedCharacter::from_source(glyph, column, row, line_number, next_index)
+                PlacedCharacter::from_source(glyph, column, row, line_number, next_index - 1)
                     .with_width_cells(glyph_cells),
             );
             column = column.saturating_add(i64::try_from(glyph_cells).unwrap_or(1));
-            next_index += 1;
         }
         let ends_with_ellipsis = layout.is_truncated() && line_number + 1 == line_count;
         let hyphen = line.hyphenated.then_some(HYPHEN);
@@ -4159,6 +4166,30 @@ mod text_tests {
         assert_eq!(row_text(&target, 1), "xthe quick x");
         assert_eq!(row_text(&target, 2), "xbrown fox x");
         assert_eq!(row_text(&target, 3), "xxxxxxxxxxxx");
+    }
+
+    #[test]
+    fn soft_hyphens_draw_nothing_unless_a_line_breaks_there() {
+        let mut layout = WrapLayout::default();
+        layout.lay_out("ab\u{AD}cd", &WrapRules::width(6));
+        let mut target = canvas(6, 1);
+        target.write_wrapped_text(IVec2::ZERO, &layout, style());
+        assert_eq!(row_text(&target, 0), "abcd  ");
+
+        layout.lay_out("abc\u{AD}defgh", &WrapRules::width(5));
+        let mut target = canvas(5, 2);
+        target.write_wrapped_text(IVec2::ZERO, &layout, style());
+        assert_eq!(row_text(&target, 0), "abc- ");
+        assert_eq!(row_text(&target, 1), "defgh");
+    }
+
+    #[test]
+    fn zero_width_spaces_draw_nothing() {
+        let mut layout = WrapLayout::default();
+        layout.lay_out("ab\u{200B}cd", &WrapRules::width(5));
+        let mut target = canvas(5, 1);
+        target.write_wrapped_text(IVec2::ZERO, &layout, style());
+        assert_eq!(row_text(&target, 0), "abcd ");
     }
 
     #[test]

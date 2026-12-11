@@ -555,12 +555,15 @@ pub(super) fn size_panel_layers(
 }
 
 /// Registers the system that draws the frames of panels, after the panels are sized and before the
-/// grids are copied to the screen. Content drawn in `Update` is already in the grid by then.
+/// grids are copied to the screen. Content drawn in `Update` is already in the grid by then, and
+/// wrapped text that is drawn again after a resize in `PostUpdate` is drawn before the frames, so
+/// it never wipes them.
 pub(super) fn add_panel_frame_system(app: &mut App) {
     app.add_systems(
         PostUpdate,
         draw_panel_frames
             .after(PanelSystems::Sizing)
+            .after(super::wrapped_text::RelayoutPass::Draw)
             .before(TerminalSystems::SyncGrids),
     );
 }

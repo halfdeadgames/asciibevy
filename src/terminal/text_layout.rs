@@ -40,6 +40,35 @@ pub(super) const HYPHEN: char = '-';
 /// Two letters and the hyphen: the narrowest line that can hold a hyphenated piece.
 const MINIMUM_HYPHENATED_WIDTH: usize = 3;
 
+/// A soft hyphen: invisible, and a place where a line may break with a hyphen.
+const SOFT_HYPHEN: char = '\u{AD}';
+
+/// A zero-width space: invisible, and a place where a line may break without a hyphen.
+const ZERO_WIDTH_SPACE: char = '\u{200B}';
+
+/// Whether `glyph` takes no cell in a text layout and draws nothing: a soft hyphen or a
+/// zero-width space. Grid writes and [`WideCharacters::character_cells`] still count it as one
+/// cell, so only the layout and the wrapped-text drawing treat it this way.
+pub(super) const fn is_zero_cell_character(glyph: char) -> bool {
+    matches!(glyph, SOFT_HYPHEN | ZERO_WIDTH_SPACE)
+}
+
+/// The cells `glyph` takes in a layout counting wide characters as `wide_characters`.
+fn layout_cells(wide_characters: WideCharacters, glyph: char) -> usize {
+    if is_zero_cell_character(glyph) {
+        0
+    } else {
+        wide_characters.character_cells(glyph)
+    }
+}
+
+/// The cells `text` takes in a layout counting wide characters as `wide_characters`.
+fn layout_text_cells(wide_characters: WideCharacters, text: &str) -> usize {
+    text.chars()
+        .map(|glyph| layout_cells(wide_characters, glyph))
+        .sum()
+}
+
 /// Where a wrapped line may break.
 ///
 /// More modes may be added later, so match on it with a wildcard arm.
@@ -389,7 +418,7 @@ fn column_width(start_column: i32, end_column: i32) -> usize {
 }
 
 fn is_word_boundary(glyph: char) -> bool {
-    glyph == ' ' || glyph == '\n'
+    glyph == ' ' || glyph == '\n' || glyph == ZERO_WIDTH_SPACE
 }
 
 /// Whether the line content from `line_start` to `break_index`, plus `hyphen_cells`, fits `width`.
@@ -499,6 +528,13 @@ pub struct WrappedLine {
 /// - `'\n'` ends a line and is not drawn; `"\r\n"` counts as one newline. Spaces after a newline
 ///   are kept, so paragraph indents survive. Consecutive newlines give empty lines. A newline at
 ///   the very end adds no extra line. Empty text gives no lines.
+/// - A soft hyphen (`U+00AD`) and a zero-width space (`U+200B`) take no cell and draw nothing.
+///   Both are places where a line may break in [`BreakMode::Word`] and [`BreakMode::Hyphenate`],
+///   and a break there wins over an earlier space. A break at a soft hyphen needs a free cell for
+///   the hyphen and makes the line [`hyphenated`](WrappedLine::hyphenated); a break at a
+///   zero-width space adds no hyphen. A soft hyphen that is not used as a break draws nothing.
+///   Only this layout and the wrapped-text drawing treat them so: grid writes still put one cell.
+///   The index mapping skips them, so a column maps to the next drawn character.
 /// - Only the space `' '` breaks a word. Every other character is a glyph and takes one cell, or
 ///   two cells for a wide character when the rules say [`WideCharacters::TwoCells`]. A wide
 ///   character that does not fit the room left on a line starts the next line; if that leaves a
@@ -559,11 +595,15 @@ impl WrapLayout {
         self.glyphs.clear();
         self.glyphs.extend(text.char_indices());
         self.cells_before.clear();
-        if rules.wide_characters == WideCharacters::TwoCells {
+        let has_zero_cell_character = self
+            .glyphs
+            .iter()
+            .any(|&(_, glyph)| is_zero_cell_character(glyph));
+        if rules.wide_characters == WideCharacters::TwoCells || has_zero_cell_character {
             let mut total = 0;
             self.cells_before.push(total);
             for &(_, glyph) in &self.glyphs {
-                total += rules.wide_characters.character_cells(glyph);
+                total += layout_cells(rules.wide_characters, glyph);
                 self.cells_before.push(total);
             }
         }
@@ -603,7 +643,7 @@ impl WrapLayout {
                 continue;
             }
             let content = self.text.get(line.start..line.end).unwrap_or_default();
-            let mut cells = rules.wide_characters.text_cells(content);
+            let mut cells = layout_text_cells(rules.wide_characters, content);
             // The ellipsis or the hyphen takes the cell right after the content.
             if line.hyphenated || (self.truncated && number == last_line) {
                 cells += 1;
@@ -713,9 +753,7 @@ impl WrapLayout {
         }
         let line = self.lines.get(self.line_for(index, affinity))?;
         let clamped = index.clamp(line.start, line.end);
-        let cells = rules
-            .wide_characters
-            .text_cells(self.text.get(line.start..clamped)?);
+        let cells = layout_text_cells(rules.wide_characters, self.text.get(line.start..clamped)?);
         Some(column_after(line.start_column, cells))
     }
 
@@ -769,7 +807,8 @@ impl WrapLayout {
         let content = self.text.get(line.start..line.end)?;
         let mut covered = 0usize;
         for (offset, glyph) in content.char_indices() {
-            covered = covered.saturating_add(rules.wide_characters.character_cells(glyph));
+            // A zero-cell character adds nothing, so a column maps to the next drawn character.
+            covered = covered.saturating_add(layout_cells(rules.wide_characters, glyph));
             // A column on the second cell of a wide character maps to that character.
             if skip < covered {
                 return Some(line.start + offset);
@@ -844,6 +883,9 @@ impl WrapLayout {
         let width = column_width(start_column, end_column);
         let mut cells = 0;
         let mut last_space_break = None;
+        // The latest soft hyphen or zero-width space where a break fits: the index after it, and
+        // whether the line then ends in a hyphen.
+        let mut last_marked_break: Option<(usize, bool)> = None;
         let mut seen_glyph = false;
         let mut index = start;
         while let Some(&(_, glyph)) = self.glyphs.get(index) {
@@ -855,6 +897,18 @@ impl WrapLayout {
             let glyph_cells = self.cells_at(index);
             // An empty line takes any character, so a wide one on a 1-cell line cannot loop.
             if cells > 0 && cells + glyph_cells > width {
+                if rules.break_mode != BreakMode::Character
+                    && self.glyph_at(index) != ' '
+                    && let Some((marked_break, adds_hyphen)) = last_marked_break
+                    && last_space_break.is_none_or(|space| marked_break > space)
+                {
+                    self.push_line(start, marked_break, start_column, end_column, adds_hyphen);
+                    return if adds_hyphen {
+                        marked_break
+                    } else {
+                        self.skip_dropped_spaces(marked_break)
+                    };
+                }
                 if let Some(hyphen_break) =
                     self.find_hyphen_break(rules, start, index, width, word_cache)
                 {
@@ -872,6 +926,14 @@ impl WrapLayout {
                 seen_glyph = true;
             } else if seen_glyph && self.glyph_at(index - 1) != ' ' {
                 last_space_break = Some(index);
+            }
+            // A break needs some content before it, and a soft hyphen also room for its hyphen.
+            if cells > 0 {
+                match glyph {
+                    ZERO_WIDTH_SPACE => last_marked_break = Some((index + 1, false)),
+                    SOFT_HYPHEN if cells < width => last_marked_break = Some((index + 1, true)),
+                    _ => {}
+                }
             }
             index += 1;
             cells += glyph_cells;
@@ -1135,7 +1197,7 @@ impl WrapLayout {
         let mut used = 0usize;
         let mut kept = content.len();
         for (offset, glyph) in content.char_indices() {
-            used = used.saturating_add(wide_characters.character_cells(glyph));
+            used = used.saturating_add(layout_cells(wide_characters, glyph));
             if used > room {
                 kept = offset;
                 break;
@@ -2003,6 +2065,66 @@ mod tests {
         (0..layout.line_count())
             .filter_map(|line| layout.line(line).map(|laid_out| laid_out.hyphenated))
             .collect()
+    }
+
+    #[test]
+    fn a_soft_hyphen_is_a_break_point_that_adds_a_hyphen() {
+        let text = "abc\u{AD}defgh";
+        let rules = WrapRules::width(5);
+        let lines = wrap(text, &rules);
+        assert_eq!(lines[0].trim_end_matches('\u{AD}'), "abc", "{lines:?}");
+        assert_eq!(lines[1], "defgh");
+        assert_eq!(hyphenated_flags(text, &rules), [true, false]);
+    }
+
+    #[test]
+    fn an_unused_soft_hyphen_takes_no_cell_and_adds_no_hyphen() {
+        let text = "ab\u{AD}cd";
+        let rules = WrapRules::width(4);
+        assert_eq!(wrap(text, &rules), [text]);
+        assert_eq!(hyphenated_flags(text, &rules), [false]);
+        let layout = laid_out(text, &rules);
+        // The text positions after the soft hyphen sit one column further left than their index.
+        assert_eq!(
+            layout.column_of_index(text.len(), WrapAffinity::default()),
+            Some(4)
+        );
+        // Column 2 is the cell of `c`, which starts at byte 4 behind the 2-byte soft hyphen.
+        assert_eq!(layout.index_at(0, 2), Some(4));
+    }
+
+    #[test]
+    fn a_soft_hyphen_needs_room_for_its_hyphen() {
+        let text = "abc\u{AD}defg";
+        let rules = WrapRules::width(3);
+        let lines = wrap(text, &rules);
+        assert_eq!(lines[0].trim_end_matches('\u{AD}'), "abc", "{lines:?}");
+        assert_eq!(hyphenated_flags(text, &rules).first(), Some(&false));
+    }
+
+    #[test]
+    fn a_zero_width_space_breaks_without_a_hyphen() {
+        let text = "abc\u{200B}defgh";
+        let rules = WrapRules::width(5);
+        let lines = wrap(text, &rules);
+        assert_eq!(lines[0].trim_end_matches('\u{200B}'), "abc", "{lines:?}");
+        assert_eq!(lines[1], "defgh");
+        assert_eq!(hyphenated_flags(text, &rules), [false, false]);
+    }
+
+    #[test]
+    fn a_marked_break_after_the_last_space_wins_over_that_space() {
+        let rules = WrapRules::width(8);
+        let lines = wrap("ab cdef\u{200B}ghij", &rules);
+        assert_eq!(lines[0].trim_end_matches('\u{200B}'), "ab cdef");
+    }
+
+    #[test]
+    fn a_word_with_a_soft_hyphen_is_not_hyphenated_by_the_patterns() {
+        let text = "ab\u{AD}abab";
+        let lines = wrap(text, &hyphenating(3));
+        assert_eq!(lines[0], "ab\u{AD}", "{lines:?}");
+        assert_eq!(hyphenated_flags(text, &hyphenating(3)), [true, false]);
     }
 
     #[test]

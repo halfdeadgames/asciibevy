@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use bevy::{ecs::reflect::ReflectComponent, prelude::*};
 
-use super::{WrappedText, WrappedTextSystems};
+use super::{WrappedText, WrappedTextSystems, wrapped_text::RelayoutPass};
 use crate::save_support::SaveStateAppExt;
 
 /// Ordering label for the system that applies [`PagedText`]. It runs in `Update`, after
@@ -175,13 +175,16 @@ fn apply_paging(mut pages: Query<(&mut PagedText, &mut WrappedText)>) {
 
 /// Registers the paging system of [`PagedText`], and saves it.
 pub(super) fn add_paged_text_systems(app: &mut App) {
-    app.register_saved_component::<PagedText>().add_systems(
-        Update,
-        apply_paging
-            .in_set(PagedTextSystems)
-            .after(WrappedTextSystems::Layout)
-            .before(WrappedTextSystems::Draw),
-    );
+    app.register_saved_component::<PagedText>()
+        .add_systems(
+            Update,
+            apply_paging
+                .in_set(PagedTextSystems)
+                .after(WrappedTextSystems::Layout)
+                .before(WrappedTextSystems::Draw),
+        )
+        // Pages again a text that was wrapped again after a panel was sized in `PostUpdate`.
+        .add_systems(PostUpdate, apply_paging.in_set(RelayoutPass::Paging));
 }
 
 #[cfg(test)]
