@@ -15,7 +15,9 @@ use crate::save_support::SaveStateAppExt;
 ///
 /// When a `Terminal` is added, its entity also gets a [`GridStack`], a [`StackCellFont`] of the
 /// terminal's font, a [`TerminalGrid`] of the given size (every cell [`Cell::default`]), and a
-/// [`GridFont`] of the terminal's font. The [`GridFont`] component is the font that draws; the
+/// [`GridFont`] of the terminal's font. A size of more than
+/// [`MAXIMUM_GRID_CELLS`](super::MAXIMUM_GRID_CELLS) cells is shrunk to fit, with a warning. The
+/// [`GridFont`] component is the font that draws; the
 /// font given to [`new`](Self::new) only makes the first components. A component that is already
 /// on the entity stays as it is, so a caller may give its own [`GridFont`] or grid, and a
 /// savestate that puts the saved components back is not overwritten.

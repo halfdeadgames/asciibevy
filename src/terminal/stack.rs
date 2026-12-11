@@ -16,6 +16,7 @@ use super::{
     Cell, DirtyCells, GlyphFonts, GridFont, LayerPlacement, Panel, StackCellFont, TerminalGrid,
     TerminalSystems,
     font::{FontStatus, LoadedFont},
+    grid::{clamp_grid_size, should_warn_too_large},
 };
 
 /// The z distance between two neighboring layers of a stack. A power of two, so layer depths are
@@ -118,11 +119,22 @@ pub enum StackError {
         /// The layer the command named.
         layer: Entity,
     },
+    /// The entity the command was called on has no [`GridStack`], so its layers get no depth and
+    /// would draw on top of each other. The command still did its work; add `GridStack` to the
+    /// entity.
+    NotAStack {
+        /// The entity that is not a stack.
+        entity: Entity,
+    },
 }
 
 impl std::fmt::Display for StackError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NotAStack { entity } => write!(
+                formatter,
+                "{entity} is not a GridStack, so its layers get no depth order; add GridStack to it"
+            ),
             Self::NotALayer { stack, entity } => {
                 write!(formatter, "{entity} is not a grid layer of stack {stack}")
             }
@@ -158,6 +170,10 @@ impl std::error::Error for StackError {}
 /// stack) changes nothing and reports a [`StackError`] through Bevy's default error handler at
 /// `Severity::Warning`. To make such mistakes panic, for example in tests, call
 /// `app.set_error_handler(bevy::ecs::error::panic)`.
+///
+/// A command called on an entity without [`GridStack`] still does its work (a new layer is still
+/// attached), then reports [`StackError::NotAStack`], because the layers of such an entity get no
+/// depth order and draw on top of each other.
 ///
 /// There are no hide and show methods: set the layer's `Visibility` instead.
 pub trait GridStackCommands {
@@ -196,7 +212,8 @@ pub trait GridStackCommands {
     /// is for it and the child layers use the fills after it.
     /// Every cell of a resized layer is redrawn. The stack covers at most `pixel_size`: a size
     /// that is not a multiple of a layer's cell size leaves a strip on the right and bottom, and
-    /// a size under one cell gives a layer of 0 cells.
+    /// a size under one cell gives a layer of 0 cells. A layer that would get more than
+    /// [`MAXIMUM_GRID_CELLS`](super::MAXIMUM_GRID_CELLS) cells is shrunk to fit, with a warning.
     ///
     /// A layer whose font is unknown or failed to load keeps its old size and logs a warning; call
     /// this again once the font is fixed. A layer whose font is still loading
@@ -239,7 +256,10 @@ impl GridStackCommands for EntityCommands<'_> {
                 .get_entity_mut(stack)
                 .map_err(|_| StackError::StackDespawned { stack, layer })
                 .with_severity(Severity::Warning)?;
-            move_layer_in(&mut stack_mut, layer, to).with_severity(Severity::Warning)
+            let not_a_stack = require_stack(&stack_mut);
+            move_layer_in(&mut stack_mut, layer, to)
+                .and(not_a_stack)
+                .with_severity(Severity::Warning)
         });
         self
     }
@@ -251,7 +271,10 @@ impl GridStackCommands for EntityCommands<'_> {
                 .get_entity_mut(stack)
                 .map_err(|_| StackError::StackDespawned { stack, layer })
                 .with_severity(Severity::Warning)?;
-            remove_layer_in(&mut stack_mut, layer).with_severity(Severity::Warning)
+            let not_a_stack = require_stack(&stack_mut);
+            remove_layer_in(&mut stack_mut, layer)
+                .and(not_a_stack)
+                .with_severity(Severity::Warning)
         });
         self
     }
@@ -302,7 +325,14 @@ fn font_is_pending(world: &World, font: &GridFont) -> bool {
 /// Resizes the stack's layers as `request` says. A layer or stack font that is still loading is
 /// skipped without a warning, and the request stays on the stack to run again when the fonts
 /// finish.
-fn apply_stack_resize(stack: &mut EntityWorldMut, request: PendingStackResize) {
+///
+/// The layers are resized even when `stack` has no [`GridStack`]; that is reported afterwards as
+/// [`StackError::NotAStack`].
+fn apply_stack_resize(
+    stack: &mut EntityWorldMut,
+    request: PendingStackResize,
+) -> Result<(), StackError> {
+    let not_a_stack = require_stack(stack);
     let own_grid_count = usize::from(stack.contains::<TerminalGrid>());
     let layers = resized_entities(stack);
     let stack_font = stack.get::<StackCellFont>().map(|font| font.font().clone());
@@ -352,6 +382,7 @@ fn apply_stack_resize(stack: &mut EntityWorldMut, request: PendingStackResize) {
     } else {
         stack.remove::<PendingStackResize>();
     }
+    not_a_stack
 }
 
 /// Runs again every stack resize that was waiting for a font, after fonts finished loading.
@@ -364,7 +395,8 @@ pub(super) fn resume_stack_resizes(world: &mut World) {
         if let Ok(mut stack_mut) = world.get_entity_mut(stack)
             && let Some(request) = stack_mut.take::<PendingStackResize>()
         {
-            apply_stack_resize(&mut stack_mut, request);
+            // The first call already reported a missing GridStack; a retry would only repeat it.
+            let _already_reported = apply_stack_resize(&mut stack_mut, request);
         }
     }
 }
@@ -430,11 +462,26 @@ fn resize_layer_grids(
     pixel_size: UVec2,
     fills: &[Cell],
 ) {
+    // A caller may resize every frame, so a layer warns once until its size fits again.
+    let mut warned = std::mem::take(
+        &mut world
+            .get_resource_or_insert_with(OversizedLayerWarnings::default)
+            .0,
+    );
+    warned.retain(|&layer| world.get_entity(layer).is_ok());
     for (layer_index, &(layer, cell_size)) in layers.iter().enumerate() {
-        let Some(size) = cell_size.map(|cell_size| cells_for_pixel_size(cell_size, pixel_size))
+        let Some(wanted) = cell_size.map(|cell_size| cells_for_pixel_size(cell_size, pixel_size))
         else {
             continue;
         };
+        let size = clamp_grid_size(wanted);
+        if should_warn_too_large(&mut warned, layer, size == wanted) {
+            warn!(
+                "Layer {layer} would get {} by {} cells, which is too many, so it gets {} by {} \
+                 cells",
+                wanted.x, wanted.y, size.x, size.y
+            );
+        }
         let fill = fill_for_layer(fills, layer_index);
         if let Some(mut grid) = world.get_mut::<TerminalGrid>(layer) {
             grid.resize_shifted(size.x, size.y, IVec2::ZERO, fill);
@@ -443,7 +490,14 @@ fn resize_layer_grids(
             dirty_cells.mark_all();
         }
     }
+    world
+        .get_resource_or_insert_with(OversizedLayerWarnings::default)
+        .0 = warned;
 }
+
+/// The layers a stack resize already warned about for an oversized grid. Created on first use.
+#[derive(Resource, Default)]
+struct OversizedLayerWarnings(EntityHashSet);
 
 /// Spawns the layer now (so its entity can be returned) and queues its attachment.
 fn spawn_layer(
@@ -479,14 +533,25 @@ fn attach_layer(
             layer: layer_entity,
         });
     };
+    let not_a_stack = require_stack(&stack_mut);
     let top = stack_mut.get::<Children>().map_or(0, Children::len);
     let (position, outcome) = match child_slot(&stack_mut, layer_entity, at) {
         Ok(Some(position)) => (position, Ok(())),
-        Ok(None) => return Ok(()),
+        Ok(None) => return not_a_stack,
         Err(error) => (top, Err(error)),
     };
     stack_mut.insert_related::<ChildOf>(position, &[layer_entity]);
-    outcome
+    outcome.and(not_a_stack)
+}
+
+/// Reports [`StackError::NotAStack`] when `stack` has no [`GridStack`]. The commands do their work
+/// anyway and report this afterwards, so a layer that was spawned still ends up attached.
+fn require_stack(stack: &EntityWorldMut) -> Result<(), StackError> {
+    if stack.contains::<GridStack>() {
+        Ok(())
+    } else {
+        Err(StackError::NotAStack { entity: stack.id() })
+    }
 }
 
 /// Moves `layer` to `to` among the layers of `stack`. See [`GridStackCommands::move_layer`].
@@ -1310,6 +1375,75 @@ mod tests {
         assert_eq!(order(&app, stack), [layers[0], layers[1], layers[2], layer]);
     }
 
+    #[test]
+    fn attaching_a_layer_to_a_plain_entity_still_attaches_and_reports_not_a_stack() {
+        let mut app = App::new();
+        let plain = app.world_mut().spawn(Transform::default()).id();
+        let layer = app.world_mut().spawn(layer_bundle()).id();
+        let outcome = attach_layer(app.world_mut(), plain, layer, LayerPosition::Top);
+        assert_eq!(outcome, Err(StackError::NotAStack { entity: plain }));
+        assert_eq!(order(&app, plain), [layer]);
+        let message = StackError::NotAStack { entity: plain }.to_string();
+        assert!(message.contains("GridStack"), "{message}");
+    }
+
+    #[test]
+    fn a_real_stack_attaches_without_a_report() {
+        let (mut app, stack) = test_app();
+        let layer = app.world_mut().spawn(layer_bundle()).id();
+        let outcome = attach_layer(app.world_mut(), stack, layer, LayerPosition::Top);
+        assert_eq!(outcome, Ok(()));
+    }
+
+    #[test]
+    fn a_resize_of_a_plain_entity_reports_not_a_stack_and_a_stack_reports_nothing() {
+        let mut app = App::new();
+        let plain = app.world_mut().spawn(Transform::default()).id();
+        let stack = app.world_mut().spawn(GridStack).id();
+        let request = || PendingStackResize::Pixels {
+            pixel_size: UVec2::new(16, 16),
+            fills: Vec::new(),
+        };
+        let mut plain_mut = app.world_mut().entity_mut(plain);
+        assert_eq!(
+            apply_stack_resize(&mut plain_mut, request()),
+            Err(StackError::NotAStack { entity: plain })
+        );
+        let mut stack_mut = app.world_mut().entity_mut(stack);
+        assert_eq!(apply_stack_resize(&mut stack_mut, request()), Ok(()));
+    }
+
+    #[test]
+    fn the_stack_commands_report_not_a_stack_through_the_error_handler_and_still_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use bevy::ecs::error::{BevyError, ErrorContext};
+
+        static REPORTS: AtomicUsize = AtomicUsize::new(0);
+        fn count_not_a_stack(error: BevyError, _context: ErrorContext) {
+            if matches!(
+                error.downcast_ref::<StackError>(),
+                Some(StackError::NotAStack { .. })
+            ) {
+                REPORTS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let mut app = App::new();
+        app.set_error_handler(count_not_a_stack);
+        let plain = app.world_mut().spawn(Transform::default()).id();
+        let first = app.world_mut().spawn((layer_bundle(), ChildOf(plain))).id();
+        let second = app.world_mut().spawn((layer_bundle(), ChildOf(plain))).id();
+        app.world_mut()
+            .commands()
+            .entity(plain)
+            .move_layer(first, LayerPosition::Top)
+            .remove_layer(second);
+        app.world_mut().flush();
+        assert_eq!(REPORTS.load(Ordering::SeqCst), 2);
+        assert_eq!(order(&app, plain), [first]);
+    }
+
     fn fill_with(glyph: char) -> Cell {
         Cell::new(glyph, Color::WHITE, Color::BLACK)
     }
@@ -1438,6 +1572,33 @@ mod tests {
         resume_stack_resizes(app.world_mut());
 
         assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(8, 8)));
+    }
+
+    #[test]
+    fn an_oversized_resize_is_clamped_and_remembered_once_until_the_size_fits_again() {
+        let (mut app, stack) = test_app();
+        let layer = push(&mut app, stack);
+        let cell_sizes = [(layer, Some(UVec2::ONE))];
+        let warned = |app: &App| {
+            app.world()
+                .resource::<OversizedLayerWarnings>()
+                .0
+                .contains(&layer)
+        };
+        // No cells are held (width 0), so this is cheap, but the height is over the maximum.
+        let oversized = UVec2::new(0, u32::MAX);
+        for _ in 0..2 {
+            resize_layer_grids(app.world_mut(), &cell_sizes, oversized, &[]);
+            assert_eq!(size_of_layer(&app, layer), Some(UVec2::new(0, 16_777_216)));
+            assert!(warned(&app), "the layer stays remembered, so it warns once");
+        }
+        resize_layer_grids(app.world_mut(), &cell_sizes, UVec2::new(2, 2), &[]);
+        assert!(!warned(&app), "a fitting size forgets the layer");
+        resize_layer_grids(app.world_mut(), &cell_sizes, oversized, &[]);
+        assert!(warned(&app), "a later overflow is remembered again");
+        app.world_mut().entity_mut(layer).despawn();
+        resize_layer_grids(app.world_mut(), &[], UVec2::ONE, &[]);
+        assert!(!warned(&app), "a despawned layer is forgotten");
     }
 
     #[test]

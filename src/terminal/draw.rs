@@ -579,7 +579,17 @@ pub trait DrawTarget: sealed::Sealed + HasWideCharacters {
         }
         for position in visible_cells(rectangle, self.width(), self.height()) {
             if let Some(cell) = self.get(position).copied() {
-                self.set(position, dim_cell(cell, amount));
+                // Setting a lead that keeps its pair already dimmed the continuation; dimming it
+                // again would darken that half twice. A continuation whose lead lies left of the
+                // rectangle is not covered that way, so it is dimmed here.
+                let lead_was_dimmed = cell.width() == CellWidth::WideContinuation
+                    && position.x > rectangle.x
+                    && self
+                        .get(position - IVec2::X)
+                        .is_some_and(|lead| lead.width() == CellWidth::WideLead);
+                if !lead_was_dimmed {
+                    self.set(position, dim_cell(cell, amount));
+                }
             }
         }
     }

@@ -13,7 +13,11 @@ use bevy::{
 
 use super::{
     Cell, CellPaint, CellRectangle, DrawTarget, GridCellSize, GridStack, GridWriter,
-    TerminalSystems, cell_layout::StackCellUnits, panel::PanelSystems,
+    TerminalSystems,
+    cell_layout::StackCellUnits,
+    grid::{clamp_grid_size, should_warn_too_large},
+    panel::PanelSystems,
+    panel_placement::StackAreas,
 };
 use crate::save_support::SaveStateAppExt;
 
@@ -95,13 +99,18 @@ pub struct DropShadowQueue(Vec<(CellRectangle, DropShadowStyle)>);
 /// ```ignore
 /// commands.entity(screen).push_layer((
 ///     DropShadowLayer,
-///     TerminalGrid::from(GridCanvas::new(76, 40, Cell::new(' ', Color::WHITE, Color::NONE))),
+///     TerminalGrid::from(GridCanvas::new(0, 0, Cell::TRANSPARENT)),
 ///     GridFont::SAIKSISTT_8X8,
 /// ));
 /// ```
 ///
-/// The grid is sized in the layer's own cells, so 8 by 8 pixel cells under a 16 by 16 pixel unit
-/// need twice the columns and rows of the stack. A shadow's thickness counts the layer's cells, so
+/// The library sizes the layer's grid to the stack's area in the layer's own cells, so 8 by 8 pixel
+/// cells under a 16 by 16 pixel unit get twice the columns and rows of the stack, and the grid
+/// follows the stack when it grows or shrinks (the cells that fit both sizes stay, new cells are
+/// see-through). The stack's area is a terminal's base grid, else the size its `FitToWindow`
+/// fitted, else the first layer that is not a panel or a shadow layer. Give the layer a grid of any
+/// size, such as the empty one above; it is resized to match. A shadow's thickness counts the
+/// layer's cells, so
 /// its depth is the font's cell size times the thickness. Draw with [`DropShadowWriter`]. The layer
 /// ignores the pointer, so clicks go through it to the layers below. When the stack's cell is not
 /// a whole multiple of the layer's cell in both axes (a coarser font is refused), or the layer is
@@ -467,8 +476,7 @@ impl DropShadowWriterItem<'_, '_> {
         if !self.queue.0.is_empty() {
             self.queue.0.clear();
         }
-        self.grid
-            .clear(Cell::new(SHADOW_GLYPH, Color::WHITE, Color::NONE));
+        self.grid.clear(transparent_shadow_cell());
     }
 }
 
@@ -500,6 +508,60 @@ fn draw_queued_shadows(mut layers: Query<(GridWriter, &DropShadowRatio, &mut Dro
         }
         for (rectangle, style) in std::mem::take(&mut queue.0) {
             paint_shadow(&mut grid, ratio, rectangle, style);
+        }
+    }
+}
+
+/// The see-through cell that shadow layers are cleared and sized with.
+fn transparent_shadow_cell() -> Cell {
+    Cell::new(SHADOW_GLYPH, Color::WHITE, Color::NONE)
+}
+
+/// What the shadow sizing system reads and writes: a shadow layer's grid, its cell size, and its
+/// stack. Without `GridStack` so it never touches a terminal's base grid.
+type ShadowLayerData = (Entity, GridWriter, &'static GridCellSize, &'static ChildOf);
+
+/// Sizes the grid of every [`DropShadowLayer`] to its stack's area in the layer's own cells, with
+/// see-through new cells, so shadows reach every cell of a stack that grew. A stack whose area or
+/// whose fonts are not known yet is skipped and tried again next frame; a cell size that does not
+/// divide the stack's unit is warned about by [`update_shadow_ratios`]. A size over
+/// [`MAXIMUM_GRID_CELLS`](super::MAXIMUM_GRID_CELLS) is shrunk, with one warning per layer.
+fn size_shadow_layers(
+    mut layers: Query<ShadowLayerData, (With<DropShadowLayer>, Without<GridStack>)>,
+    areas: StackAreas,
+    units: StackCellUnits,
+    mut warned: Local<EntityHashSet>,
+) {
+    warned.retain(|&layer| layers.contains(layer));
+    for (layer, mut grid, cell_size, child_of) in &mut layers {
+        // A parent that is not a stack is reported once by `update_shadow_ratios`.
+        let Ok(Some(area)) = areas.area_of(Some(child_of.parent())) else {
+            continue;
+        };
+        let Some((fine_cell_size, stack_unit)) = cell_size.get().zip(units.layer_unit(layer))
+        else {
+            continue;
+        };
+        let Ok(one_stack_cell) =
+            CellRectangle::new(0, 0, 1, 1).in_finer_cells(stack_unit, fine_cell_size)
+        else {
+            continue;
+        };
+        let ratio = one_stack_cell.size();
+        let wanted = UVec2::new(
+            area.x.saturating_mul(ratio.x),
+            area.y.saturating_mul(ratio.y),
+        );
+        let size = clamp_grid_size(wanted);
+        if should_warn_too_large(&mut warned, layer, size == wanted) {
+            warn!(
+                "Shadow layer {layer} would need {} by {} cells, which is too many, so it is {} by \
+                 {} cells",
+                wanted.x, wanted.y, size.x, size.y
+            );
+        }
+        if grid.width() != size.x || grid.height() != size.y {
+            grid.resize(size.x, size.y, transparent_shadow_cell());
         }
     }
 }
@@ -554,17 +616,22 @@ fn update_shadow_ratios(
 }
 
 /// Saves [`DropShadowLayer`], rebuilds [`DropShadowRatio`] and [`DropShadowQueue`], and registers the systems
-/// that keep the ratio current and draw waiting shadows. They run in `PostUpdate`, after the cell
-/// sizes refresh and the frame's changes to fonts and layers.
+/// that size the shadow grids, keep the ratio current, and draw waiting shadows. They run in
+/// `PostUpdate`, after the panels are sized (so after the window fit and the cell sizes) and before
+/// the grids are synced.
 pub(super) fn add_shadow_systems(app: &mut App) {
     app.register_saved_component::<DropShadowLayer>()
         .register_rebuilt_component::<DropShadowRatio>()
         .register_rebuilt_component::<DropShadowQueue>()
         .add_systems(
             PostUpdate,
-            (update_shadow_ratios, draw_queued_shadows)
+            (
+                size_shadow_layers,
+                update_shadow_ratios,
+                draw_queued_shadows,
+            )
                 .chain()
-                .after(PanelSystems::Bounds)
+                .after(PanelSystems::Sizing)
                 .before(TerminalSystems::SyncGrids),
         );
 }
@@ -668,6 +735,60 @@ mod tests {
         let shadow = spawn_shadow(&mut app, stack, FINE_CELL);
         app.update();
         (app, shadow)
+    }
+
+    fn grid_size_of(app: &App, layer: Entity) -> UVec2 {
+        let grid = app
+            .world()
+            .get::<TerminalGrid>(layer)
+            .expect("the layer has a grid");
+        UVec2::new(grid.width(), grid.height())
+    }
+
+    #[test]
+    fn the_shadow_grid_is_sized_to_the_stack_area_and_follows_it_when_it_grows() {
+        let mut app = App::new();
+        app.init_resource::<GlyphFonts>().add_systems(
+            PostUpdate,
+            (
+                size_shadow_layers,
+                update_shadow_ratios,
+                draw_queued_shadows,
+            )
+                .chain(),
+        );
+        let stack = app.world_mut().spawn(GridStack).id();
+        let bottom = spawn_bottom(&mut app, stack, STACK_UNIT);
+        let shadow = spawn_shadow(&mut app, stack, FINE_CELL);
+        app.update();
+        assert_eq!(grid_size_of(&app, shadow), UVec2::new(4, 4));
+        assert_eq!(cell_of(&app, shadow, IVec2::new(3, 3)), Some(transparent()));
+
+        app.world_mut()
+            .entity_mut(bottom)
+            .insert(TerminalGrid::from(GridCanvas::new(6, 3, Cell::default())));
+        app.update();
+        assert_eq!(grid_size_of(&app, shadow), UVec2::new(12, 6));
+        assert_eq!(
+            cell_of(&app, shadow, IVec2::new(11, 5)),
+            Some(transparent())
+        );
+
+        app.world_mut()
+            .run_system_once(|mut shadow: Single<DropShadowWriter>| {
+                shadow.drop_shadow(CellRectangle::new(3, 1, 2, 1), DropShadowStyle::default());
+            })
+            .expect("the drawing system runs");
+        let reaches_new_columns = (4..12).any(|x| {
+            (0..6).any(|y| {
+                cell_of(&app, shadow, IVec2::new(x, y))
+                    .is_some_and(|cell| cell.background() != Color::NONE)
+            })
+        });
+        assert!(
+            reaches_new_columns,
+            "no shadow cell in the columns the stack gained"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ use bevy::{
 };
 
 use super::{
-    Cell, GridStackCommands, Panel, PanelPlacement,
+    Cell, GridStackCommands, Panel, PanelPlacement, PanelSystems, TerminalSystems,
     cell_layout::StackCellUnits,
     pixel_fit::{fractional_scale_below_one, largest_whole_scale},
 };
@@ -477,13 +477,22 @@ pub(super) fn fit_stacks_to_window(
 /// Saves [`FitToWindow`], rebuilds the fit state, and registers the fitting system.
 pub(super) fn add_window_fit_systems(app: &mut App) {
     app.register_saved_component::<FitToWindow>()
-        .register_rebuilt_component::<FitState>()
-        .add_systems(
-            PostUpdate,
-            fit_stacks_to_window
-                .after(CameraUpdateSystems)
-                .before(TransformSystems::Propagate),
-        );
+        .register_rebuilt_component::<FitState>();
+    add_fit_system(app);
+}
+
+/// Registers the fitting system with its order.
+fn add_fit_system(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        fit_stacks_to_window
+            .after(CameraUpdateSystems)
+            .before(TransformSystems::Propagate)
+            // The resize commands it queues must be applied before panels are sized and the grids
+            // are synced, or a filling stack shows its old size for a frame.
+            .before(PanelSystems::Sizing)
+            .before(TerminalSystems::SyncGrids),
+    );
 }
 
 #[cfg(test)]
@@ -646,6 +655,57 @@ mod tests {
         assert_eq!(
             *app.world().get::<Transform>(orphan).unwrap(),
             Transform::default()
+        );
+    }
+
+    #[derive(Resource, Default)]
+    struct SizeSeenAtSync(Vec<UVec2>);
+
+    #[test]
+    fn a_filling_stacks_grid_has_the_new_cell_count_when_the_grids_sync_in_the_same_update() {
+        let mut app = App::new();
+        app.init_resource::<GlyphFonts>()
+            .init_resource::<SizeSeenAtSync>()
+            .configure_sets(
+                PostUpdate,
+                TerminalSystems::SyncGrids.after(PanelSystems::Sizing),
+            );
+        add_fit_system(&mut app);
+        app.add_systems(
+            PostUpdate,
+            (
+                (|| {}).in_set(PanelSystems::Sizing),
+                (|grids: Query<&TerminalGrid>, mut seen: ResMut<SizeSeenAtSync>| {
+                    seen.0 = grids
+                        .iter()
+                        .map(|grid| UVec2::new(grid.width(), grid.height()))
+                        .collect();
+                })
+                .in_set(TerminalSystems::SyncGrids),
+            ),
+        );
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_for_test(GridFont::SAIKSISTT_16X16, UNIT);
+        let camera = spawn_camera(app.world_mut(), UVec2::new(1280, 720));
+        let fills: [Cell; 0] = [];
+        spawn_stack(
+            app.world_mut(),
+            FitToWindow::new(UVec2::new(8, 8)).filling(&fills),
+        );
+        app.update();
+        assert_eq!(
+            app.world().resource::<SizeSeenAtSync>().0,
+            [UVec2::new(16, 9); 2]
+        );
+
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(camera_view(UVec2::new(1700, 720)));
+        app.update();
+        assert_eq!(
+            app.world().resource::<SizeSeenAtSync>().0,
+            [UVec2::new(21, 9); 2]
         );
     }
 

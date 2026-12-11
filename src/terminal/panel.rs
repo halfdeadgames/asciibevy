@@ -18,6 +18,7 @@ use super::{
     StackCellFont, TerminalGrid, TerminalSystems,
     cell_layout::StackCellUnits,
     font::LoadedFont,
+    grid::{clamp_grid_size, should_warn_too_large},
     stack::{cells_for_pixel_size, place_stack_layers},
 };
 use crate::save_support::SaveStateAppExt;
@@ -57,7 +58,8 @@ pub enum PanelSystems {
     /// Cell sizes are refreshed from the fonts, and the bounds of every layer in an
     /// [`InPanel`](super::InPanel) are synced to its panel's rectangle.
     Bounds,
-    /// Panel layers follow their rectangles and their grids are sized to cover them.
+    /// Panel layers follow their rectangles and their grids are sized to cover them. The window
+    /// fit (`FitToWindow`) runs before it, so a stack resized by the fit is sized first.
     Sizing,
 }
 
@@ -305,11 +307,21 @@ fn edge_positions(width: u32, height: u32) -> Vec<IVec2> {
 }
 
 /// Blanks the cells of a frame drawn for a grid of `old_size` that are not on an edge of the
-/// current grid, when they still hold that frame's glyphs.
-fn blank_old_frame(panel: &Panel, writer: &mut GridWriterItem, old_size: UVec2) {
+/// current grid (or, when `keep_current_edges` is false, every cell of that frame), when they still
+/// hold that frame's glyphs.
+fn blank_old_frame(
+    panel: &Panel,
+    writer: &mut GridWriterItem,
+    old_size: UVec2,
+    keep_current_edges: bool,
+) {
     let mut old_frame = GridCanvas::new(old_size.x, old_size.y, Cell::BLANK);
     draw_panel_frame(Some(panel), &mut old_frame);
-    let new_edges = edge_positions(writer.width(), writer.height());
+    let new_edges = if keep_current_edges {
+        edge_positions(writer.width(), writer.height())
+    } else {
+        Vec::new()
+    };
     for position in edge_positions(old_size.x, old_size.y) {
         if new_edges.contains(&position) {
             continue;
@@ -336,22 +348,32 @@ type FramedPanelFilter = (
 ///
 /// When a framed panel grew or shrank since its frame was drawn, the old frame cells that are now
 /// inside are blanked with the panel's blank first (only those that still show the old frame's
-/// glyph), so a static grid is not left with stray lines.
+/// glyph), so a static grid is not left with stray lines. When a frame is removed, its cells that
+/// still show the frame's glyph are blanked the same way.
 fn draw_panel_frames(
     mut panels: Query<(Entity, &Panel, GridWriter), FramedPanelFilter>,
     existing: Query<Entity, With<Panel>>,
-    mut drawn_sizes: Local<EntityHashMap<UVec2>>,
+    mut drawn_frames: Local<EntityHashMap<(UVec2, LineStyle)>>,
 ) {
-    drawn_sizes.retain(|&entity, _| existing.contains(entity));
+    drawn_frames.retain(|&entity, _| existing.contains(entity));
     for (entity, panel, mut writer) in &mut panels {
-        if panel.frame().is_none() || writer.width() == 0 || writer.height() == 0 {
+        let Some(style) = panel.frame() else {
+            // The frame was removed: blank every cell of it that still shows its glyph.
+            if let Some((old_size, old_style)) = drawn_frames.remove(&entity) {
+                let mut old_panel = *panel;
+                old_panel.set_frame(Some(old_style));
+                blank_old_frame(&old_panel, &mut writer, old_size, false);
+            }
+            continue;
+        };
+        if writer.width() == 0 || writer.height() == 0 {
             continue;
         }
         let size = UVec2::new(writer.width(), writer.height());
-        if let Some(old_size) = drawn_sizes.insert(entity, size)
+        if let Some((old_size, _)) = drawn_frames.insert(entity, (size, style))
             && old_size != size
         {
-            blank_old_frame(panel, &mut writer, old_size);
+            blank_old_frame(panel, &mut writer, old_size, true);
         }
         let edges = edge_positions(writer.width(), writer.height());
         let mut scratch = GridCanvas::new(writer.width(), writer.height(), Cell::BLANK)
@@ -423,6 +445,14 @@ type PanelLayerData = (
     Option<&'static mut super::PendingFills>,
 );
 
+/// The layers `size_panel_layers` already warned about, for a conflicting blank and for a size over
+/// the grid maximum.
+#[derive(Default)]
+pub(super) struct SizingWarnings {
+    blank: EntityHashSet,
+    too_large: EntityHashSet,
+}
+
 /// Sizes the grid of every panel layer to its rectangle, and gives a layer without a font the
 /// stack's. A layer whose cell sizes are not known yet is left alone and tried again next frame; it
 /// warns once when a font will never load.
@@ -433,10 +463,13 @@ pub(super) fn size_panel_layers(
     fonts: Res<GlyphFonts>,
     mut commands: Commands,
     mut warned: Local<EntityHashSet>,
-    mut blank_warned: Local<EntityHashSet>,
+    mut size_warnings: Local<SizingWarnings>,
 ) {
     warned.retain(|&layer| layers.contains(layer));
-    blank_warned.retain(|&layer| layers.contains(layer));
+    size_warnings.blank.retain(|&layer| layers.contains(layer));
+    size_warnings
+        .too_large
+        .retain(|&layer| layers.contains(layer));
     for (layer, panel, mut grid, mut dirty_cells, own_font, parent, map_view, mut pending) in
         &mut layers
     {
@@ -493,14 +526,23 @@ pub(super) fn size_panel_layers(
         let conflicting =
             map_view.is_some() && panel.blank() != Cell::BLANK && panel.blank() != blank;
         if conflicting {
-            if blank_warned.insert(layer) {
+            if size_warnings.blank.insert(layer) {
                 warn!(
                     "Panel layer {layer} has a MapView, so the blank of the MapView is used and \
                      the blank of the Panel is ignored; set the blank on the MapView only"
                 );
             }
         } else {
-            blank_warned.remove(&layer);
+            size_warnings.blank.remove(&layer);
+        }
+        let wanted = size;
+        size = clamp_grid_size(wanted);
+        if should_warn_too_large(&mut size_warnings.too_large, layer, size == wanted) {
+            warn!(
+                "Panel layer {layer} would need {} by {} cells, which is too many, so it is {} by \
+                 {} cells",
+                wanted.x, wanted.y, size.x, size.y
+            );
         }
         if size.x != grid.width() || size.y != grid.height() {
             grid.resize_shifted(size.x, size.y, IVec2::ZERO, blank);
@@ -972,6 +1014,23 @@ mod tests {
         assert_eq!(glyph_at(&app, layer, 7, 1), Some('│'));
         assert_eq!(glyph_at(&app, layer, 3, 4), Some('─'));
         assert_eq!(glyph_at(&app, layer, 7, 4), Some('┘'));
+    }
+
+    #[test]
+    fn removing_a_frame_blanks_the_frame_cells() {
+        let (mut app, layer) = framed_panel_app(());
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some('┌'));
+        app.world_mut()
+            .get_mut::<Panel>(layer)
+            .expect("the layer has a panel")
+            .set_frame(None);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(glyph_at(&app, layer, 0, 0), Some(' '));
+        assert_eq!(glyph_at(&app, layer, 3, 0), Some(' '));
+        assert_eq!(glyph_at(&app, layer, 5, 3), Some(' '));
+        assert_eq!(glyph_at(&app, layer, 0, 2), Some(' '));
     }
 
     #[test]

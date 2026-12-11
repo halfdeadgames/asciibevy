@@ -95,6 +95,7 @@ pub use glyph_sheet::{
     CharacterOrder, DotShape, GlyphColors, GlyphSheetAppExt, GlyphSheetLayout, GlyphSheetSource,
 };
 pub(crate) use grid::DirtyCells;
+pub use grid::MAXIMUM_GRID_CELLS;
 pub use grid::{Cell, GlyphTint, GridCanvas, GridError, GridWriter, GridWriterItem, TerminalGrid};
 pub use grid_glyph::{GridCell, GridGlyph, GridSlide, GridSlideFinished};
 pub use grid_glyph_effects::{

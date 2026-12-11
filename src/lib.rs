@@ -74,7 +74,7 @@
 //!
 //! # Errors
 //!
-//! Three rules decide how a bad value is handled:
+//! These rules decide how a bad value is handled:
 //! - A bad input value is rejected with a `Result` when something is built, such as
 //!   [`TypewriterReveal::new`].
 //! - A position off the grid is skipped silently, because clipping is a drawing feature: text, boxes,
@@ -82,6 +82,9 @@
 //! - A caller that needs to know whether a position was on the grid uses `set_checked` (on
 //!   [`DrawTarget`], [`GridCanvas`], [`GridWriter`] items, and map view writers), which returns
 //!   [`GridError::OutsideGrid`] for a position off the grid.
+//! - A grid of more than [`MAXIMUM_GRID_CELLS`] cells is shrunk to fit with a warning by `new` and
+//!   `resize`; `try_new` and `try_resize` return [`GridError::TooLarge`] instead. Fallible
+//!   versions of a call are named with a `try_` prefix (`try_new`, `try_resize`).
 //!
 //! # Resizing, scrolling, and clearing
 //!
@@ -345,7 +348,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 107 names with the `save_state` feature (the `Saved` marker is one of them) and 106
+/// It holds 108 names with the `save_state` feature (the `Saved` marker is one of them) and 107
 /// without: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
@@ -368,7 +371,7 @@ pub mod prelude {
     pub use crate::{
         BarDirection, Cell, CellPaint, CellRectangle, CellStyle, DrawTarget, DropShadowLayer,
         DropShadowWriter, GridCanvas, GridError, GridWriter, GridWriterItem, LineStyle,
-        TerminalGrid, WideCharacters,
+        MAXIMUM_GRID_CELLS, TerminalGrid, WideCharacters,
     };
 
     // Layout

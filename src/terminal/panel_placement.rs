@@ -16,7 +16,8 @@ use bevy::{
 };
 
 use super::{
-    CellRectangle, GridCellSize, GridStack, Panel, PanelSystems, StackCellUnits, TerminalGrid,
+    CellRectangle, DropShadowLayer, GridCellSize, GridStack, Panel, PanelSystems, StackCellUnits,
+    TerminalGrid,
     stack::cells_for_pixel_size,
     window_fit::{FitState, fit_stacks_to_window},
 };
@@ -421,7 +422,7 @@ fn dependency_depth(entity: Entity, sources: &EntityHashMap<Entity>) -> Option<u
 
 /// Why a placement could not be resolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlacementProblem {
+pub(super) enum PlacementProblem {
     /// The layer is not a child of a stack.
     NotInStack,
     /// The panel the placement reads does not exist or has no `Panel`.
@@ -457,19 +458,23 @@ type StackAreaData = (
 
 /// Finds the size of a stack in stack cells.
 #[derive(SystemParam)]
-struct StackAreas<'w, 's> {
+pub(super) struct StackAreas<'w, 's> {
     units: StackCellUnits<'w, 's>,
     stacks: Query<'w, 's, StackAreaData, With<GridStack>>,
-    /// Plain grid layers only: a panel's own grid is sized from its rectangle, so reading it for
-    /// the stack's size would feed the placement back into itself.
-    layers: Query<'w, 's, (&'static TerminalGrid, &'static GridCellSize), Without<Panel>>,
+    /// Plain grid layers only: a panel's own grid is sized from its rectangle, and a drop shadow
+    /// layer's from the stack's size, so reading either for the stack's size would feed back into
+    /// itself.
+    layers: Query<'w, 's, (&'static TerminalGrid, &'static GridCellSize), PlainLayerFilter>,
 }
+
+/// Layers that are neither a panel nor a drop shadow layer.
+type PlainLayerFilter = (Without<Panel>, Without<DropShadowLayer>);
 
 impl StackAreas<'_, '_> {
     /// The size of `stack` in stack cells: a terminal's base grid, else the size its
-    /// `FitToWindow` fitted, else the first layer that is not a panel. `Ok(None)` while that is not
-    /// known yet, including a stack whose only layers are panels.
-    fn area_of(&self, stack: Option<Entity>) -> Result<Option<UVec2>, PlacementProblem> {
+    /// `FitToWindow` fitted, else the first layer that is not a panel or a drop shadow layer.
+    /// `Ok(None)` while that is not known yet, including a stack whose only layers are panels.
+    pub(super) fn area_of(&self, stack: Option<Entity>) -> Result<Option<UVec2>, PlacementProblem> {
         let stack = stack.ok_or(PlacementProblem::NotInStack)?;
         let (own_grid, own_size, fit, children) = self
             .stacks

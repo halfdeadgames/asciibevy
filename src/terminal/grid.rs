@@ -229,11 +229,83 @@ impl Cell {
     }
 }
 
-/// Why a checked write to a grid did not happen.
+/// The most cells one grid may hold: 16,777,216, which is 4096 columns by 4096 rows. It is a
+/// `u64` so that comparing it with `width * height` of two `u32` sides never overflows.
 ///
-/// Only [`set_checked`](GridCanvas::set_checked) reports this. Every other drawing call skips
-/// positions off the grid without a word, because clipping is a drawing feature. See the "Errors"
-/// section of the crate docs.
+/// A grid also may not be wider or taller than this many cells on one side, even when the other
+/// side is 0 and it would hold no cells at all.
+///
+/// [`GridCanvas::try_new`] and the `try_resize` calls refuse a bigger grid with
+/// [`GridError::TooLarge`]. [`GridCanvas::new`] and the plain `resize` calls shrink the size to fit
+/// (each side to at most this many, then the height to what still fits next to the width) and log
+/// a warning.
+pub const MAXIMUM_GRID_CELLS: u64 = 16_777_216;
+
+/// Whether a grid of `width` by `height` cells is within [`MAXIMUM_GRID_CELLS`], on each side and
+/// in total.
+///
+/// # Errors
+/// Returns [`GridError::TooLarge`] when it is not.
+pub(super) fn check_grid_size(width: u32, height: u32) -> Result<(), GridError> {
+    if u64::from(width) > MAXIMUM_GRID_CELLS
+        || u64::from(height) > MAXIMUM_GRID_CELLS
+        || u64::from(width) * u64::from(height) > MAXIMUM_GRID_CELLS
+    {
+        Err(GridError::TooLarge {
+            size: UVec2::new(width, height),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// The size itself when it is within [`MAXIMUM_GRID_CELLS`], else the width cut to the maximum and
+/// then the height cut to what still fits. Never logs; the callers that repeat warn once.
+pub(super) fn clamp_grid_size(size: UVec2) -> UVec2 {
+    if check_grid_size(size.x, size.y).is_ok() {
+        return size;
+    }
+    let maximum_side = u32::try_from(MAXIMUM_GRID_CELLS).unwrap_or(u32::MAX);
+    let width = size.x.min(maximum_side);
+    let fitting_height =
+        u32::try_from(MAXIMUM_GRID_CELLS / u64::from(width.max(1))).unwrap_or(u32::MAX);
+    UVec2::new(width, size.y.min(fitting_height))
+}
+
+/// Whether a system that repeats should warn now that it found `entity`'s size too large or fitting
+/// (`fits`). It warns once per overflow: the entity leaves `warned` when its size fits again, so a
+/// later overflow warns again.
+pub(super) fn should_warn_too_large(
+    warned: &mut bevy::ecs::entity::EntityHashSet,
+    entity: Entity,
+    fits: bool,
+) -> bool {
+    if fits {
+        warned.remove(&entity);
+        false
+    } else {
+        warned.insert(entity)
+    }
+}
+
+/// [`clamp_grid_size`] that logs a warning when it had to change the size.
+pub(super) fn clamp_grid_size_with_warning(size: UVec2) -> UVec2 {
+    let clamped = clamp_grid_size(size);
+    if clamped != size {
+        warn!(
+            "A grid of {} by {} cells is too large (at most {MAXIMUM_GRID_CELLS} cells), so it is \
+             {} by {} cells",
+            size.x, size.y, clamped.x, clamped.y
+        );
+    }
+    clamped
+}
+
+/// Why a checked write to a grid did not happen, or why a grid could not be made that big.
+///
+/// [`set_checked`](GridCanvas::set_checked) reports `OutsideGrid`, and the `try_` size calls report
+/// `TooLarge`. Every other drawing call skips positions off the grid without a word, because
+/// clipping is a drawing feature. See the "Errors" section of the crate docs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GridError {
@@ -248,11 +320,25 @@ pub enum GridError {
         /// The size of the grid in cells: width in x and height in y.
         size: UVec2,
     },
+    /// The asked-for size holds more than [`MAXIMUM_GRID_CELLS`] cells, or one side alone is
+    /// longer than that (a 0 by 4,000,000,000 grid holds no cells but is refused too), so no grid
+    /// was built or resized. Only the `try_` constructors and resizers report this; `GridCanvas::new` and the
+    /// plain `resize` calls shrink the size to fit and log a warning instead.
+    TooLarge {
+        /// The size that was asked for: width in x and height in y.
+        size: UVec2,
+    },
 }
 
 impl std::fmt::Display for GridError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::TooLarge { size } => write!(
+                formatter,
+                "a grid of {} by {} cells is too large: at most {MAXIMUM_GRID_CELLS} cells are \
+                 allowed",
+                size.x, size.y
+            ),
             Self::OutsideGrid { position, size } => write!(
                 formatter,
                 "cell {},{} is outside the grid, which is {} by {} cells",
@@ -508,7 +594,13 @@ fn clear_split_wide_pairs(cells: &mut [Cell], width: usize) {
 }
 
 impl TerminalGrid {
+    /// A grid of `width` by `height` cells, shrunk with a warning when it would hold more than
+    /// [`MAXIMUM_GRID_CELLS`].
     pub(super) fn new(width: u32, height: u32, fill: Cell) -> Self {
+        let UVec2 {
+            x: width,
+            y: height,
+        } = clamp_grid_size_with_warning(UVec2::new(width, height));
         let cell_count = width as usize * height as usize;
         Self {
             width,
@@ -739,8 +831,8 @@ impl TerminalGrid {
     /// A cell's width can only come from the grid, so a width on the passed `cell` shows that it
     /// was read from this grid and is being written back, usually after a recolor or a move:
     /// - A continuation (a space) written over a stored continuation changes that cell only.
-    /// - A lead with the same glyph written over a stored lead changes that cell only, so the
-    ///   continuation is not touched twice.
+    /// - A lead with the same glyph written over a stored lead keeps the pair, and the
+    ///   continuation takes the new lead's colors, style, and effect.
     /// - Any other passed width is ignored and the full rule applies.
     fn plan_wide_edit(&self, planned: &mut PlannedEdit, index: usize, current: Cell, cell: &Cell) {
         let row_length = self.width as usize;
@@ -768,6 +860,13 @@ impl TerminalGrid {
         };
         if keeps_pair {
             planned.push(index, *cell);
+            if cell.width() == CellWidth::WideLead {
+                // The continuation shows the lead's colors, style, and effect, so it follows.
+                planned.push(
+                    index + 1,
+                    cell.with_glyph(' ').with_width(CellWidth::WideContinuation),
+                );
+            }
             return;
         }
         let cell = &cell.with_width(CellWidth::Single);
@@ -841,8 +940,13 @@ impl TerminalGrid {
     /// Changes the size to `width` by `height`, moving the old cell at `x`, `y` to
     /// `x + shift.x`, `y + shift.y`. Old cells that land outside the new size are dropped, and
     /// every new cell nothing moved onto gets `fill`. A wide pair that the new size or the shift
-    /// cuts in two leaves a blank single cell where its other half was.
+    /// cuts in two leaves a blank single cell where its other half was. A size over
+    /// [`MAXIMUM_GRID_CELLS`] is shrunk with a warning.
     pub(super) fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
+        let UVec2 {
+            x: width,
+            y: height,
+        } = clamp_grid_size_with_warning(UVec2::new(width, height));
         let fill = fill.with_width(CellWidth::Single);
         let mut cells = vec![fill; width as usize * height as usize];
         let columns = overlap_range(self.width, width, shift.x);
@@ -987,10 +1091,26 @@ pub struct GridCanvas {
 
 impl GridCanvas {
     /// Creates a canvas of `width` by `height` cells, all set to `fill`.
+    ///
+    /// A size of more than [`MAXIMUM_GRID_CELLS`] cells is shrunk to fit (the width first, then
+    /// the height) and a warning is logged. Use [`try_new`](Self::try_new) to get an error instead.
     pub fn new(width: u32, height: u32, fill: Cell) -> Self {
         Self {
             grid: TerminalGrid::new(width, height, fill),
         }
+    }
+
+    /// Like [`new`](Self::new), but refuses a size of more than [`MAXIMUM_GRID_CELLS`] cells.
+    ///
+    /// ```ignore
+    /// let canvas = GridCanvas::try_new(columns_from_file, rows_from_file, Cell::default())?;
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`GridError::TooLarge`] with the asked-for size when it holds too many cells.
+    pub fn try_new(width: u32, height: u32, fill: Cell) -> Result<Self, GridError> {
+        check_grid_size(width, height)?;
+        Ok(Self::new(width, height, fill))
     }
 
     /// The same canvas with another [`WideCharacters`] mode, which its grid keeps for life. Call it
@@ -1033,7 +1153,8 @@ impl GridCanvas {
     ///
     /// On a canvas with [`WideCharacters::TwoCells`], a two-column glyph also overwrites the cell
     /// to its right, and in the last column it is stored as one cell. Writing either half of a
-    /// wide pair clears the other half.
+    /// wide pair clears the other half. Writing back a lead read from the grid, with the same glyph
+    /// and new colors, style, or effect, keeps the pair and gives the continuation those too.
     pub fn set(&mut self, position: IVec2, cell: Cell) -> bool {
         self.grid.set(position, cell)
     }
@@ -1103,8 +1224,10 @@ impl GridCanvas {
     }
 
     /// Changes the size to `width` by `height`, keeping the top-left corner. Cells outside the new
-    /// size are dropped and new cells get `fill`. Any size is accepted, including 0. Every cell is
-    /// redrawn.
+    /// size are dropped and new cells get `fill`. Any size up to [`MAXIMUM_GRID_CELLS`] cells is
+    /// accepted, including 0; a bigger one is shrunk to fit (the width first, then the height) with
+    /// a warning. Every cell is redrawn. Use [`try_resize`](Self::try_resize) to get an error
+    /// instead.
     pub fn resize(&mut self, width: u32, height: u32, fill: Cell) {
         self.grid.resize_shifted(width, height, IVec2::ZERO, fill);
     }
@@ -1112,9 +1235,38 @@ impl GridCanvas {
     /// Like [`resize`](Self::resize), but the old cell at `x`, `y` moves to `x + shift.x`,
     /// `y + shift.y` in the new size: a positive `x` moves contents right, a positive `y` down.
     /// Moved cells outside the new size are dropped, and new cells get `fill`. Growing by 2
-    /// columns at the left uses `shift` `IVec2::new(2, 0)`. Every cell is redrawn.
+    /// columns at the left uses `shift` `IVec2::new(2, 0)`. Every cell is redrawn. A size over
+    /// [`MAXIMUM_GRID_CELLS`] is shrunk with a warning, as for `resize`.
     pub fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
         self.grid.resize_shifted(width, height, shift, fill);
+    }
+
+    /// Like [`resize`](Self::resize), but refuses a size of more than [`MAXIMUM_GRID_CELLS`] cells
+    /// and leaves the canvas as it was.
+    ///
+    /// # Errors
+    /// Returns [`GridError::TooLarge`] with the asked-for size when it holds too many cells.
+    pub fn try_resize(&mut self, width: u32, height: u32, fill: Cell) -> Result<(), GridError> {
+        check_grid_size(width, height)?;
+        self.resize(width, height, fill);
+        Ok(())
+    }
+
+    /// Like [`resize_shifted`](Self::resize_shifted), but refuses a size of more than
+    /// [`MAXIMUM_GRID_CELLS`] cells and leaves the canvas as it was.
+    ///
+    /// # Errors
+    /// Returns [`GridError::TooLarge`] with the asked-for size when it holds too many cells.
+    pub fn try_resize_shifted(
+        &mut self,
+        width: u32,
+        height: u32,
+        shift: IVec2,
+        fill: Cell,
+    ) -> Result<(), GridError> {
+        check_grid_size(width, height)?;
+        self.resize_shifted(width, height, shift, fill);
+        Ok(())
     }
 
     /// Whether wide characters take two cells on this canvas, as set with
@@ -1362,8 +1514,10 @@ impl GridWriterItem<'_, '_> {
     }
 
     /// Changes the size to `width` by `height`, keeping the top-left corner. Cells outside the new
-    /// size are dropped and new cells get `fill`. Any size is accepted, including 0. Every cell is
-    /// redrawn.
+    /// size are dropped and new cells get `fill`. Any size up to [`MAXIMUM_GRID_CELLS`] cells is
+    /// accepted, including 0; a bigger one is shrunk to fit (the width first, then the height) with
+    /// a warning. Every cell is redrawn. Use [`try_resize`](Self::try_resize) to get an error
+    /// instead.
     pub fn resize(&mut self, width: u32, height: u32, fill: Cell) {
         self.resize_shifted(width, height, IVec2::ZERO, fill);
     }
@@ -1371,10 +1525,39 @@ impl GridWriterItem<'_, '_> {
     /// Like [`resize`](Self::resize), but the old cell at `x`, `y` moves to `x + shift.x`,
     /// `y + shift.y` in the new size: a positive `x` moves contents right, a positive `y` down.
     /// Moved cells outside the new size are dropped, and new cells get `fill`. Growing by 2
-    /// columns at the left uses `shift` `IVec2::new(2, 0)`. Every cell is redrawn.
+    /// columns at the left uses `shift` `IVec2::new(2, 0)`. Every cell is redrawn. A size over
+    /// [`MAXIMUM_GRID_CELLS`] is shrunk with a warning, as for `resize`.
     pub fn resize_shifted(&mut self, width: u32, height: u32, shift: IVec2, fill: Cell) {
         self.grid.resize_shifted(width, height, shift, fill);
         self.dirty_cells.mark_all();
+    }
+
+    /// Like [`resize`](Self::resize), but refuses a size of more than [`MAXIMUM_GRID_CELLS`] cells
+    /// and leaves the grid as it was.
+    ///
+    /// # Errors
+    /// Returns [`GridError::TooLarge`] with the asked-for size when it holds too many cells.
+    pub fn try_resize(&mut self, width: u32, height: u32, fill: Cell) -> Result<(), GridError> {
+        check_grid_size(width, height)?;
+        self.resize(width, height, fill);
+        Ok(())
+    }
+
+    /// Like [`resize_shifted`](Self::resize_shifted), but refuses a size of more than
+    /// [`MAXIMUM_GRID_CELLS`] cells and leaves the grid as it was.
+    ///
+    /// # Errors
+    /// Returns [`GridError::TooLarge`] with the asked-for size when it holds too many cells.
+    pub fn try_resize_shifted(
+        &mut self,
+        width: u32,
+        height: u32,
+        shift: IVec2,
+        fill: Cell,
+    ) -> Result<(), GridError> {
+        check_grid_size(width, height)?;
+        self.resize_shifted(width, height, shift, fill);
+        Ok(())
     }
 
     /// Whether wide characters take two cells on this grid. The text writers use it to count
@@ -1521,6 +1704,117 @@ mod tests {
             canvas.resize_shifted(3, 2, shift, fill_cell());
             assert_eq!(rows_of(&canvas), ["...", "..."], "{shift}");
         }
+    }
+
+    #[test]
+    fn a_size_over_the_maximum_is_clamped_width_first_without_allocating() {
+        assert_eq!(MAXIMUM_GRID_CELLS, 4096 * 4096);
+        let maximum = UVec2::new(4096, 4096);
+        assert_eq!(clamp_grid_size(maximum), maximum);
+        let wide = UVec2::new(16_777_216, 1);
+        assert_eq!(clamp_grid_size(UVec2::new(u32::MAX, 2)), wide);
+        assert_eq!(clamp_grid_size(UVec2::new(u32::MAX, u32::MAX)), wide);
+        assert_eq!(
+            clamp_grid_size(UVec2::new(8192, 8192)),
+            UVec2::new(8192, 2048)
+        );
+        assert_eq!(
+            clamp_grid_size(UVec2::new(5, u32::MAX)),
+            UVec2::new(5, 3_355_443)
+        );
+        // A side over the maximum is cut even when the other side is 0, so no cells are held.
+        assert_eq!(
+            clamp_grid_size(UVec2::new(0, u32::MAX)),
+            UVec2::new(0, 16_777_216)
+        );
+        assert_eq!(
+            clamp_grid_size(UVec2::new(u32::MAX, 0)),
+            UVec2::new(16_777_216, 0)
+        );
+        assert!(check_grid_size(0, u32::MAX).is_err());
+        assert!(GridCanvas::try_new(0, u32::MAX, fill_cell()).is_err());
+        let mut canvas = GridCanvas::new(0, u32::MAX, fill_cell());
+        assert_eq!((canvas.width(), canvas.height()), (0, 16_777_216));
+        assert!(canvas.try_resize(u32::MAX, 0, fill_cell()).is_err());
+        canvas.resize(u32::MAX, 0, fill_cell());
+        assert_eq!((canvas.width(), canvas.height()), (16_777_216, 0));
+
+        let mut warned = bevy::ecs::entity::EntityHashSet::default();
+        let entity = Entity::PLACEHOLDER;
+        assert!(should_warn_too_large(&mut warned, entity, false));
+        assert!(!should_warn_too_large(&mut warned, entity, false));
+        assert!(!should_warn_too_large(&mut warned, entity, true));
+        assert!(should_warn_too_large(&mut warned, entity, false));
+        for size in [UVec2::new(u32::MAX, 2), UVec2::new(4097, 4096)] {
+            let clamped = clamp_grid_size(size);
+            assert!(u64::from(clamped.x) * u64::from(clamped.y) <= MAXIMUM_GRID_CELLS);
+        }
+    }
+
+    #[test]
+    fn try_new_and_try_resize_refuse_a_size_over_the_maximum() {
+        let too_large = GridError::TooLarge {
+            size: UVec2::new(u32::MAX, 2),
+        };
+        assert!(matches!(
+            GridCanvas::try_new(u32::MAX, 2, fill_cell()),
+            Err(error) if error == too_large
+        ));
+        assert!(GridCanvas::try_new(4097, 4096, fill_cell()).is_err());
+        let ok = GridCanvas::try_new(3, 2, fill_cell()).expect("a small grid is fine");
+        assert_eq!((ok.width(), ok.height()), (3, 2));
+
+        let mut canvas = letter_canvas();
+        assert_eq!(canvas.try_resize(u32::MAX, 2, fill_cell()), Err(too_large));
+        assert_eq!(
+            canvas.try_resize_shifted(u32::MAX, 2, IVec2::ONE, fill_cell()),
+            Err(too_large)
+        );
+        assert_eq!(
+            rows_of(&canvas),
+            ["abc", "def"],
+            "a refusal changes nothing"
+        );
+        assert_eq!(canvas.try_resize(4, 3, fill_cell()), Ok(()));
+        assert_eq!(rows_of(&canvas), ["abc.", "def.", "...."]);
+        assert_eq!(
+            canvas.try_resize_shifted(4, 4, IVec2::new(0, 1), fill_cell()),
+            Ok(())
+        );
+        assert_eq!(rows_of(&canvas), ["....", "abc.", "def.", "...."]);
+    }
+
+    #[test]
+    fn the_too_large_error_names_the_size_and_the_maximum() {
+        let message = GridError::TooLarge {
+            size: UVec2::new(5000, 5000),
+        }
+        .to_string();
+        assert!(message.contains("5000 by 5000"), "{message}");
+        assert!(message.contains("16777216"), "{message}");
+    }
+
+    #[test]
+    fn writer_try_resize_refuses_a_size_over_the_maximum_and_leaves_the_grid() {
+        let mut world = World::new();
+        let entity = spawn_clean_grid(&mut world, 3, 2);
+        world
+            .run_system_once(|mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    assert!(writer.try_resize(u32::MAX, 2, fill_cell()).is_err());
+                    assert!(
+                        writer
+                            .try_resize_shifted(u32::MAX, 2, IVec2::ZERO, fill_cell())
+                            .is_err()
+                    );
+                    assert_eq!((writer.width(), writer.height()), (3, 2));
+                    assert_eq!(writer.try_resize(2, 2, fill_cell()), Ok(()));
+                }
+            })
+            .expect("system runs");
+        assert_eq!(pending_of(&world, entity), PendingCells::All);
+        let grid = world.get::<TerminalGrid>(entity).expect("grid exists");
+        assert_eq!((grid.width(), grid.height()), (2, 2));
     }
 
     #[test]
@@ -2258,6 +2552,37 @@ mod tests {
             glyph_and_width(canvas, x + 1),
             (' ', CellWidth::WideContinuation)
         );
+    }
+
+    #[test]
+    fn setting_a_read_lead_with_new_colors_recolors_the_continuation() {
+        let mut canvas = wide_canvas(4);
+        let green = Color::srgb(0.0, 1.0, 0.0);
+        canvas.set(IVec2::ZERO, Cell::new('中', RED, BLUE));
+        let lead = canvas_cell(&canvas, 0);
+        assert_eq!(lead.width(), CellWidth::WideLead);
+        canvas.set(
+            IVec2::ZERO,
+            lead.with_foreground(green).with_background(RED),
+        );
+        assert_pair_at_glyph(&canvas, 0, '中');
+        assert_eq!(canvas_cell(&canvas, 1).foreground(), green);
+        assert_eq!(canvas_cell(&canvas, 1).background(), RED);
+    }
+
+    #[test]
+    fn dimming_from_the_continuation_column_dims_that_half_once() {
+        use super::super::draw::{CellRectangle, DrawTarget};
+
+        let mut canvas = wide_canvas(4);
+        canvas.set(IVec2::new(1, 0), wide_cell());
+        canvas.set(IVec2::new(3, 0), Cell::new('a', RED, BLUE));
+        canvas.dim_rectangle(CellRectangle::new(2, 0, 2, 1), 0.5);
+        assert_pair_at(&canvas, 1);
+        let single = canvas_cell(&canvas, 3);
+        assert_eq!(canvas_cell(&canvas, 2).foreground(), single.foreground());
+        assert_eq!(canvas_cell(&canvas, 2).background(), single.background());
+        assert_ne!(canvas_cell(&canvas, 1).foreground(), single.foreground());
     }
 
     #[test]
