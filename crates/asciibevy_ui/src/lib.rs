@@ -8,8 +8,10 @@
 //! - [`ListView`] holds the selection and scroll position of a list longer than its window.
 //! - [`TextCaret`] holds the caret and scroll position of a one-line text field.
 //! - [`Focus`], [`Focusable`], [`WidgetDisabled`], [`FocusGained`], [`FocusLost`],
-//!   [`FocusSystems`], and [`WidgetLook`] are the pieces for widgets that take the keys: who has
-//!   focus, Tab order, and how a widget looks.
+//!   [`FocusSystems`], [`WidgetLook`], [`WidgetLookSystems`], [`PointerHeld`], [`WidgetTheme`], and
+//!   [`ValueChanged`] are
+//!   the pieces for widgets that take the keys: who has focus, Tab order, how a widget looks, the
+//!   colors for each look, and the event a widget sends when the user changes its value.
 //!
 //! One import gives you these names and the whole `asciibevy` prelude, and `AsciibevyUiPlugin`
 //! goes next to `TerminalPlugin`:
@@ -48,7 +50,7 @@ use bevy::prelude::*;
 
 pub use focus::{Focus, FocusGained, FocusLost, FocusSystems, Focusable, WidgetDisabled};
 pub use list_view::ListView;
-pub use looks::WidgetLook;
+pub use looks::{PointerHeld, ValueChanged, WidgetLook, WidgetLookSystems, WidgetTheme};
 pub use popup::Popup;
 pub use text_caret::TextCaret;
 pub use text_log::TextLog;
@@ -64,6 +66,7 @@ pub struct AsciibevyUiPlugin;
 impl Plugin for AsciibevyUiPlugin {
     fn build(&self, app: &mut App) {
         focus::add_focus_support(app);
+        looks::add_looks_support(app);
         list_view::add_list_view_support(app);
         text_log::add_text_log_support(app);
         popup::add_popup_support(app);
@@ -76,7 +79,8 @@ pub mod prelude {
     pub use asciibevy::prelude::*;
 
     pub use crate::{
-        AsciibevyUiPlugin, Focus, FocusGained, FocusLost, FocusSystems, Focusable, ListView, Popup,
-        TextCaret, TextLog, WidgetDisabled, WidgetLook,
+        AsciibevyUiPlugin, Focus, FocusGained, FocusLost, FocusSystems, Focusable, ListView,
+        PointerHeld, Popup, TextCaret, TextLog, ValueChanged, WidgetDisabled, WidgetLook,
+        WidgetLookSystems, WidgetTheme,
     };
 }
