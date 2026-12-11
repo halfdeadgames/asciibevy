@@ -7,6 +7,9 @@
 //! - [`TextLog`] is a roguelike message log, newest message at the bottom.
 //! - [`ListView`] holds the selection and scroll position of a list longer than its window.
 //! - [`TextCaret`] holds the caret and scroll position of a one-line text field.
+//! - [`Focus`], [`Focusable`], [`WidgetDisabled`], [`FocusGained`], [`FocusLost`],
+//!   [`FocusSystems`], and [`WidgetLook`] are the pieces for widgets that take the keys: who has
+//!   focus, Tab order, and how a widget looks.
 //!
 //! One import gives you these names and the whole `asciibevy` prelude, and `AsciibevyUiPlugin`
 //! goes next to `TerminalPlugin`:
@@ -33,7 +36,9 @@
 //!
 //! The names are also available flat at the crate root, such as `asciibevy_ui::Popup`.
 
+mod focus;
 mod list_view;
+mod looks;
 mod popup;
 mod save_support;
 mod text_caret;
@@ -41,7 +46,9 @@ mod text_log;
 
 use bevy::prelude::*;
 
+pub use focus::{Focus, FocusGained, FocusLost, FocusSystems, Focusable, WidgetDisabled};
 pub use list_view::ListView;
+pub use looks::WidgetLook;
 pub use popup::Popup;
 pub use text_caret::TextCaret;
 pub use text_log::TextLog;
@@ -56,6 +63,7 @@ pub struct AsciibevyUiPlugin;
 
 impl Plugin for AsciibevyUiPlugin {
     fn build(&self, app: &mut App) {
+        focus::add_focus_support(app);
         list_view::add_list_view_support(app);
         text_log::add_text_log_support(app);
         popup::add_popup_support(app);
@@ -67,5 +75,8 @@ impl Plugin for AsciibevyUiPlugin {
 pub mod prelude {
     pub use asciibevy::prelude::*;
 
-    pub use crate::{AsciibevyUiPlugin, ListView, Popup, TextCaret, TextLog};
+    pub use crate::{
+        AsciibevyUiPlugin, Focus, FocusGained, FocusLost, FocusSystems, Focusable, ListView, Popup,
+        TextCaret, TextLog, WidgetDisabled, WidgetLook,
+    };
 }

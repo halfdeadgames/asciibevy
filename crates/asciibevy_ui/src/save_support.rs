@@ -20,6 +20,9 @@ pub(crate) trait SaveStateAppExt {
     /// Would mark component `ComponentType` as rebuilt after a load; does nothing without the
     /// feature.
     fn register_rebuilt_component<ComponentType>(&mut self) -> &mut Self;
+
+    /// Would save resource `ResourceType`; does nothing without the feature.
+    fn register_saved_resource<ResourceType>(&mut self) -> &mut Self;
 }
 
 #[cfg(not(feature = "save_state"))]
@@ -29,6 +32,10 @@ impl SaveStateAppExt for App {
     }
 
     fn register_rebuilt_component<ComponentType>(&mut self) -> &mut Self {
+        self
+    }
+
+    fn register_saved_resource<ResourceType>(&mut self) -> &mut Self {
         self
     }
 }
