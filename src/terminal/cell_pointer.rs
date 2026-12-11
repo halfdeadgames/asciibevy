@@ -1,6 +1,6 @@
 //! Pointer events in cells: [`CellPressed`], [`CellClicked`], [`CellDragEnd`],
-//! [`CellDragCancelled`], and [`CellScrolled`] say which cell of a layer the pointer acted on, and
-//! [`HoveredCell`] says which cell it rests on.
+//! [`CellDragCancelled`], [`CellReleased`], and [`CellScrolled`] say which cell of a layer the
+//! pointer acted on, and [`HoveredCell`] says which cell it rests on.
 //!
 //! They are built on Bevy's own pointer events, so they follow the same hit rule as the picking
 //! backend (see the picking module): a layer that is not hit, an [`OverlayLayer`], and a point
@@ -22,6 +22,10 @@
 //!   always differ;
 //! - released anywhere else (off the layer, in a clipped part, or on another layer):
 //!   [`CellDragCancelled`].
+//!
+//! After that event, every gesture ends with [`CellReleased`] on the same layer, so a caller can
+//! clear a pressed look in one place. A canceled pointer sends [`CellReleased`] too, with no other
+//! end event before it.
 
 use std::collections::HashMap;
 
@@ -130,6 +134,35 @@ pub struct CellDragCancelled {
     pub button: PointerButton,
 }
 
+/// A press on the layer ended, however it ended. It is triggered on the layer entity.
+///
+/// Every [`CellPressed`] is followed by exactly one `CellReleased`, after the gesture's own end
+/// event ([`CellClicked`], [`CellDragEnd`], or [`CellDragCancelled`]). A canceled pointer sends it
+/// with no other end event before it. `cell` is the cell the button went down on, even when it
+/// came up on another cell. A layer despawned while it was pressed gets no `CellReleased`.
+///
+/// One gap is known: when Bevy never delivers a release (the window loses focus, say), the end is
+/// only reported when the same pointer and button next press on a grid layer, and then
+/// `CellReleased` for the old press comes just before the new [`CellPressed`].
+///
+/// ```ignore
+/// fn release_hold(release: On<CellReleased>, mut commands: Commands) {
+///     commands.entity(release.layer).try_remove::<Held>();
+/// }
+/// ```
+#[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellReleased {
+    /// The layer that was pressed. This is the event's target.
+    #[event_target]
+    pub layer: Entity,
+    /// The cell the button went down on, recorded at the press.
+    pub cell: IVec2,
+    /// The pointer that pressed: the mouse or a touch.
+    pub pointer: PointerId,
+    /// The button that was held. A touch counts as the primary button.
+    pub button: PointerButton,
+}
+
 /// The cell each held button went down on, until its gesture ends. Input state, not saved.
 #[derive(Resource, Default, Debug)]
 pub(super) struct CellPressStarts(HashMap<(PointerId, PointerButton), (Entity, IVec2)>);
@@ -215,9 +248,19 @@ fn trigger_pressed(
         return;
     }
     if layers.contains(on.entity) {
-        // A press that is not on a cell must not leave an older start behind, and a start whose
-        // layer was despawned can never end.
-        starts.0.remove(&(on.pointer.id, on.button));
+        // An older start for this button never got its release from Bevy: end it now, so a press
+        // that is not on a cell does not leave it behind. Starts whose layer was despawned can
+        // never end, so they are dropped without a release.
+        if let Some((old_layer, old_cell)) = starts.0.remove(&(on.pointer.id, on.button))
+            && layers.contains(old_layer)
+        {
+            commands.trigger(CellReleased {
+                layer: old_layer,
+                cell: old_cell,
+                pointer: on.pointer.id,
+                button: on.button,
+            });
+        }
         starts.0.retain(|_, (layer, _)| layers.contains(*layer));
     }
     if let Some(cell) = event_cell(&pointer, &layers, on.entity, &on.hit) {
@@ -262,6 +305,12 @@ fn trigger_clicked(
         pointer: on.pointer.id,
         button: on.button,
     });
+    commands.trigger(CellReleased {
+        layer,
+        cell: start_cell,
+        pointer: on.pointer.id,
+        button: on.button,
+    });
 }
 
 /// Ends a gesture that a click did not end: the release was on another cell, or off the layer.
@@ -283,6 +332,15 @@ fn trigger_drag_end(
         return;
     };
     if layer != on.entity {
+        // The start is gone, so the gesture ended: the stored layer is still owed its release.
+        if layers.contains(layer) {
+            commands.trigger(CellReleased {
+                layer,
+                cell: start_cell,
+                pointer: on.pointer.id,
+                button: on.button,
+            });
+        }
         return;
     }
     let end_cell = hovered
@@ -311,11 +369,44 @@ fn trigger_drag_end(
             button: on.button,
         }),
     }
+    commands.trigger(CellReleased {
+        layer,
+        cell: start_cell,
+        pointer: on.pointer.id,
+        button: on.button,
+    });
 }
 
-/// A canceled pointer drops its gestures: no end event follows.
-fn forget_canceled_presses(on: On<PointerCancel>, mut starts: ResMut<CellPressStarts>) {
-    starts.0.retain(|(pointer, _), _| *pointer != on.pointer.id);
+/// A canceled pointer ends its gestures with no other end event: each start that is still held
+/// gets a [`CellReleased`] on its layer, when that layer still exists.
+///
+/// Bevy sends the cancel to every hovered entity, so this runs several times for one cancel; only
+/// the first run finds starts, and each start is reported once.
+fn forget_canceled_presses(
+    on: On<PointerCancel>,
+    layers: Query<(), With<TerminalGrid>>,
+    mut starts: ResMut<CellPressStarts>,
+    mut commands: Commands,
+) {
+    let canceled: Vec<_> = starts
+        .0
+        .keys()
+        .filter(|(pointer, _)| *pointer == on.pointer.id)
+        .copied()
+        .collect();
+    for key in canceled {
+        let Some((layer, cell)) = starts.0.remove(&key) else {
+            continue;
+        };
+        if layers.contains(layer) {
+            commands.trigger(CellReleased {
+                layer,
+                cell,
+                pointer: key.0,
+                button: key.1,
+            });
+        }
+    }
 }
 
 fn trigger_scrolled(
@@ -449,6 +540,7 @@ mod tests {
         Clicked(IVec2),
         DragEnd { start: IVec2, end: IVec2 },
         Cancelled(IVec2),
+        Released(IVec2),
         Scrolled(IVec2),
     }
 
@@ -484,6 +576,9 @@ mod tests {
                 heard.0.push(HeardEvent::Cancelled(cancelled.start_cell));
             },
         );
+        world.add_observer(|released: On<CellReleased>, mut heard: ResMut<Heard>| {
+            heard.0.push(HeardEvent::Released(released.cell));
+        });
         world.add_observer(|scrolled: On<CellScrolled>, mut heard: ResMut<Heard>| {
             heard.0.push(HeardEvent::Scrolled(scrolled.cell));
         });
@@ -585,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn a_press_and_click_without_a_drag_give_pressed_then_clicked() {
+    fn a_press_and_click_without_a_drag_give_pressed_clicked_and_released() {
         let mut world = world_with_observers();
         let layer = board(&mut world);
         press(&mut world, layer, 2, 1);
@@ -594,13 +689,14 @@ mod tests {
             heard(&world),
             [
                 HeardEvent::Pressed(IVec2::new(2, 1)),
-                HeardEvent::Clicked(IVec2::new(2, 1))
+                HeardEvent::Clicked(IVec2::new(2, 1)),
+                HeardEvent::Released(IVec2::new(2, 1))
             ]
         );
     }
 
     #[test]
-    fn a_drag_released_on_another_cell_gives_only_a_drag_end() {
+    fn a_drag_released_on_another_cell_gives_a_drag_end_then_a_release() {
         let mut world = world_with_observers();
         let layer = board(&mut world);
         press(&mut world, layer, 0, 0);
@@ -615,13 +711,14 @@ mod tests {
                 HeardEvent::DragEnd {
                     start: IVec2::new(0, 0),
                     end: IVec2::new(3, 2)
-                }
+                },
+                HeardEvent::Released(IVec2::new(0, 0))
             ]
         );
     }
 
     #[test]
-    fn a_drag_released_on_the_press_cell_gives_only_a_click() {
+    fn a_drag_released_on_the_press_cell_gives_a_click_then_a_release() {
         let mut world = world_with_observers();
         let layer = board(&mut world);
         press(&mut world, layer, 1, 1);
@@ -633,13 +730,14 @@ mod tests {
             heard(&world),
             [
                 HeardEvent::Pressed(IVec2::new(1, 1)),
-                HeardEvent::Clicked(IVec2::new(1, 1))
+                HeardEvent::Clicked(IVec2::new(1, 1)),
+                HeardEvent::Released(IVec2::new(1, 1))
             ]
         );
     }
 
     #[test]
-    fn a_drag_released_off_the_layer_gives_only_a_cancel() {
+    fn a_drag_released_off_the_layer_gives_a_cancel_then_a_release() {
         let mut world = world_with_observers();
         let layer = board(&mut world);
         press(&mut world, layer, 1, 1);
@@ -650,24 +748,90 @@ mod tests {
             heard(&world),
             [
                 HeardEvent::Pressed(IVec2::new(1, 1)),
-                HeardEvent::Cancelled(IVec2::new(1, 1))
+                HeardEvent::Cancelled(IVec2::new(1, 1)),
+                HeardEvent::Released(IVec2::new(1, 1))
             ]
         );
     }
 
-    #[test]
-    fn a_canceled_pointer_ends_no_gesture() {
-        let mut world = world_with_observers();
-        let layer = board(&mut world);
-        press(&mut world, layer, 1, 1);
+    fn cancel(world: &mut World, layer: Entity) {
         world.trigger(PointerCancel {
             entity: layer,
             pointer: pointer(),
             hit: hit_at(1, 1),
         });
         world.flush();
+    }
+
+    #[test]
+    fn a_canceled_pointer_releases_once_and_ends_no_other_gesture() {
+        let mut world = world_with_observers();
+        let layer = board(&mut world);
+        press(&mut world, layer, 1, 1);
+        cancel(&mut world, layer);
+        cancel(&mut world, layer);
         hover(&mut world, None);
         drag_end(&mut world, layer);
+        assert_eq!(
+            heard(&world),
+            [
+                HeardEvent::Pressed(IVec2::new(1, 1)),
+                HeardEvent::Released(IVec2::new(1, 1))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_press_without_a_release_releases_the_old_press_first() {
+        let mut world = world_with_observers();
+        let layer = board(&mut world);
+        press(&mut world, layer, 0, 0);
+        press(&mut world, layer, 2, 1);
+        assert_eq!(
+            heard(&world),
+            [
+                HeardEvent::Pressed(IVec2::new(0, 0)),
+                HeardEvent::Released(IVec2::new(0, 0)),
+                HeardEvent::Pressed(IVec2::new(2, 1))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_press_on_a_despawned_layer_sends_no_release_on_cancel() {
+        let mut world = world_with_observers();
+        let layer = board(&mut world);
+        let other = board(&mut world);
+        press(&mut world, layer, 1, 1);
+        world.despawn(layer);
+        cancel(&mut world, other);
+        assert_eq!(heard(&world), [HeardEvent::Pressed(IVec2::new(1, 1))]);
+    }
+
+    #[test]
+    fn a_drag_end_sent_to_another_layer_still_releases_the_pressed_layer() {
+        let mut world = world_with_observers();
+        let pressed_layer = board(&mut world);
+        let other_layer = board(&mut world);
+        press(&mut world, pressed_layer, 1, 1);
+        drag_end(&mut world, other_layer);
+        assert_eq!(
+            heard(&world),
+            [
+                HeardEvent::Pressed(IVec2::new(1, 1)),
+                HeardEvent::Released(IVec2::new(1, 1))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drag_end_sent_to_another_layer_after_a_despawn_sends_no_release() {
+        let mut world = world_with_observers();
+        let pressed_layer = board(&mut world);
+        let other_layer = board(&mut world);
+        press(&mut world, pressed_layer, 1, 1);
+        world.despawn(pressed_layer);
+        drag_end(&mut world, other_layer);
         assert_eq!(heard(&world), [HeardEvent::Pressed(IVec2::new(1, 1))]);
     }
 
@@ -710,7 +874,8 @@ mod tests {
             heard(&world),
             [
                 HeardEvent::Pressed(IVec2::new(2, 1)),
-                HeardEvent::Clicked(IVec2::new(2, 1))
+                HeardEvent::Clicked(IVec2::new(2, 1)),
+                HeardEvent::Released(IVec2::new(2, 1))
             ]
         );
     }

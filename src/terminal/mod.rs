@@ -73,7 +73,8 @@ pub use cell_effects::{
 };
 pub use cell_layout::{GridCellSize, PlacedAtCell, StackCellFont, StackCellUnits};
 pub use cell_pointer::{
-    CellClicked, CellDragCancelled, CellDragEnd, CellPressed, CellScrolled, HoveredCell,
+    CellClicked, CellDragCancelled, CellDragEnd, CellPressed, CellReleased, CellScrolled,
+    HoveredCell,
 };
 pub use cell_style::{CellEffectId, CellStyle, CellWidth, WideCharacters};
 pub use color::{

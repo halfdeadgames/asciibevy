@@ -345,7 +345,7 @@ pub use terminal::*;
 
 /// The common names, for one line in a caller's imports: `use asciibevy::prelude::*;`.
 ///
-/// It holds 106 names with the `save_state` feature (the `Saved` marker is one of them) and 105
+/// It holds 107 names with the `save_state` feature (the `Saved` marker is one of them) and 106
 /// without: what most programs need to set up the plugin, draw into grids (with the
 /// query items `GridWriterItem` and `MapViewWriterItem` that the three drawing targets share), draw
 /// drop shadows, lay out layers in clipped panels, write styled and painted text, scroll a map,
@@ -407,8 +407,8 @@ pub mod prelude {
     // Picking
     pub use crate::HighlightLayer;
     pub use crate::{
-        CellClicked, CellDragCancelled, CellDragEnd, CellPressed, CellScrolled, GridPointer,
-        HoveredCell, LayerHit, OverlayLayer, PickEmptyCells,
+        CellClicked, CellDragCancelled, CellDragEnd, CellPressed, CellReleased, CellScrolled,
+        GridPointer, HoveredCell, LayerHit, OverlayLayer, PickEmptyCells,
     };
 
     // Effects
