@@ -125,9 +125,10 @@ pub struct GridEffectFinished {
 /// ```
 ///
 /// The marker waits until it has seen the glyph with at least one of [`GridPop`], [`GridFlash`],
-/// [`GridFade`], [`GridShake`], [`GridBump`], [`GridBounce`], [`GridSpin`], or a [`GridSlide`]. The
-/// check runs in `PostUpdate`, so an effect has to last through one frame's `Update` to be seen.
-/// After that, once none of them is left, the glyph is despawned with its children. The order of
+/// [`GridFade`], [`GridShake`], [`GridBump`], [`GridBounce`], [`GridSpin`], or a [`GridSlide`]. It
+/// is armed the moment such an effect is added, so even an effect that ends within the same frame
+/// still leads to the despawn. After that, once none of them is left, the glyph is despawned with
+/// its children. The order of
 /// the inserts does not matter: the marker may come a frame before its effect, and the glyph
 /// stays until the effect has run. A marker that never gets an effect or slide keeps its glyph,
 /// and an effect that lasts forever (for example [`GridBounce::forever`]) never ends, so it keeps
@@ -145,6 +146,12 @@ pub struct DespawnWhenDone;
 #[derive(Component, Reflect, Clone, Copy, Debug, Default)]
 #[reflect(Component, Default)]
 struct DespawnArmed;
+
+/// Left on a glyph when a [`GridFade`] that despawned it is replaced, until the replacing fade
+/// takes the despawn over. Saved, so a load between the two still ends with the despawn.
+#[derive(Component, Reflect, Clone, Copy, Debug, Default)]
+#[reflect(Component, Default)]
+struct CarriedDespawn;
 
 /// How long an effect lasts and how much of that has passed, in virtual seconds.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq)]
@@ -412,7 +419,8 @@ impl GridFade {
     }
 
     /// The same fade that despawns the glyph entity (and its children) when it ends, right after
-    /// the [`GridEffectFinished`] fires.
+    /// the [`GridEffectFinished`] fires. A fade that replaces this one before it ends keeps the
+    /// despawn, even when the replacement does not call `then_despawn` itself.
     ///
     /// ```ignore
     /// commands.entity(piece).insert(GridFade::out(0.3).then_despawn());
@@ -800,6 +808,17 @@ impl Plugin for GridGlyphEffectsPlugin {
             .register_saved_component::<GridSpin>()
             .register_saved_component::<DespawnWhenDone>()
             .register_saved_component::<DespawnArmed>()
+            .register_saved_component::<CarriedDespawn>()
+            .add_observer(arm_on_effect_added::<GridPop>)
+            .add_observer(arm_on_effect_added::<GridFlash>)
+            .add_observer(arm_on_effect_added::<GridFade>)
+            .add_observer(arm_on_effect_added::<GridShake>)
+            .add_observer(arm_on_effect_added::<GridBump>)
+            .add_observer(arm_on_effect_added::<GridBounce>)
+            .add_observer(arm_on_effect_added::<GridSpin>)
+            .add_observer(arm_on_effect_added::<GridSlide>)
+            .add_observer(carry_fade_despawn)
+            .add_observer(drop_carried_despawn)
             .add_systems(
                 Update,
                 (
@@ -860,6 +879,46 @@ type UnarmedActiveGlyphs = (
     )>,
 );
 
+/// Arms a [`DespawnWhenDone`] glyph the moment an effect or slide is added, so an effect that
+/// starts and ends before `PostUpdate` still leads to the despawn.
+fn arm_on_effect_added<E: Component>(
+    added: On<Add<E>>,
+    unarmed: Query<(), (With<DespawnWhenDone>, Without<DespawnArmed>)>,
+    mut commands: Commands,
+) {
+    if unarmed.contains(added.entity) {
+        commands.entity(added.entity).insert(DespawnArmed);
+    }
+}
+
+/// Remembers that a fade which is about to be replaced or removed despawned its glyph, so the
+/// fade that replaces it keeps doing so.
+fn carry_fade_despawn(
+    replaced: On<Discard<GridFade>>,
+    fades: Query<&GridFade>,
+    mut commands: Commands,
+) {
+    if fades
+        .get(replaced.entity)
+        .is_ok_and(|fade| fade.despawn_when_done)
+    {
+        // The glyph may be despawning right now, so a missing entity is expected here.
+        commands.entity(replaced.entity).try_insert(CarriedDespawn);
+    }
+}
+
+/// Forgets the carried despawn when the fade is removed for good, so a cancelled fade does not
+/// pass its despawn on to a much later one.
+///
+/// A removal fires `Discard` first, whose observer only queues the marker, so the marker is not
+/// there yet when this runs. The removal is queued unconditionally and runs after that insert;
+/// `try_remove` does nothing when the marker or the entity is already gone.
+fn drop_carried_despawn(removed: On<Remove<GridFade>>, mut commands: Commands) {
+    commands
+        .entity(removed.entity)
+        .try_remove::<CarriedDespawn>();
+}
+
 /// Arms each [`DespawnWhenDone`] glyph that has an effect or slide, and despawns each armed one
 /// that has none left.
 fn despawn_finished_glyphs(
@@ -875,15 +934,30 @@ fn despawn_finished_glyphs(
     }
 }
 
+/// A fading glyph as `begin_fades` reads it: the fade, the glyph, its drawing children, and
+/// whether it carries the despawn of a fade it replaced.
+type FadingGlyph = (
+    Entity,
+    &'static mut GridFade,
+    &'static GridGlyph,
+    Option<&'static Children>,
+    Has<CarriedDespawn>,
+);
+
 /// Fixes the start of each fade that has not run yet to the alpha its glyph is drawn with now, so
 /// a fade that replaces a fade carries on from where the first one was. It runs in `Update`, before
 /// the frame's drawing sync in `PostUpdate`, so "now" is the alpha shown on the last frame.
 fn begin_fades(
-    mut fades: Query<(&mut GridFade, &GridGlyph, Option<&Children>)>,
+    mut fades: Query<FadingGlyph>,
     drawings: Query<&MeshMaterial2d<GridGlyphMaterial>, With<GlyphDrawing>>,
     materials: Res<Assets<GridGlyphMaterial>>,
+    mut commands: Commands,
 ) {
-    for (mut fade, glyph, children) in &mut fades {
+    for (entity, mut fade, glyph, children, carried_despawn) in &mut fades {
+        if carried_despawn {
+            fade.despawn_when_done = true;
+            commands.entity(entity).remove::<CarriedDespawn>();
+        }
         if fade.start_alpha.is_some() {
             continue;
         }
@@ -1742,6 +1816,14 @@ mod tests {
 
     fn despawn_app() -> App {
         let mut app = effect_app();
+        app.init_resource::<Assets<GridGlyphMaterial>>()
+            .add_observer(arm_on_effect_added::<GridPop>)
+            .add_observer(arm_on_effect_added::<GridFade>)
+            .add_observer(arm_on_effect_added::<GridSpin>)
+            .add_observer(arm_on_effect_added::<GridSlide>)
+            .add_observer(carry_fade_despawn)
+            .add_observer(drop_carried_despawn);
+        app.add_systems(Update, begin_fades.before(advance_effects::<GridFade>));
         app.add_systems(
             Update,
             despawn_finished_glyphs
@@ -1815,6 +1897,99 @@ mod tests {
             .id();
         for _step in 0..5 {
             tick(&mut app, 1.0);
+        }
+        assert!(exists(&app, glyph));
+    }
+
+    #[test]
+    fn an_effect_that_ends_before_post_update_still_despawns_the_glyph() {
+        let mut app = despawn_app();
+        let glyph = app.world_mut().spawn(DespawnWhenDone).id();
+        tick(&mut app, 0.01);
+        app.world_mut().entity_mut(glyph).insert(GridPop::new(0.0));
+        for _step in 0..3 {
+            tick(&mut app, 0.01);
+        }
+        assert!(!exists(&app, glyph));
+    }
+
+    #[test]
+    fn an_instant_effect_inserted_between_updates_despawns_with_the_real_schedules() {
+        let mut app = effect_app();
+        app.init_resource::<Assets<GridGlyphMaterial>>()
+            .add_observer(arm_on_effect_added::<GridPop>)
+            .add_systems(PostUpdate, despawn_finished_glyphs);
+        let glyph = app.world_mut().spawn(DespawnWhenDone).id();
+        tick(&mut app, 0.01);
+        app.world_mut().entity_mut(glyph).insert(GridPop::new(0.0));
+        for _step in 0..3 {
+            tick(&mut app, 0.01);
+        }
+        assert!(!exists(&app, glyph));
+    }
+
+    #[test]
+    fn despawning_a_glyph_in_the_middle_of_a_despawning_fade_does_not_panic() {
+        let mut app = despawn_app();
+        let glyph = app
+            .world_mut()
+            .spawn((
+                GridGlyph::new('a', Color::WHITE),
+                GridFade::out(0.5).then_despawn(),
+            ))
+            .id();
+        tick(&mut app, 0.1);
+        app.world_mut().entity_mut(glyph).despawn();
+        tick(&mut app, 0.1);
+        tick(&mut app, 0.1);
+        assert!(!exists(&app, glyph));
+    }
+
+    #[test]
+    fn a_marker_without_an_effect_is_not_despawned() {
+        let mut app = despawn_app();
+        let glyph = app.world_mut().spawn(DespawnWhenDone).id();
+        for _step in 0..3 {
+            tick(&mut app, 0.01);
+        }
+        assert!(exists(&app, glyph));
+    }
+
+    #[test]
+    fn replacing_a_despawning_fade_keeps_the_despawn() {
+        let mut app = despawn_app();
+        let glyph = app
+            .world_mut()
+            .spawn((
+                GridGlyph::new('a', Color::WHITE),
+                GridFade::out(0.5).then_despawn(),
+            ))
+            .id();
+        tick(&mut app, 0.1);
+        app.world_mut().entity_mut(glyph).insert(GridFade::out(0.2));
+        tick(&mut app, 0.1);
+        assert!(exists(&app, glyph));
+        tick(&mut app, 0.1);
+        tick(&mut app, 0.1);
+        assert!(!exists(&app, glyph));
+    }
+
+    #[test]
+    fn a_removed_despawning_fade_does_not_pass_its_despawn_on() {
+        let mut app = despawn_app();
+        let glyph = app
+            .world_mut()
+            .spawn((
+                GridGlyph::new('a', Color::WHITE),
+                GridFade::out(0.5).then_despawn(),
+            ))
+            .id();
+        tick(&mut app, 0.1);
+        app.world_mut().entity_mut(glyph).remove::<GridFade>();
+        tick(&mut app, 0.1);
+        app.world_mut().entity_mut(glyph).insert(GridFade::out(0.2));
+        for _step in 0..4 {
+            tick(&mut app, 0.1);
         }
         assert!(exists(&app, glyph));
     }
