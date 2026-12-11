@@ -53,10 +53,11 @@ fn finite_or(value: Vec2, fallback: Vec2) -> Vec2 {
 ///
 /// Parallax makes a layer follow the camera by a share: a factor of 1 moves with the world (no
 /// parallax, the default), 0 stays fixed on screen, and a value between makes the layer move
-/// slower than the world, like something far away. The shift is the camera's `Transform`
-/// translation (x and y) times `1 - factor`, in world units, and assumes the layer's parent has no
-/// rotation or scale. The camera is the one with the [`ParallaxCamera`] marker; when no camera or
-/// several cameras have it, layers get no parallax (and the system warns once).
+/// slower than the world, like something far away. The shift is the camera's world translation
+/// (x and y, including any parent rig it sits under) times `1 - factor`, in world units, and
+/// assumes the layer's parent has no rotation or scale. The camera is the one with the
+/// [`ParallaxCamera`] marker; when no camera or several cameras have it, layers get no parallax
+/// (and the system warns once).
 ///
 /// Non-finite values count as identity for that part: offset and pivot as zero, rotation as zero,
 /// zoom (also a zoom of exactly 0) as 1, and a parallax factor as 1.
@@ -328,7 +329,9 @@ fn placement_transform(
 }
 
 /// Marks the one camera that layer parallax follows (see [`LayerPlacement`]). Put it on exactly one
-/// camera; with none or several, parallax is skipped and one warning is logged.
+/// camera; with none or several, parallax is skipped and one warning is logged. The camera may sit
+/// under a moving parent (a camera rig): parallax follows the camera's world position, found by
+/// composing the `Transform`s up its parents. The camera's zoom is not taken into account.
 ///
 /// ```no_run
 /// use asciibevy::prelude::*;
@@ -347,6 +350,26 @@ pub struct ParallaxCamera;
 /// `Transform` apart from the layer transforms that [`apply_layer_placements`] writes.
 type ParallaxCameraFilter = (With<ParallaxCamera>, Without<LayerPlacement>);
 
+/// The camera's world x and y, found by composing its `Transform` with those of its ancestors
+/// this frame. `GlobalTransform` would be one frame old here, because this system runs before
+/// transform propagation. The walk stops at an ancestor without a `Transform` (or one that is
+/// itself a placed layer), which Bevy's propagation also treats as the top of the chain.
+fn camera_world_translation(
+    camera: Entity,
+    transforms: Query<(&Transform, Option<&ChildOf>), Without<LayerPlacement>>,
+) -> Option<Vec2> {
+    let (camera_transform, mut parent) = transforms.get(camera).ok()?;
+    let mut world = *camera_transform;
+    while let Some(child_of) = parent {
+        let Ok((parent_transform, next)) = transforms.get(child_of.parent()) else {
+            break;
+        };
+        world = parent_transform.mul_transform(world);
+        parent = next;
+    }
+    Some(world.translation.truncate())
+}
+
 /// Writes the `Transform` of every layer with a [`LayerPlacement`], only when it changed.
 ///
 /// A layer with [`LayerBounds`] is moved by the bounds' position too, added to the placement's
@@ -359,7 +382,8 @@ pub(super) fn apply_layer_placements(
         Option<&LayerBounds>,
         &mut Transform,
     )>,
-    cameras: Query<&Transform, ParallaxCameraFilter>,
+    cameras: Query<Entity, ParallaxCameraFilter>,
+    transforms: Query<(&Transform, Option<&ChildOf>), Without<LayerPlacement>>,
     units: StackCellUnits,
     mut camera_warned: Local<bool>,
     mut units_warned: Local<EntityHashSet>,
@@ -369,7 +393,7 @@ pub(super) fn apply_layer_placements(
     let first = matching.next();
     let second = matching.next();
     let parallax_camera_translation = match (first, second) {
-        (Some(camera), None) => Some(camera.translation.truncate()),
+        (Some(camera), None) => camera_world_translation(camera, transforms),
         _ => None,
     };
     let wants_parallax = layers
@@ -751,6 +775,34 @@ mod tests {
         assert_eq!(
             translation_of(&app, needs_nothing),
             Some(Vec3::new(5.0, 0.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn parallax_follows_the_cameras_world_position_under_a_rig() {
+        let mut app = test_app();
+        let grandparent = app
+            .world_mut()
+            .spawn(Transform::from_xyz(100.0, 0.0, 0.0))
+            .id();
+        let rig = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(10.0, 0.0, 0.0).with_scale(Vec3::splat(2.0)),
+                ChildOf(grandparent),
+            ))
+            .id();
+        app.world_mut().spawn((
+            Camera2d,
+            ParallaxCamera,
+            Transform::from_xyz(20.0, 0.0, 0.0),
+            ChildOf(rig),
+        ));
+        let layer = spawn_layer(&mut app, LayerPlacement::new().with_parallax(Vec2::ZERO));
+        app.update();
+        assert_eq!(
+            translation_of(&app, layer),
+            Some(Vec3::new(150.0, 0.0, 0.25))
         );
     }
 

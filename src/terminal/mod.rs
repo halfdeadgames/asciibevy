@@ -256,6 +256,7 @@ fn add_headless_parts(app: &mut App) {
     cell_layout::add_cell_layout_systems(app);
     picking::add_picking_systems(app);
     cell_effects::add_cell_effect_systems(app);
+    grid_glyph::add_grid_glyph_logic(app);
     wrapped_text::add_wrapped_text_systems(app);
     paged_text::add_paged_text_systems(app);
     typewriter::add_typewriter_systems(app);
@@ -341,13 +342,16 @@ impl Plugin for TerminalPlugin {
 ///
 /// Add it with `MinimalPlugins` instead of [`TerminalPlugin`]. It runs everything that works on
 /// the cells and the layout: the font table, stack placement, cell sizes, panels and their
-/// bounds, highlights, drop shadows, wrapped, paged, and typewriter text, map views, and the
-/// clocks and lifetimes of cell effect zones. The built-in fonts and generated fonts load in the
-/// first update. The cell pointer observers answer `Pointer` events that a test triggers itself,
+/// bounds, highlights, drop shadows, wrapped, paged, and typewriter text, map views, the clocks
+/// and lifetimes of cell effect zones, glyph slides (a `GridSlide` moves the `GridCell` and ends
+/// with `GridSlideFinished`), and glyph effects (pop, flash, fade, and the others run their
+/// clocks, send `GridEffectFinished`, and despawn glyphs that asked to). The built-in fonts and
+/// generated fonts load in the first update. The cell pointer observers answer `Pointer` events that a test triggers itself,
 /// but nothing turns mouse or touch input into them.
 ///
 /// It leaves out everything that draws: grids keep their cells but never draw, cell effects
-/// never change how cells look, glyph art and screen effects do nothing, and the files of fonts
+/// never change how cells look, glyphs are never drawn (so effects change no quad), glyph art and
+/// screen effects do nothing, and the files of fonts
 /// (glyph sheets and TrueType) never load, so those fonts stay pending. Use a built-in font or a
 /// generated font in headless tests.
 ///

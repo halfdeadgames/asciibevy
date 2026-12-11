@@ -48,7 +48,7 @@ use super::{
     atlas::AtlasLayout,
     font::LoadedFont,
     font_atlas::{FontAtlas, FontAtlases, GlyphHalf},
-    grid_glyph_effects::GridGlyphEffectsPlugin,
+    grid_glyph_effects::{GridGlyphEffectsPlugin, add_glyph_effect_logic},
     grid_material::{GridMaterialClip, GridMaterialEffects, GridMaterialSettings},
     layer_bounds::{LayerClip, LayerClips},
     layers::DrawnDepth,
@@ -298,6 +298,11 @@ impl GridSlide {
     /// payload, to start a burst. Commands that an observer queues run before the despawn too. If
     /// an observer gives the glyph a new [`GridSlide`], the glyph stays, and that slide's own
     /// setting decides. An observer may also despawn the glyph itself.
+    ///
+    /// A slide that replaces this one while it is running (an insert on the glyph) inherits the
+    /// despawn, so the glyph still despawns when the replacement ends. Removing the slide, or
+    /// letting it end, does not pass the despawn on. To cancel an inherited despawn, call
+    /// `remove::<GridSlide>()` on the glyph first, then insert the new slide.
     ///
     /// ```ignore
     /// GridSlide::to(IVec2::new(4, 2), 0.3, EaseFunction::Linear).then_despawn()
@@ -584,8 +589,63 @@ impl fmt::Display for GlyphMaterialMissing {
 
 impl std::error::Error for GlyphMaterialMissing {}
 
-/// Embeds the glyph shader, registers the glyph material, and runs the systems that slide, place,
-/// draw, and clip glyphs.
+/// Left on a glyph when a [`GridSlide`] that despawned it is replaced, until the replacing slide
+/// takes the despawn over. Saved, so a load between the two still ends with the despawn.
+#[derive(Component, Reflect, Clone, Copy, Debug, Default)]
+#[reflect(Component, Default)]
+pub(super) struct CarriedSlideDespawn;
+
+/// Everything glyphs do without a renderer: the saved and rebuilt types, slides, the orphan
+/// warning, and (through the effects half) glyph effects and their despawns. It is added by
+/// `add_headless_parts`, which both terminal plugins call, so [`GridGlyphPlugin`] must not repeat
+/// any of it and a headless app sees slides and effects finish.
+pub(super) fn add_grid_glyph_logic(app: &mut App) {
+    app.register_saved_component::<GridGlyph>()
+        .register_saved_component::<GridCell>()
+        .register_saved_component::<GridSlide>()
+        .register_saved_component::<CarriedSlideDespawn>()
+        .register_rebuilt_component::<GlyphDrawnCell>()
+        .register_rebuilt_component::<GlyphDrawing>()
+        .register_rebuilt_component::<MeshMaterial2d<GridGlyphMaterial>>()
+        .add_observer(carry_slide_despawn)
+        .add_observer(drop_carried_slide_despawn)
+        .add_systems(Update, (advance_grid_slides, warn_orphan_glyphs));
+    add_glyph_effect_logic(app);
+}
+
+/// Remembers that a slide which is about to be replaced or removed despawned its glyph, so the
+/// slide that replaces it keeps doing so.
+fn carry_slide_despawn(
+    replaced: On<Discard<GridSlide>>,
+    slides: Query<&GridSlide>,
+    mut commands: Commands,
+) {
+    if slides
+        .get(replaced.entity)
+        .is_ok_and(|slide| slide.despawn_when_finished)
+    {
+        // The glyph may be despawning right now, so a missing entity is expected here.
+        commands
+            .entity(replaced.entity)
+            .try_insert(CarriedSlideDespawn);
+    }
+}
+
+/// Forgets the carried despawn when the slide is removed for good, so a slide that ended or was
+/// cancelled does not pass its despawn on to a much later one.
+///
+/// A removal fires `Discard` first, whose observer only queues the marker, so the marker is not
+/// there yet when this runs. The removal is queued unconditionally and runs after that insert;
+/// `try_remove` does nothing when the marker or the entity is already gone. A replacement fires
+/// only `Discard`, so the marker stays for the new slide.
+fn drop_carried_slide_despawn(removed: On<Remove<GridSlide>>, mut commands: Commands) {
+    commands
+        .entity(removed.entity)
+        .try_remove::<CarriedSlideDespawn>();
+}
+
+/// Embeds the glyph shader, registers the glyph material, and runs the systems that place, draw,
+/// and clip glyphs. The slide and effect logic lives in `add_grid_glyph_logic`.
 pub(crate) struct GridGlyphPlugin;
 
 impl Plugin for GridGlyphPlugin {
@@ -595,13 +655,6 @@ impl Plugin for GridGlyphPlugin {
             Material2dPlugin::<GridGlyphMaterial>::default(),
             GridGlyphEffectsPlugin,
         ))
-        .register_saved_component::<GridGlyph>()
-        .register_saved_component::<GridCell>()
-        .register_saved_component::<GridSlide>()
-        .register_rebuilt_component::<GlyphDrawnCell>()
-        .register_rebuilt_component::<GlyphDrawing>()
-        .register_rebuilt_component::<MeshMaterial2d<GridGlyphMaterial>>()
-        .add_systems(Update, (advance_grid_slides, warn_orphan_glyphs))
         .add_systems(
             PostUpdate,
             (
@@ -626,6 +679,7 @@ type SlidingGlyphs = (
     &'static mut GridCell,
     &'static mut GridSlide,
     &'static GlyphDrawnCell,
+    Has<CarriedSlideDespawn>,
 );
 
 /// Moves every running slide on by the frame's virtual time, and ends the ones that are done:
@@ -640,12 +694,18 @@ pub(super) fn advance_grid_slides(
     } else {
         0.0
     };
-    for (entity, mut cell, mut slide, drawn) in &mut glyphs {
-        if slide.start.is_none() && !slide.resolve_duration(drawn.or_cell(cell.cell())) {
-            warn!(
-                "GridSlide on {entity} has a speed that is not a positive finite number; the \
-                 glyph jumps"
-            );
+    for (entity, mut cell, mut slide, drawn, carried_despawn) in &mut glyphs {
+        if slide.start.is_none() {
+            if carried_despawn {
+                slide.despawn_when_finished = true;
+                commands.entity(entity).try_remove::<CarriedSlideDespawn>();
+            }
+            if !slide.resolve_duration(drawn.or_cell(cell.cell())) {
+                warn!(
+                    "GridSlide on {entity} has a speed that is not a positive finite number; the \
+                     glyph jumps"
+                );
+            }
         }
         if slide.begin(drawn.or_cell(cell.cell())) && !slide.duration_seconds.is_finite() {
             warn!("GridSlide on {entity} has a duration that is not finite; the glyph jumps");
@@ -912,7 +972,9 @@ type GlyphDrawingData = (
 ///
 /// The work runs for glyphs without a quad, and for glyphs whose character, color, parent, layer
 /// font, or loaded fonts changed. A glyph whose parent is not a layer logs one warning. A glyph
-/// whose layer's font is still loading is tried again when the fonts change.
+/// whose layer's font is still loading is tried again when the fonts change. The quad of a glyph
+/// that is no longer a [`GridGlyph`] under a layer (reparented, orphaned, or stripped of the
+/// component) is despawned.
 ///
 /// # Errors
 ///
@@ -932,6 +994,7 @@ pub(super) fn sync_glyph_drawings(
         .iter()
         .map(|(drawing, parent, _, _)| (parent.parent(), drawing))
         .collect();
+    let mut laid_out = EntityHashSet::default();
     for (glyph_entity, glyph, parent) in &glyphs {
         let layer = parent.parent();
         if !access.is_layer(layer) {
@@ -944,6 +1007,7 @@ pub(super) fn sync_glyph_drawings(
             }
             continue;
         }
+        laid_out.insert(glyph_entity);
         warned.remove(&glyph_entity);
         let drawing = drawing_of_glyph.get(&glyph_entity).copied();
         let stale_generation = access.stale_generation(layer);
@@ -992,8 +1056,25 @@ pub(super) fn sync_glyph_drawings(
             }
         }
     }
+    despawn_unplaced_drawings(&drawing_of_glyph, &laid_out, commands.reborrow());
     access.record_generations(seen_now);
     Ok(())
+}
+
+/// Despawns the drawing of every glyph that is not laid out under a layer now: one that moved to a
+/// parent that is not a layer, lost its parent, or lost its [`GridGlyph`]. Without this the quad
+/// stays on the glyph entity and keeps drawing a glyph that is no longer shown. A glyph that
+/// becomes valid again gets a new drawing from [`sync_glyph_drawings`].
+fn despawn_unplaced_drawings(
+    drawing_of_glyph: &EntityHashMap<Entity>,
+    laid_out: &EntityHashSet,
+    mut commands: Commands,
+) {
+    for (glyph, drawing) in drawing_of_glyph {
+        if !laid_out.contains(glyph) {
+            commands.entity(*drawing).try_despawn();
+        }
+    }
 }
 
 type GlyphDrawingClipData = (&'static ChildOf, &'static MeshMaterial2d<GridGlyphMaterial>);
@@ -1053,15 +1134,24 @@ mod tests {
 
     fn slide_app() -> App {
         let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<FinishedCount>()
-            .add_systems(Update, advance_grid_slides)
-            .add_observer(
-                |_finished: On<GridSlideFinished>, mut count: ResMut<FinishedCount>| {
-                    count.0 += 1;
-                },
-            );
+        app.init_resource::<Time>().init_resource::<FinishedCount>();
+        add_grid_glyph_logic(&mut app);
+        app.add_observer(
+            |_finished: On<GridSlideFinished>, mut count: ResMut<FinishedCount>| {
+                count.0 += 1;
+            },
+        );
         app
+    }
+
+    fn spawn_despawning_slide(app: &mut App, target: IVec2) -> Entity {
+        app.world_mut()
+            .spawn((
+                GridGlyph::new('a', Color::WHITE),
+                GridCell::at(IVec2::ZERO),
+                GridSlide::to(target, 1.0, EaseFunction::Linear).then_despawn(),
+            ))
+            .id()
     }
 
     fn tick(app: &mut App, seconds: f32) {
@@ -1176,6 +1266,94 @@ mod tests {
         end_finished_slide(app.world_mut(), glyph);
         assert!(app.world().get::<GridSlide>(glyph).is_none());
         assert_eq!(finished_count(&app), 2);
+    }
+
+    #[test]
+    fn drawings_of_glyphs_that_are_not_laid_out_are_despawned() {
+        let mut world = World::new();
+        let kept_glyph = world.spawn_empty().id();
+        let lost_glyph = world.spawn_empty().id();
+        let kept_drawing = world.spawn(ChildOf(kept_glyph)).id();
+        let lost_drawing = world.spawn(ChildOf(lost_glyph)).id();
+        let drawing_of_glyph: EntityHashMap<Entity> =
+            [(kept_glyph, kept_drawing), (lost_glyph, lost_drawing)]
+                .into_iter()
+                .collect();
+        let laid_out: EntityHashSet = [kept_glyph].into_iter().collect();
+        world
+            .run_system_once(move |commands: Commands| {
+                despawn_unplaced_drawings(&drawing_of_glyph, &laid_out, commands);
+            })
+            .expect("the sweep runs");
+        assert!(world.get_entity(kept_drawing).is_ok());
+        assert!(world.get_entity(lost_drawing).is_err());
+    }
+
+    #[test]
+    fn a_finished_despawning_slide_still_despawns_its_glyph() {
+        let mut app = slide_app();
+        let glyph = spawn_despawning_slide(&mut app, IVec2::new(2, 0));
+        tick(&mut app, 0.5);
+        assert!(app.world().get_entity(glyph).is_ok());
+        tick(&mut app, 0.6);
+        tick(&mut app, 0.0);
+        assert_eq!(finished_count(&app), 1);
+        assert!(app.world().get_entity(glyph).is_err());
+    }
+
+    #[test]
+    fn a_slide_that_replaces_a_despawning_slide_inherits_the_despawn() {
+        let mut app = slide_app();
+        let glyph = spawn_despawning_slide(&mut app, IVec2::new(2, 0));
+        tick(&mut app, 0.5);
+        app.world_mut().entity_mut(glyph).insert(GridSlide::to(
+            IVec2::new(0, 3),
+            1.0,
+            EaseFunction::Linear,
+        ));
+        tick(&mut app, 0.0);
+        let inherits = app
+            .world()
+            .get::<GridSlide>(glyph)
+            .map(GridSlide::despawns_when_finished);
+        assert_eq!(inherits, Some(true));
+        assert!(!app.world().entity(glyph).contains::<CarriedSlideDespawn>());
+        tick(&mut app, 1.5);
+        tick(&mut app, 0.0);
+        assert_eq!(finished_count(&app), 1);
+        assert!(app.world().get_entity(glyph).is_err());
+    }
+
+    #[test]
+    fn a_removed_despawning_slide_does_not_pass_its_despawn_on() {
+        let mut app = slide_app();
+        let glyph = spawn_despawning_slide(&mut app, IVec2::new(2, 0));
+        tick(&mut app, 0.5);
+        app.world_mut().entity_mut(glyph).remove::<GridSlide>();
+        tick(&mut app, 0.0);
+        assert!(!app.world().entity(glyph).contains::<CarriedSlideDespawn>());
+        app.world_mut().entity_mut(glyph).insert(GridSlide::to(
+            IVec2::new(1, 0),
+            1.0,
+            EaseFunction::Linear,
+        ));
+        tick(&mut app, 0.0);
+        tick(&mut app, 1.5);
+        tick(&mut app, 0.0);
+        assert!(app.world().get_entity(glyph).is_ok());
+        assert_eq!(finished_count(&app), 1);
+    }
+
+    #[test]
+    fn despawning_a_glyph_mid_slide_does_not_panic() {
+        let mut app = slide_app();
+        let glyph = spawn_despawning_slide(&mut app, IVec2::new(2, 0));
+        tick(&mut app, 0.5);
+        app.world_mut().entity_mut(glyph).despawn();
+        tick(&mut app, 0.1);
+        tick(&mut app, 0.1);
+        assert!(app.world().get_entity(glyph).is_err());
+        assert_eq!(finished_count(&app), 0);
     }
 
     #[test]

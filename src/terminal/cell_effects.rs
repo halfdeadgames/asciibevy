@@ -63,7 +63,8 @@ use crate::save_support::SaveStateAppExt;
 /// What one effect knows about one cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EffectContext {
-    /// The cell's position: a grid cell, or a map cell for a map-anchored zone.
+    /// The cell's position: a grid cell, or a map cell for a map-anchored zone or for a cell effect
+    /// on a layer with a [`MapView`] (so a scrolling map keeps each tile's effect phase).
     pub position: IVec2,
     /// Seconds since the zone started. Not negative in normal use.
     pub seconds: f32,
@@ -1257,9 +1258,16 @@ impl EffectedLayer {
     /// for that cell when a zone covers it. A cell whose id the store does not know (the inert
     /// id) draws as it is.
     ///
-    /// The effect sees the cell's grid position, the store's seconds, and the hash of the position
-    /// with seed 0. Call it right after `compute`, which cleared the previous frame.
-    fn add_cell_effects(&mut self, grid: &TerminalGrid, cell_effects: &CellEffects) {
+    /// The effect sees the cell's position, the store's seconds, and the hash of the position
+    /// with seed 0. The position is the grid cell, or the map cell it shows when `map_origin` (the
+    /// layer's [`MapView`] origin) is given, so an effect's phase follows the map while the view
+    /// scrolls. Call it right after `compute`, which cleared the previous frame.
+    fn add_cell_effects(
+        &mut self,
+        grid: &TerminalGrid,
+        cell_effects: &CellEffects,
+        map_origin: Option<IVec2>,
+    ) {
         let width = grid.width() as usize;
         let indices = grid.effect_cell_indices();
         if width == 0 || indices.is_empty() {
@@ -1276,10 +1284,12 @@ impl EffectedLayer {
             let Some(effect) = grid_cell.effect().and_then(|id| cell_effects.get(id)) else {
                 continue;
             };
-            let position = IVec2::new(
+            let grid_position = IVec2::new(
                 i32::try_from(index % width).unwrap_or(i32::MAX),
                 i32::try_from(index / width).unwrap_or(i32::MAX),
             );
+            let position =
+                map_origin.map_or(grid_position, |origin| map_cell(grid_position, origin));
             let context = EffectContext {
                 position,
                 seconds,
@@ -1442,7 +1452,7 @@ pub fn drawn_cells(
         map_origin,
         layer_active_zones(zones, &active, grid_entity),
     );
-    effected.add_cell_effects(grid, cell_effects);
+    effected.add_cell_effects(grid, cell_effects, map_origin);
     (column..end)
         .map(|x| {
             let index = row as usize * grid.width() as usize + x as usize;
@@ -1631,8 +1641,9 @@ fn apply_cell_effects(
             continue;
         };
         let layer_zones = layer_active_zones(&zones, active, grid_entity);
-        effected.compute(grid, map_view.map(MapView::origin), layer_zones);
-        effected.add_cell_effects(grid, &cell_effects);
+        let map_origin = map_view.map(MapView::origin);
+        effected.compute(grid, map_origin, layer_zones);
+        effected.add_cell_effects(grid, &cell_effects, map_origin);
         let previous = affected.map_or(&[][..], |affected| &affected.indices[..]);
         patches_for(grid, effected, previous, patches);
         // One broken layer must not stop the others. The warning repeats every frame while the
@@ -3673,7 +3684,7 @@ mod tests {
         let mut layer = EffectedLayer::default();
         let store = CellEffects::default();
         layer.compute(&grid, None, []);
-        layer.add_cell_effects(&grid, &store);
+        layer.add_cell_effects(&grid, &store, None);
         assert!(layer.indices().is_empty());
     }
 
@@ -3692,7 +3703,7 @@ mod tests {
         let mut foreground_at = |seconds: f32| {
             store.clock.seek(seconds).unwrap();
             layer.compute(&grid, None, []);
-            layer.add_cell_effects(&grid, &store);
+            layer.add_cell_effects(&grid, &store, None);
             assert_eq!(layer.indices(), [1], "only the tagged cell is effected");
             layer.iter().next().map(|(_, cell)| cell.foreground())
         };
@@ -3719,10 +3730,73 @@ mod tests {
         let grid = TerminalGrid::from(canvas);
         let mut layer = EffectedLayer::default();
         layer.compute(&grid, None, []);
-        layer.add_cell_effects(&grid, &store);
+        layer.add_cell_effects(&grid, &store, None);
         let cells: Vec<(usize, Cell)> = layer.iter().collect();
         assert_color_close(cells[0].1.foreground(), RED);
         assert_color_close(cells[1].1.foreground(), Color::WHITE);
+    }
+
+    #[test]
+    fn a_cell_effect_on_a_map_layer_sees_the_map_cell() {
+        let mut store = CellEffects::default();
+        let id = store.add(CellEffect::Wave {
+            speed: 0.0,
+            length: 2.0,
+            direction_degrees: 0.0,
+            color: RED,
+            strength: 1.0,
+            target: CellColorPart::Foreground,
+        });
+        let grid = grid_with_effect_cell(id);
+        let foreground_with_origin = |origin: Option<IVec2>| {
+            let mut layer = EffectedLayer::default();
+            layer.compute(&grid, origin, []);
+            layer.add_cell_effects(&grid, &store, origin);
+            layer.iter().next().map(|(_, cell)| cell.foreground())
+        };
+        // The tile in grid cell 1 shows map cell 1, then (after a scroll by one) map cell 2.
+        assert_color_close(foreground_with_origin(Some(IVec2::ZERO)).unwrap(), RED);
+        assert_color_close(
+            foreground_with_origin(Some(IVec2::new(1, 0))).unwrap(),
+            Color::WHITE,
+        );
+        assert_color_close(foreground_with_origin(None).unwrap(), RED);
+    }
+
+    #[test]
+    fn a_cell_effect_on_a_map_layer_hashes_the_map_cell() {
+        let mut store = CellEffects::default();
+        let id = store.add(CellEffect::Blink {
+            period_seconds: 1.0,
+            spread: 1.0,
+        });
+        // Whether the effect cell is shown, at 20 times over one period.
+        let mut shown_over_time = |effect_x: i32, origin_x: i32| -> Vec<bool> {
+            let mut canvas = crate::terminal::GridCanvas::new(3, 1, plain_cell());
+            canvas.set(IVec2::new(effect_x, 0), effect_cell_with(id));
+            let grid = TerminalGrid::from(canvas);
+            let origin = Some(IVec2::new(origin_x, 0));
+            (0..20)
+                .map(|step| {
+                    store.clock.seek(step as f32 * 0.05).unwrap();
+                    let mut layer = EffectedLayer::default();
+                    layer.compute(&grid, origin, []);
+                    layer.add_cell_effects(&grid, &store, origin);
+                    layer
+                        .iter()
+                        .next()
+                        .is_some_and(|(_, cell)| cell.glyph() == plain_cell().glyph())
+                })
+                .collect()
+        };
+        let map_cell_one = shown_over_time(1, 0);
+        // After a scroll by one the same map cell sits one grid cell to the left.
+        assert_eq!(shown_over_time(0, 1), map_cell_one);
+        assert_ne!(
+            shown_over_time(0, 0),
+            map_cell_one,
+            "another map cell hashes differently"
+        );
     }
 
     #[test]
@@ -3744,7 +3818,7 @@ mod tests {
                 seconds: 1.0,
             }],
         );
-        layer.add_cell_effects(&grid, &store);
+        layer.add_cell_effects(&grid, &store, None);
         assert_eq!(layer.indices(), [0, 1, 2]);
         let cells: Vec<(usize, Cell)> = layer.iter().collect();
         assert_color_close(cells[0].1.foreground(), BLUE);
@@ -3765,7 +3839,7 @@ mod tests {
             store.clock.seek(seconds).unwrap();
             let mut layer = EffectedLayer::default();
             layer.compute(&grid, None, []);
-            layer.add_cell_effects(&grid, &store);
+            layer.add_cell_effects(&grid, &store, None);
             for patch in patches_of(&grid, &layer, &previous) {
                 rewrite_cell(data, patch.index, &patch.cell, None, &font, &mut atlas);
             }

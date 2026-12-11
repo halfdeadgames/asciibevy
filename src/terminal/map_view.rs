@@ -406,8 +406,10 @@ impl MapViewWriterItem<'_, '_> {
     ///
     /// The cells that stay in view move with [`DrawTarget::scroll`] (by the old origin minus the
     /// new one) and the cells the move uncovers get the view's blank cell
-    /// ([`MapView::with_blank`]) and are marked as needing a fill from the map. A move of at least the grid's width or height in one direction replaces
-    /// everything, so every cell is marked. Cells that were already waiting for a fill move with
+    /// ([`MapView::with_blank`]) and are marked as needing a fill from the map.
+    /// A move of at least the grid's width or height in one direction (a teleport) replaces
+    /// everything: every cell is set to the view's blank cell and marked, so no stale content from
+    /// the old origin stays visible if the fill skips a cell. Cells that were already waiting for a fill move with
     /// the contents, so several moves in a row before [`drain_pending`](Self::drain_pending) are
     /// fine. The same origin changes nothing.
     pub fn set_origin(&mut self, new_origin: IVec2) {
@@ -421,10 +423,12 @@ impl MapViewWriterItem<'_, '_> {
         let shift_y = i64::from(old_origin.y) - i64::from(new_origin.y);
         let (width, height) = (self.width(), self.height());
         let (Ok(shift_x), Ok(shift_y)) = (i32::try_from(shift_x), i32::try_from(shift_y)) else {
+            self.clear(fill);
             self.pending.mark_all();
             return;
         };
         if shift_x.unsigned_abs() >= width || shift_y.unsigned_abs() >= height {
+            self.clear(fill);
             self.pending.mark_all();
             return;
         }
@@ -1090,6 +1094,27 @@ mod tests {
         let lowest = IVec2::MIN;
         scroll_and_check(6, 4, lowest, lowest + IVec2::X);
         scroll_and_check(6, 4, IVec2::new(-1_000_000, 7), IVec2::new(1_000_000, -7));
+    }
+
+    #[test]
+    fn a_teleport_blanks_the_stale_cells() {
+        let mut world = World::new();
+        world.spawn((
+            TerminalGrid::from(GridCanvas::new(6, 4, BLANK)),
+            MapView::new(IVec2::ZERO).with_blank(BLANK),
+        ));
+        world
+            .run_system_once(|mut views: Query<MapViewWriter>| {
+                let mut view = views.single_mut().unwrap();
+                view.fill_pending(map_cell_content);
+                for far in [IVec2::new(1000, 1000), IVec2::new(i32::MAX, 0)] {
+                    view.set_origin(IVec2::ZERO);
+                    view.fill_pending(map_cell_content);
+                    view.set_origin(far);
+                    assert_eq!(view.get(IVec2::ZERO).map(Cell::glyph), Some(' '));
+                }
+            })
+            .unwrap();
     }
 
     #[test]

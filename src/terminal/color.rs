@@ -28,6 +28,10 @@ pub trait PerceptualMix {
     /// Blends from `self` (`amount` 0.0) to `other` (`amount` 1.0) in Oklab. The result is
     /// always the [`Color::Oklaba`] variant, whatever variants the inputs are. `amount` is
     /// clamped to `0.0..=1.0` and NaN counts as 0.0.
+    ///
+    /// The blend is weighted by alpha (premultiplied): a fully transparent end has no color of
+    /// its own, so mixing it with an opaque color keeps the opaque color's lightness and hue while
+    /// the alpha interpolates, instead of passing through a dark or gray middle.
     #[must_use]
     fn mix_perceptual(&self, other: &Self, amount: f32) -> Self;
 }
@@ -39,8 +43,33 @@ impl PerceptualMix for Color {
         } else {
             amount.clamp(0.0, 1.0)
         };
-        Self::Oklaba(Oklaba::from(*self).mix(&Oklaba::from(*other), amount))
+        Self::Oklaba(mix_premultiplied(
+            Oklaba::from(*self),
+            Oklaba::from(*other),
+            amount,
+        ))
     }
+}
+
+/// Blends two Oklab colors weighted by their alpha, so a fully transparent end contributes no
+/// color of its own: the result takes the other end's color while the alpha interpolates. When both
+/// ends are fully transparent the plain blend is used, since no color has any weight.
+fn mix_premultiplied(from: Oklaba, to: Oklaba, amount: f32) -> Oklaba {
+    let alpha = from.alpha + (to.alpha - from.alpha) * amount;
+    if alpha <= 0.0 {
+        return from.mix(&to, amount);
+    }
+    let from_weight = from.alpha * (1.0 - amount);
+    let to_weight = to.alpha * amount;
+    let blend = |from_value: f32, to_value: f32| {
+        (from_value * from_weight + to_value * to_weight) / (from_weight + to_weight)
+    };
+    Oklaba::new(
+        blend(from.lightness, to.lightness),
+        blend(from.a, to.a),
+        blend(from.b, to.b),
+        alpha,
+    )
 }
 
 fn is_inside_srgb_gamut(color: Oklcha) -> bool {
@@ -146,7 +175,8 @@ impl OklabGradient {
     ///
     /// The result is always the [`Color::Oklaba`] variant: a blend between two stops, or the end
     /// stop's color at and beyond the ends and for a single stop. An empty gradient gives
-    /// transparent black.
+    /// transparent black. Blends are weighted by alpha, as in [`PerceptualMix::mix_perceptual`]: a
+    /// fully transparent stop fades its neighbor's color in or out without tinting it.
     pub fn sample(&self, position: f32) -> Color {
         let (Some(first), Some(last)) = (self.stops.first(), self.stops.last()) else {
             return Color::Oklaba(Oklaba::new(0.0, 0.0, 0.0, 0.0));
@@ -170,7 +200,7 @@ impl OklabGradient {
             return Color::Oklaba(last.oklab);
         };
         let amount = (position - before.position) / (after.position - before.position);
-        Color::Oklaba(before.oklab.mix(&after.oklab, amount))
+        Color::Oklaba(mix_premultiplied(before.oklab, after.oklab, amount))
     }
 }
 
@@ -398,6 +428,18 @@ mod tests {
         let dark = Oklcha::from(oklch_in_srgb_gamut(-1.0, f32::NAN, 30.0));
         assert_close(dark.lightness, 0.0);
         assert_close(dark.chroma, 0.0);
+    }
+
+    #[test]
+    fn a_gradient_from_transparent_keeps_the_opaque_color() {
+        let gradient = OklabGradient::new([(0.0, Color::NONE), (1.0, Color::WHITE)]);
+        let middle = Oklaba::from(gradient.sample(0.5));
+        let white = Oklaba::from(Color::WHITE);
+        assert_close(middle.lightness, white.lightness);
+        assert_close(middle.alpha, 0.5);
+        let mixed = Oklaba::from(Color::NONE.mix_perceptual(&Color::WHITE, 0.25));
+        assert_close(mixed.lightness, white.lightness);
+        assert_close(mixed.alpha, 0.25);
     }
 
     #[test]

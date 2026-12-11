@@ -154,8 +154,8 @@
 //!
 //! A [`LayerPlacement`] on a layer sets its offset (in whole cells, plus a pixel part for
 //! sub-cell movement), zoom, rotation (around a pivot), and parallax against the camera with the
-//! [`ParallaxCamera`] marker by writing the layer's own `Transform`. Picking and the drive tools
-//! follow it. [`LayerOffset`] stays the sub-cell scroll of the drawn cells only.
+//! [`ParallaxCamera`] marker (the camera's world position, even under a moving rig) by writing
+//! the layer's own `Transform`. Picking and the drive tools follow it. [`LayerOffset`] stays the sub-cell scroll of the drawn cells only.
 //!
 //! # Panels and clipping
 //!

@@ -145,9 +145,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "save_state")]
     use crate::terminal::{Cell, TerminalGrid};
-    use crate::terminal::{
-        CellClicked, GridFont, HeadlessTerminalPlugin, Terminal, grid_glyph::advance_grid_slides,
-    };
+    use crate::terminal::{CellClicked, GridFont, HeadlessTerminalPlugin, Terminal};
 
     fn glyph_app() -> (App, Entity) {
         let mut app = App::new();
@@ -256,8 +254,7 @@ mod tests {
     #[test]
     fn a_sliding_glyph_sits_at_its_target_until_the_slide_ends() {
         let (mut app, layer) = glyph_app();
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(2)))
-            .add_systems(Update, advance_grid_slides);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(2)));
         let glyph = spawn_glyph(&mut app, layer, IVec2::ZERO);
         app.update();
         app.world_mut().entity_mut(glyph).insert(GridSlide::to(

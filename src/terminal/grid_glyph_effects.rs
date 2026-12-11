@@ -794,57 +794,67 @@ impl GlyphEffect for GridSpin {
     }
 }
 
-/// Registers the effect components as saved state and runs the systems that time and draw them.
+/// The effect logic that needs no renderer: the saved components, the systems that time effects
+/// and end them, the despawn bookkeeping, and the observers that carry a despawn over a replaced
+/// fade. [`HeadlessTerminalPlugin`](super::HeadlessTerminalPlugin) runs it, so a headless test sees
+/// effects finish and glyphs despawn. It is added through `add_headless_parts`, which
+/// `TerminalPlugin` calls too, so the plugin below must not repeat any of it.
+pub(super) fn add_glyph_effect_logic(app: &mut App) {
+    app.register_saved_component::<GridPop>()
+        .register_saved_component::<GridFlash>()
+        .register_saved_component::<GridFade>()
+        .register_saved_component::<GridShake>()
+        .register_saved_component::<GridBump>()
+        .register_saved_component::<GridBounce>()
+        .register_saved_component::<GridSpin>()
+        .register_saved_component::<DespawnWhenDone>()
+        .register_saved_component::<DespawnArmed>()
+        .register_saved_component::<CarriedDespawn>()
+        .add_observer(arm_on_effect_added::<GridPop>)
+        .add_observer(arm_on_effect_added::<GridFlash>)
+        .add_observer(arm_on_effect_added::<GridFade>)
+        .add_observer(arm_on_effect_added::<GridShake>)
+        .add_observer(arm_on_effect_added::<GridBump>)
+        .add_observer(arm_on_effect_added::<GridBounce>)
+        .add_observer(arm_on_effect_added::<GridSpin>)
+        .add_observer(arm_on_effect_added::<GridSlide>)
+        .add_observer(carry_fade_despawn)
+        .add_observer(drop_carried_despawn)
+        .add_systems(
+            Update,
+            (
+                begin_fades.before(advance_effects::<GridFade>),
+                advance_effects::<GridPop>,
+                advance_effects::<GridFlash>,
+                advance_effects::<GridFade>,
+                advance_effects::<GridShake>,
+                advance_effects::<GridBump>,
+                advance_effects::<GridBounce>,
+                advance_effects::<GridSpin>,
+            ),
+        )
+        .add_systems(
+            PostUpdate,
+            // Effects and slides that ended in Update are removed by now, because commands
+            // apply at the end of that schedule. Where the drawing sync does not exist (a
+            // headless app), the ordering has nothing to order against and is skipped.
+            despawn_finished_glyphs.before(sync_glyph_drawings),
+        );
+}
+
+/// Draws the effects: the system that writes each effect's look to the glyph's drawing quad. The
+/// effect logic itself comes from `add_glyph_effect_logic`, through `add_headless_parts`.
 pub(super) struct GridGlyphEffectsPlugin;
 
 impl Plugin for GridGlyphEffectsPlugin {
     fn build(&self, app: &mut App) {
-        app.register_saved_component::<GridPop>()
-            .register_saved_component::<GridFlash>()
-            .register_saved_component::<GridFade>()
-            .register_saved_component::<GridShake>()
-            .register_saved_component::<GridBump>()
-            .register_saved_component::<GridBounce>()
-            .register_saved_component::<GridSpin>()
-            .register_saved_component::<DespawnWhenDone>()
-            .register_saved_component::<DespawnArmed>()
-            .register_saved_component::<CarriedDespawn>()
-            .add_observer(arm_on_effect_added::<GridPop>)
-            .add_observer(arm_on_effect_added::<GridFlash>)
-            .add_observer(arm_on_effect_added::<GridFade>)
-            .add_observer(arm_on_effect_added::<GridShake>)
-            .add_observer(arm_on_effect_added::<GridBump>)
-            .add_observer(arm_on_effect_added::<GridBounce>)
-            .add_observer(arm_on_effect_added::<GridSpin>)
-            .add_observer(arm_on_effect_added::<GridSlide>)
-            .add_observer(carry_fade_despawn)
-            .add_observer(drop_carried_despawn)
-            .add_systems(
-                Update,
-                (
-                    begin_fades.before(advance_effects::<GridFade>),
-                    advance_effects::<GridPop>,
-                    advance_effects::<GridFlash>,
-                    advance_effects::<GridFade>,
-                    advance_effects::<GridShake>,
-                    advance_effects::<GridBump>,
-                    advance_effects::<GridBounce>,
-                    advance_effects::<GridSpin>,
-                ),
-            )
-            .add_systems(
-                PostUpdate,
-                // Effects and slides that ended in Update are removed by now, because commands
-                // apply at the end of that schedule.
-                despawn_finished_glyphs.before(sync_glyph_drawings),
-            )
-            .add_systems(
-                PostUpdate,
-                apply_glyph_effects
-                    .after(sync_glyph_drawings)
-                    .before(TransformSystems::Propagate)
-                    .before(AssetEventSystems),
-            );
+        app.add_systems(
+            PostUpdate,
+            apply_glyph_effects
+                .after(sync_glyph_drawings)
+                .before(TransformSystems::Propagate)
+                .before(AssetEventSystems),
+        );
     }
 }
 
@@ -950,7 +960,7 @@ type FadingGlyph = (
 fn begin_fades(
     mut fades: Query<FadingGlyph>,
     drawings: Query<&MeshMaterial2d<GridGlyphMaterial>, With<GlyphDrawing>>,
-    materials: Res<Assets<GridGlyphMaterial>>,
+    materials: Option<Res<Assets<GridGlyphMaterial>>>,
     mut commands: Commands,
 ) {
     for (entity, mut fade, glyph, children, carried_despawn) in &mut fades {
@@ -962,11 +972,12 @@ fn begin_fades(
             continue;
         }
         // The drawing may not exist yet, which is normal at startup: the foreground is what shows.
+        // A headless app has no materials at all, and nothing is drawn there either.
         let drawn = children
             .into_iter()
             .flat_map(|children| children.iter())
             .find_map(|child| drawings.get(child).ok())
-            .and_then(|handle| materials.get(&handle.0))
+            .and_then(|handle| materials.as_ref()?.get(&handle.0))
             .map(|material| material.glyph.color().w);
         fade.start_alpha = Some(drawn.unwrap_or_else(|| glyph.foreground().alpha()));
     }

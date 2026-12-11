@@ -136,8 +136,8 @@ impl ColorEffect {
     /// colors in linear light.
     fn to_uniform(self) -> GridMaterialEffect {
         GridMaterialEffect {
-            tint_color: linear_color(self.tint_color),
-            mix_color: linear_color(self.mix_color),
+            tint_color: linear_color(self.tint_color, 1.0),
+            mix_color: linear_color(self.mix_color, 0.0),
             saturation: finite_or(self.saturation, 1.0).max(0.0),
             tint_strength: unit_or(self.tint_strength, 0.0),
             mix_amount: unit_or(self.mix_amount, 0.0),
@@ -161,9 +161,22 @@ fn unit_or(value: f32, neutral: f32) -> f32 {
     finite_or(value, neutral).clamp(0.0, 1.0)
 }
 
-fn linear_color(color: Color) -> Vec4 {
+/// The largest linear channel value the shader receives. Larger values (a bright HDR color)
+/// are clamped to it, so one huge channel cannot blow a cell out to pure white.
+const MAXIMUM_LINEAR_CHANNEL: f32 = 16.0;
+
+/// Converts to linear light for the shader. A non-finite channel becomes `neutral` (1 for a
+/// tint, which multiplies, and 0 for a mix, which blends toward it), and every channel is clamped
+/// to 0 up to [`MAXIMUM_LINEAR_CHANNEL`].
+fn linear_color(color: Color, neutral: f32) -> Vec4 {
     let linear = LinearRgba::from(color);
-    Vec4::new(linear.red, linear.green, linear.blue, 0.0)
+    let channel = |value: f32| finite_or(value, neutral).clamp(0.0, MAXIMUM_LINEAR_CHANNEL);
+    Vec4::new(
+        channel(linear.red),
+        channel(linear.green),
+        channel(linear.blue),
+        0.0,
+    )
 }
 
 /// A color change for everything a layer draws, or for a whole [`GridStack`] when placed on the
@@ -470,6 +483,24 @@ mod tests {
             assert_eq!(mirror_foreground(sample, &neutral), sample);
             assert_eq!(mirror_background(sample, &neutral), sample);
         }
+    }
+
+    #[test]
+    fn non_finite_and_huge_color_channels_become_neutral_or_clamped() {
+        let broken = Color::linear_rgb(f32::NAN, f32::INFINITY, -f32::INFINITY);
+        let uniform = ColorEffect::NEUTRAL
+            .with_tint(broken, 1.0)
+            .with_mix(broken, 1.0)
+            .to_uniform();
+        assert_eq!(uniform.tint_color.truncate(), Vec3::ONE);
+        assert_eq!(uniform.mix_color.truncate(), Vec3::ZERO);
+        let huge = ColorEffect::NEUTRAL
+            .with_tint(Color::linear_rgb(1.0e30, 0.5, 0.25), 1.0)
+            .to_uniform();
+        assert_eq!(
+            huge.tint_color.truncate(),
+            Vec3::new(MAXIMUM_LINEAR_CHANNEL, 0.5, 0.25)
+        );
     }
 
     #[test]

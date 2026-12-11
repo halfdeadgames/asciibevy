@@ -311,6 +311,10 @@ pub struct TerminalGrid {
     /// first use.
     #[reflect(ignore)]
     effect_cells: EffectCellList,
+    /// The sum of every shift this grid was resized with, so a layer that mirrors the grid can
+    /// tell how far the cells moved. Not saved: a loaded or cloned-by-reflection grid starts at 0.
+    #[reflect(ignore)]
+    accumulated_shift: IVec2,
 }
 
 /// The row-major indices, ascending, of the cells that carry a per-cell effect, so running the
@@ -391,6 +395,7 @@ impl Clone for TerminalGrid {
             wide_characters: self.wide_characters,
             serial: GridSerial::next(),
             effect_cells: self.effect_cells.clone(),
+            accumulated_shift: self.accumulated_shift,
         }
     }
 }
@@ -512,7 +517,13 @@ impl TerminalGrid {
             wide_characters: WideCharacters::OneCell,
             serial: GridSerial::next(),
             effect_cells: EffectCellList::default(),
+            accumulated_shift: IVec2::ZERO,
         }
+    }
+
+    /// The sum of every shift this grid was resized with (wrapping), for a layer that follows it.
+    pub(super) const fn accumulated_shift(&self) -> IVec2 {
+        self.accumulated_shift
     }
 
     /// The row-major indices, ascending, of the cells that carry a per-cell effect. Kept in step
@@ -857,6 +868,7 @@ impl TerminalGrid {
         self.height = height;
         self.cells = cells;
         self.effect_cells = EffectCellList::default();
+        self.accumulated_shift = self.accumulated_shift.wrapping_add(shift);
     }
 
     /// Breaks the length invariant the way a savestate load could.

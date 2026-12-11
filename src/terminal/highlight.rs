@@ -152,7 +152,19 @@ type HighlightData = (
     Option<&'static GridFont>,
     Option<&'static LayerBounds>,
     Option<&'static LayerPlacement>,
+    Option<&'static mut FollowedShift>,
 );
+
+/// The target's accumulated resize shift the last time its highlight followed it. The difference
+/// to the target's current value is how far the board moved since, so the tint can move with it.
+/// It also remembers the target grid's serial: a different serial means the grid was replaced as a
+/// whole (or loaded from a savestate), so the shift count is taken over without moving the tints.
+/// It is not saved: a layer without it starts at the target's current shift (no move).
+#[derive(Component, Clone, Copy, Debug)]
+struct FollowedShift {
+    shift: IVec2,
+    serial: u64,
+}
 
 /// What the follow system reads on a target layer.
 type TargetData = (
@@ -164,12 +176,19 @@ type TargetData = (
 
 /// Makes every highlight layer match its target: grid size, font, bounds, and placement. It writes
 /// only what differs, so a layer that already matches is not marked changed or redrawn.
+///
+/// When the target was resized with a shift (its cells moved), the highlight's cells move by the
+/// same amount, so each tint stays on its board cell, also when only the shift changed. A target
+/// grid that is replaced as a whole (`*grid = other`, or a savestate load) restarts its shift
+/// count, so the highlight notices the new grid by its serial and moves no tints for it.
 fn follow_highlight_targets(
     mut highlights: Query<HighlightData>,
     targets: Query<TargetData, Without<HighlightLayer>>,
     mut commands: Commands,
 ) {
-    for (layer, highlight, mut grid, mut dirty_cells, font, bounds, placement) in &mut highlights {
+    for (layer, highlight, mut grid, mut dirty_cells, font, bounds, placement, followed) in
+        &mut highlights
+    {
         // A despawned target is normal: the layer stays and stops following.
         let Ok((target_grid, target_font, target_bounds, target_placement)) =
             targets.get(highlight.target())
@@ -177,9 +196,30 @@ fn follow_highlight_targets(
             continue;
         };
         let (width, height) = (target_grid.width(), target_grid.height());
-        if grid.width() != width || grid.height() != height {
-            grid.resize_shifted(width, height, IVec2::ZERO, Cell::TRANSPARENT);
+        let target_shift = target_grid.accumulated_shift();
+        let target_serial = target_grid.serial();
+        let seen_shift = followed
+            .as_ref()
+            .filter(|followed| followed.serial == target_serial)
+            .map_or(target_shift, |followed| followed.shift);
+        let shift = target_shift.wrapping_sub(seen_shift);
+        if grid.width() != width || grid.height() != height || shift != IVec2::ZERO {
+            grid.resize_shifted(width, height, shift, Cell::TRANSPARENT);
             dirty_cells.mark_all();
+        }
+        match followed {
+            Some(mut followed) => {
+                if followed.shift != target_shift || followed.serial != target_serial {
+                    followed.shift = target_shift;
+                    followed.serial = target_serial;
+                }
+            }
+            None => {
+                commands.entity(layer).insert(FollowedShift {
+                    shift: target_shift,
+                    serial: target_serial,
+                });
+            }
         }
         if let Some(target_font) = target_font
             && font != Some(target_font)
@@ -415,6 +455,76 @@ mod tests {
         assert_eq!(grid_size(&app, highlight), Some(UVec2::new(7, 2)));
         assert_eq!(bounds_of(&app, highlight), Some(larger));
         assert!(all_transparent(&app, highlight));
+    }
+
+    fn tint_background_at(app: &App, highlight: Entity, x: i32) -> Option<Color> {
+        app.world()
+            .get::<TerminalGrid>(highlight)
+            .and_then(|grid| grid.get(IVec2::new(x, 1)).map(|cell| cell.background()))
+    }
+
+    fn highlight_over_a_tinted_grid(app: &mut App) -> (Entity, Entity) {
+        let target = app
+            .world_mut()
+            .spawn((
+                TerminalGrid::from(GridCanvas::new(4, 4, Cell::default())),
+                WIDE,
+            ))
+            .id();
+        let highlight = app.world_mut().spawn(HighlightLayer::over(target)).id();
+        app.update();
+        app.update();
+        if let Some(mut grid) = app.world_mut().get_mut::<TerminalGrid>(highlight) {
+            grid.set(IVec2::new(1, 1), Cell::TRANSPARENT.with_background(TINT));
+        }
+        (target, highlight)
+    }
+
+    #[test]
+    fn a_highlight_follows_a_shifted_target_resize() {
+        let mut app = test_app();
+        let (target, highlight) = highlight_over_a_tinted_grid(&mut app);
+        // The target grows by two columns at the left: board cell (1, 1) is now at (3, 1).
+        if let Some(mut grid) = app.world_mut().get_mut::<TerminalGrid>(target) {
+            grid.resize_shifted(6, 4, IVec2::new(2, 0), Cell::default());
+        }
+        app.update();
+        assert_ne!(tint_background_at(&app, highlight, 1), Some(TINT));
+        assert_eq!(tint_background_at(&app, highlight, 3), Some(TINT));
+    }
+
+    #[test]
+    fn replacing_the_target_grid_wholesale_moves_no_tints() {
+        let mut app = test_app();
+        let (target, highlight) = highlight_over_a_tinted_grid(&mut app);
+        if let Some(mut grid) = app.world_mut().get_mut::<TerminalGrid>(target) {
+            grid.resize_shifted(6, 4, IVec2::new(2, 0), Cell::default());
+        }
+        app.update();
+        assert_eq!(tint_background_at(&app, highlight, 3), Some(TINT));
+        app.world_mut()
+            .entity_mut(target)
+            .insert(TerminalGrid::from(GridCanvas::new(6, 4, Cell::default())));
+        app.update();
+        app.update();
+        assert_eq!(tint_background_at(&app, highlight, 3), Some(TINT));
+    }
+
+    #[test]
+    fn a_highlight_follows_a_shift_that_keeps_the_size() {
+        let mut app = test_app();
+        let (target, highlight) = highlight_over_a_tinted_grid(&mut app);
+        if let Some(mut grid) = app.world_mut().get_mut::<TerminalGrid>(target) {
+            grid.resize_shifted(4, 4, IVec2::new(1, 0), Cell::default());
+        }
+        app.update();
+        assert_eq!(tint_background_at(&app, highlight, 2), Some(TINT));
+        app.update();
+        assert_eq!(
+            tint_background_at(&app, highlight, 2),
+            Some(TINT),
+            "a shift is applied once"
+        );
     }
 
     #[test]
