@@ -30,10 +30,11 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::{
+    ecs::system::SystemParam,
     input::mouse::MouseScrollUnit,
     picking::{
         backend::HitData,
-        hover::HoverMap,
+        hover::{HoverMap, PreviousHoverMap},
         pointer::{PointerButton, PointerId},
     },
     prelude::*,
@@ -286,18 +287,30 @@ fn trigger_pressed(
     }
 }
 
-/// The cell of `layer` under `pointer_id` in this frame's hover map, if any.
+/// The two hover maps a release reads: this frame's, and the frame before's as a fallback.
+#[derive(SystemParam)]
+struct ReleaseHover<'w> {
+    current: Res<'w, HoverMap>,
+    previous: Res<'w, PreviousHoverMap>,
+}
+
+/// The cell of `layer` under `pointer_id` at the release, if any.
 ///
-/// Bevy builds the hover map before it sends pointer events, so it holds where the pointer is at
-/// the release. The hit that a click carries is from the frame before, and can be stale.
+/// Bevy builds the hover map before it sends pointer events, so this frame's map holds where the
+/// pointer is at the release. The hit that a click carries is from the frame before, and can be
+/// stale. Bevy gives every live pointer an entry, even one over nothing, so a missing entry means
+/// the pointer is already gone (a lifted finger whose pointer was despawned before its release was
+/// read); then the frame before's map is the last place it was seen.
 fn current_hover_cell(
     pointer: &GridPointer,
-    hover_map: &HoverMap,
+    hover: &ReleaseHover,
     pointer_id: PointerId,
     layer: Entity,
 ) -> Option<IVec2> {
-    hover_map
+    hover
+        .current
         .get(&pointer_id)
+        .or_else(|| hover.previous.get(&pointer_id))
         .and_then(|hits| hits.get(&layer))
         .and_then(|hit| pointer.cell_at_hit(layer, hit))
 }
@@ -308,7 +321,7 @@ fn trigger_clicked(
     on: On<PointerClick>,
     pointer: GridPointer,
     layers: Query<Has<OverlayLayer>, With<TerminalGrid>>,
-    hover_map: Res<HoverMap>,
+    hover: ReleaseHover,
     mut starts: ResMut<CellPressStarts>,
     mut commands: Commands,
 ) {
@@ -326,8 +339,7 @@ fn trigger_clicked(
     // follows this click, so the pointer must also be on the press cell now. Without a drag no
     // drag end comes, and the click's hit decides.
     let cell = if starts.1.contains(&key) {
-        let Some(current) = current_hover_cell(&pointer, &hover_map, on.pointer.id, on.entity)
-        else {
+        let Some(current) = current_hover_cell(&pointer, &hover, on.pointer.id, on.entity) else {
             return;
         };
         current
@@ -359,7 +371,7 @@ fn trigger_drag_end(
     on: On<PointerDragEnd>,
     pointer: GridPointer,
     layers: Query<(), With<TerminalGrid>>,
-    hovered: Res<HoverMap>,
+    hover: ReleaseHover,
     mut starts: ResMut<CellPressStarts>,
     mut commands: Commands,
 ) {
@@ -384,7 +396,7 @@ fn trigger_drag_end(
         }
         return;
     }
-    let end_cell = current_hover_cell(&pointer, &hovered, on.pointer.id, layer);
+    let end_cell = current_hover_cell(&pointer, &hover, on.pointer.id, layer);
     match end_cell {
         Some(end_cell) if end_cell == start_cell => commands.trigger(CellClicked {
             layer,
@@ -587,6 +599,7 @@ mod tests {
         let mut world = world_with_fonts();
         world.init_resource::<Heard>();
         world.init_resource::<HoverMap>();
+        world.init_resource::<PreviousHoverMap>();
         world.init_resource::<CellPressStarts>();
         world.add_observer(trigger_pressed);
         world.add_observer(trigger_clicked);
@@ -659,15 +672,26 @@ mod tests {
     }
 
     /// Tells Bevy's hover bookkeeping that the mouse hovers `layer` at cell `x`, `y`, or nothing.
+    /// Like Bevy, a live pointer keeps an entry even when it hovers nothing.
     fn hover(world: &mut World, over: Option<(Entity, u32, u32)>) {
         let mut current = world.resource_mut::<HoverMap>();
         current.clear();
+        let entry = current.entry(PointerId::Mouse).or_default();
         if let Some((layer, x, y)) = over {
-            current
-                .entry(PointerId::Mouse)
-                .or_default()
-                .insert(layer, hit_at(x, y));
+            entry.insert(layer, hit_at(x, y));
         }
+    }
+
+    /// Removes the mouse from this frame's hover map, as when Bevy despawned its pointer, and puts
+    /// it over `layer` at cell `x`, `y` in the frame before's map.
+    fn pointer_gone_after_hovering(world: &mut World, layer: Entity, x: u32, y: u32) {
+        world.resource_mut::<HoverMap>().clear();
+        let mut previous = world.resource_mut::<PreviousHoverMap>();
+        previous.clear();
+        previous
+            .entry(PointerId::Mouse)
+            .or_default()
+            .insert(layer, hit_at(x, y));
     }
 
     // A bare world applies the commands that an observer queues only on `flush`; the app does
@@ -796,6 +820,30 @@ mod tests {
                 HeardEvent::Pressed(IVec2::new(1, 1)),
                 HeardEvent::Cancelled(IVec2::new(1, 1)),
                 HeardEvent::Released(IVec2::new(1, 1))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_release_after_the_pointer_is_gone_ends_the_drag_where_it_was_last_seen() {
+        // A lifted finger's pointer can be despawned before its release is read, so this frame's
+        // hover map has no entry for it at all; the frame before's map still says where it was.
+        let mut world = world_with_observers();
+        let layer = board(&mut world);
+        press(&mut world, layer, 0, 0);
+        drag_start(&mut world, layer, 0, 0);
+        pointer_gone_after_hovering(&mut world, layer, 3, 2);
+        click_with_hit(&mut world, layer, 0, 0);
+        drag_end(&mut world, layer);
+        assert_eq!(
+            heard(&world),
+            [
+                HeardEvent::Pressed(IVec2::new(0, 0)),
+                HeardEvent::DragEnd {
+                    start: IVec2::new(0, 0),
+                    end: IVec2::new(3, 2)
+                },
+                HeardEvent::Released(IVec2::new(0, 0))
             ]
         );
     }
