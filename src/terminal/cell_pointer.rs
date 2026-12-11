@@ -27,13 +27,13 @@
 //! clear a pressed look in one place. A canceled pointer sends [`CellReleased`] too, with no other
 //! end event before it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     input::mouse::MouseScrollUnit,
     picking::{
         backend::HitData,
-        hover::PreviousHoverMap,
+        hover::HoverMap,
         pointer::{PointerButton, PointerId},
     },
     prelude::*,
@@ -165,7 +165,16 @@ pub struct CellReleased {
 
 /// The cell each held button went down on, until its gesture ends. Input state, not saved.
 #[derive(Resource, Default, Debug)]
-pub(super) struct CellPressStarts(HashMap<(PointerId, PointerButton), (Entity, IVec2)>);
+pub(super) struct CellPressStarts(
+    HashMap<(PointerId, PointerButton), (Entity, IVec2)>,
+    // Presses for which Bevy sent a drag start: only those get a drag end after their click.
+    HashSet<(PointerId, PointerButton)>,
+);
+
+/// Notes that a drag began for the press, so its click leaves the end to [`trigger_drag_end`].
+fn note_drag_started(on: On<PointerDragStart>, mut starts: ResMut<CellPressStarts>) {
+    starts.1.insert((on.pointer.id, on.button));
+}
 
 /// The wheel or a touch scrolled over a cell of the layer. It is triggered on the layer entity.
 #[derive(EntityEvent, Clone, Copy, Debug, PartialEq)]
@@ -264,6 +273,7 @@ fn trigger_pressed(
         starts.0.retain(|_, (layer, _)| layers.contains(*layer));
     }
     if let Some(cell) = event_cell(&pointer, &layers, on.entity, &on.hit) {
+        starts.1.remove(&(on.pointer.id, on.button));
         starts
             .0
             .insert((on.pointer.id, on.button), (on.entity, cell));
@@ -276,29 +286,59 @@ fn trigger_pressed(
     }
 }
 
+/// The cell of `layer` under `pointer_id` in this frame's hover map, if any.
+///
+/// Bevy builds the hover map before it sends pointer events, so it holds where the pointer is at
+/// the release. The hit that a click carries is from the frame before, and can be stale.
+fn current_hover_cell(
+    pointer: &GridPointer,
+    hover_map: &HoverMap,
+    pointer_id: PointerId,
+    layer: Entity,
+) -> Option<IVec2> {
+    hover_map
+        .get(&pointer_id)
+        .and_then(|hits| hits.get(&layer))
+        .and_then(|hit| pointer.cell_at_hit(layer, hit))
+}
+
 /// Bevy sends the click before the drag end, and after a drag too. A click on the press cell ends
 /// the gesture; a click on another cell is left to [`trigger_drag_end`], which follows it.
 fn trigger_clicked(
     on: On<PointerClick>,
     pointer: GridPointer,
     layers: Query<Has<OverlayLayer>, With<TerminalGrid>>,
+    hover_map: Res<HoverMap>,
     mut starts: ResMut<CellPressStarts>,
     mut commands: Commands,
 ) {
     if on.entity != on.original_event_target() {
         return;
     }
-    let Some(cell) = event_cell(&pointer, &layers, on.entity, &on.hit) else {
+    let Some(hit_cell) = event_cell(&pointer, &layers, on.entity, &on.hit) else {
         return;
     };
     let key = (on.pointer.id, on.button);
     let Some(&(layer, start_cell)) = starts.0.get(&key) else {
         return;
     };
+    // The click's own hit may be a frame old. After a drag began, Bevy sends a drag end that
+    // follows this click, so the pointer must also be on the press cell now. Without a drag no
+    // drag end comes, and the click's hit decides.
+    let cell = if starts.1.contains(&key) {
+        let Some(current) = current_hover_cell(&pointer, &hover_map, on.pointer.id, on.entity)
+        else {
+            return;
+        };
+        current
+    } else {
+        hit_cell
+    };
     if layer != on.entity || start_cell != cell {
         return;
     }
     starts.0.remove(&key);
+    starts.1.remove(&key);
     commands.trigger(CellClicked {
         layer,
         cell,
@@ -314,12 +354,12 @@ fn trigger_clicked(
 }
 
 /// Ends a gesture that a click did not end: the release was on another cell, or off the layer.
-/// The end cell comes from where Bevy had the pointer hovering, the same data its click uses.
+/// The end cell comes from this frame's hover map, where the pointer is at the release.
 fn trigger_drag_end(
     on: On<PointerDragEnd>,
     pointer: GridPointer,
     layers: Query<(), With<TerminalGrid>>,
-    hovered: Res<PreviousHoverMap>,
+    hovered: Res<HoverMap>,
     mut starts: ResMut<CellPressStarts>,
     mut commands: Commands,
 ) {
@@ -331,6 +371,7 @@ fn trigger_drag_end(
     let Some((layer, start_cell)) = starts.0.remove(&(on.pointer.id, on.button)) else {
         return;
     };
+    starts.1.remove(&(on.pointer.id, on.button));
     if layer != on.entity {
         // The start is gone, so the gesture ended: the stored layer is still owed its release.
         if layers.contains(layer) {
@@ -343,10 +384,7 @@ fn trigger_drag_end(
         }
         return;
     }
-    let end_cell = hovered
-        .get(&on.pointer.id)
-        .and_then(|hits| hits.get(&layer))
-        .and_then(|hit| pointer.cell_at_hit(layer, hit));
+    let end_cell = current_hover_cell(&pointer, &hovered, on.pointer.id, layer);
     match end_cell {
         Some(end_cell) if end_cell == start_cell => commands.trigger(CellClicked {
             layer,
@@ -507,6 +545,7 @@ pub(super) fn add_cell_pointer_systems(app: &mut App) {
     app.init_resource::<CellPressStarts>()
         .add_observer(trigger_pressed)
         .add_observer(trigger_clicked)
+        .add_observer(note_drag_started)
         .add_observer(trigger_drag_end)
         .add_observer(forget_canceled_presses)
         .add_observer(trigger_scrolled)
@@ -547,10 +586,11 @@ mod tests {
     fn world_with_observers() -> World {
         let mut world = world_with_fonts();
         world.init_resource::<Heard>();
-        world.init_resource::<PreviousHoverMap>();
+        world.init_resource::<HoverMap>();
         world.init_resource::<CellPressStarts>();
         world.add_observer(trigger_pressed);
         world.add_observer(trigger_clicked);
+        world.add_observer(note_drag_started);
         world.add_observer(trigger_drag_end);
         world.add_observer(forget_canceled_presses);
         world.add_observer(trigger_scrolled);
@@ -620,10 +660,10 @@ mod tests {
 
     /// Tells Bevy's hover bookkeeping that the mouse hovers `layer` at cell `x`, `y`, or nothing.
     fn hover(world: &mut World, over: Option<(Entity, u32, u32)>) {
-        let mut previous = world.resource_mut::<PreviousHoverMap>();
-        previous.clear();
+        let mut current = world.resource_mut::<HoverMap>();
+        current.clear();
         if let Some((layer, x, y)) = over {
-            previous
+            current
                 .entry(PointerId::Mouse)
                 .or_default()
                 .insert(layer, hit_at(x, y));
@@ -653,7 +693,13 @@ mod tests {
         world.flush();
     }
 
+    /// A click whose pointer rests on the same cell now as the click's hit says.
     fn click(world: &mut World, layer: Entity, x: u32, y: u32) {
+        hover(world, Some((layer, x, y)));
+        click_with_hit(world, layer, x, y);
+    }
+
+    fn click_with_hit(world: &mut World, layer: Entity, x: u32, y: u32) {
         world.trigger(PointerClick {
             entity: layer,
             pointer: pointer(),
@@ -750,6 +796,67 @@ mod tests {
                 HeardEvent::Pressed(IVec2::new(1, 1)),
                 HeardEvent::Cancelled(IVec2::new(1, 1)),
                 HeardEvent::Released(IVec2::new(1, 1))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_move_and_release_in_one_frame_ends_the_drag_on_the_new_cell() {
+        let mut world = world_with_observers();
+        let layer = board(&mut world);
+        press(&mut world, layer, 0, 0);
+        drag_start(&mut world, layer, 0, 0);
+        // Bevy's click hit is from the frame before; the hover map already has the new cell.
+        hover(&mut world, Some((layer, 3, 2)));
+        click_with_hit(&mut world, layer, 0, 0);
+        drag_end(&mut world, layer);
+        assert_eq!(
+            heard(&world),
+            [
+                HeardEvent::Pressed(IVec2::new(0, 0)),
+                HeardEvent::DragEnd {
+                    start: IVec2::new(0, 0),
+                    end: IVec2::new(3, 2)
+                },
+                HeardEvent::Released(IVec2::new(0, 0))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_click_without_a_drag_ends_the_gesture_even_if_the_hover_changed() {
+        let mut world = world_with_observers();
+        let layer = board(&mut world);
+        press(&mut world, layer, 1, 1);
+        // The layer moved under a still pointer: no drag events, only the hover map changed.
+        hover(&mut world, Some((layer, 3, 2)));
+        click_with_hit(&mut world, layer, 1, 1);
+        assert_eq!(
+            heard(&world),
+            [
+                HeardEvent::Pressed(IVec2::new(1, 1)),
+                HeardEvent::Clicked(IVec2::new(1, 1)),
+                HeardEvent::Released(IVec2::new(1, 1))
+            ]
+        );
+        assert!(world.resource::<CellPressStarts>().0.is_empty());
+    }
+
+    #[test]
+    fn leaving_the_layer_and_releasing_in_one_frame_cancels_the_drag() {
+        let mut world = world_with_observers();
+        let layer = board(&mut world);
+        press(&mut world, layer, 0, 0);
+        drag_start(&mut world, layer, 0, 0);
+        hover(&mut world, None);
+        click_with_hit(&mut world, layer, 0, 0);
+        drag_end(&mut world, layer);
+        assert_eq!(
+            heard(&world),
+            [
+                HeardEvent::Pressed(IVec2::new(0, 0)),
+                HeardEvent::Cancelled(IVec2::new(0, 0)),
+                HeardEvent::Released(IVec2::new(0, 0))
             ]
         );
     }
