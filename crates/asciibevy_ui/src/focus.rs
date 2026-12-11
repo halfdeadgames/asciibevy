@@ -18,8 +18,10 @@ use crate::{looks::WidgetLook, save_support::SaveStateAppExt};
 /// Which widget has the keys. It is a resource, saved with savestates, and `None` at the start.
 ///
 /// The library moves it for you: a press on an enabled [`Focusable`] takes the focus, a press on
-/// anything else clears it (a press on a disabled [`Focusable`] changes nothing), and Tab and
-/// Shift+Tab walk through the enabled focusables. A custom widget reads it to know whether keys
+/// anything else clears it (a press on a disabled or hidden [`Focusable`] changes nothing), and
+/// Tab and Shift+Tab walk through the enabled, visible focusables. A widget is hidden when it or
+/// a parent is set to `Visibility::Hidden`; hidden widgets are skipped, and a focused widget that
+/// becomes hidden loses the focus. A custom widget reads it to know whether keys
 /// are for it, and reacts to [`FocusGained`] and [`FocusLost`] when it needs to know the moment
 /// that changes.
 ///
@@ -98,6 +100,10 @@ impl Focus {
 /// Marks a widget that can take the keys. Tab visits the widgets by `tab_order` (lowest first),
 /// and widgets with the same `tab_order` in the order they were spawned. Tab is ignored while
 /// Control, Alt, or Super is held, so Ctrl+Tab and similar stay free for your game.
+///
+/// Tab skips a widget that is hidden, and a press cannot focus it. A widget is hidden when it or
+/// a parent (such as its terminal or scene) is set to `Visibility::Hidden`, unless a closer
+/// `Visibility::Visible` overrides that, as in Bevy. This works in headless apps too.
 ///
 /// It requires [`WidgetLook`] and `PickEmptyCells`, so the whole widget layer takes presses
 /// and hovers, even over its empty cells. The widget should be its own layer (such as a `Panel`),
@@ -235,14 +241,35 @@ fn stamp_spawn_sequence(
     commands.entity(add.entity).insert(SpawnSequence(counter.0));
 }
 
+/// Walks up from `entity` with the same rule as Bevy's visibility propagation, but without
+/// needing its systems (headless apps never run them): `Hidden` hides, `Visible` shows whatever
+/// the parents say, and `Inherited` or no `Visibility` asks the parent. The root counts as shown.
+fn is_shown(entity: Entity, hierarchy: &Query<(Option<&Visibility>, Option<&ChildOf>)>) -> bool {
+    let mut current = entity;
+    while let Ok((visibility, parent)) = hierarchy.get(current) {
+        match visibility {
+            Some(Visibility::Hidden) => return false,
+            Some(Visibility::Visible) => return true,
+            Some(Visibility::Inherited) | None => {}
+        }
+        match parent {
+            Some(parent) => current = parent.parent(),
+            None => return true,
+        }
+    }
+    true
+}
+
 fn focus_on_press(
     press: On<CellPressed>,
     widgets: Query<Has<WidgetDisabled>, With<Focusable>>,
+    hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
     mut focus: ResMut<Focus>,
 ) {
     let wanted = match widgets.get(press.layer) {
-        // A disabled widget ignores the press, so the focus stays where it is.
+        // A disabled or hidden widget ignores the press, so the focus stays where it is.
         Ok(true) => return,
+        Ok(false) if !is_shown(press.layer, &hierarchy) => return,
         Ok(false) => Some(press.layer),
         // Not a focusable: a press elsewhere takes the focus away.
         Err(_) => None,
@@ -261,6 +288,7 @@ fn move_focus_with_tab(
     mut keys: MessageReader<KeyboardInput>,
     held: Res<ButtonInput<KeyCode>>,
     widgets: Query<(Entity, &Focusable, &SpawnSequence), Without<WidgetDisabled>>,
+    hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
     mut focus: ResMut<Focus>,
 ) {
     for key in keys.read() {
@@ -280,6 +308,7 @@ fn move_focus_with_tab(
         }
         let mut sorted: Vec<_> = widgets
             .iter()
+            .filter(|(widget, _, _)| is_shown(*widget, &hierarchy))
             .map(|(widget, focusable, sequence)| (focusable.tab_order, sequence.0, widget))
             .collect();
         sorted.sort_unstable();
@@ -295,14 +324,17 @@ fn move_focus_with_tab(
 
 fn clear_invalid_focus(
     focusables: Query<Has<WidgetDisabled>, With<Focusable>>,
+    hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
     mut focus: ResMut<Focus>,
 ) {
     // No focus is the normal case.
     let Some(widget) = focus.current() else {
         return;
     };
-    // An error means the entity is gone or is no longer focusable; true means it is disabled.
-    if !matches!(focusables.get(widget), Ok(false)) {
+    // An error means the entity is gone or is no longer focusable; otherwise it must be enabled
+    // and shown.
+    let usable = matches!(focusables.get(widget), Ok(false)) && is_shown(widget, &hierarchy);
+    if !usable {
         focus.clear();
     }
 }
@@ -515,6 +547,79 @@ mod tests {
         assert_eq!(current(&app), Some(last));
         press_cell_on(&mut app, first);
         assert_eq!(current(&app), Some(first));
+    }
+
+    // MinimalPlugins has no visibility propagation, so the focus code reads `Visibility` and
+    // `ChildOf` itself.
+    #[test]
+    fn hidden_widget_is_skipped_by_tab() {
+        let mut app = focus_app();
+        app.world_mut()
+            .spawn((Focusable::default(), Visibility::Hidden));
+        press_tab(&mut app);
+        assert_eq!(current(&app), None);
+    }
+
+    #[test]
+    fn widget_under_a_hidden_parent_is_skipped_by_tab() {
+        let mut app = focus_app();
+        let parent = app.world_mut().spawn(Visibility::Hidden).id();
+        let child = app.world_mut().spawn(ChildOf(parent)).id();
+        app.world_mut()
+            .spawn((Focusable::default(), Visibility::Inherited, ChildOf(child)));
+        press_tab(&mut app);
+        assert_eq!(current(&app), None);
+    }
+
+    #[test]
+    fn visible_widget_under_a_hidden_parent_is_still_shown() {
+        let mut app = focus_app();
+        let parent = app.world_mut().spawn(Visibility::Hidden).id();
+        let widget = app
+            .world_mut()
+            .spawn((Focusable::default(), Visibility::Visible, ChildOf(parent)))
+            .id();
+        press_tab(&mut app);
+        assert_eq!(current(&app), Some(widget));
+    }
+
+    #[test]
+    fn widget_with_default_visibility_is_tabbed() {
+        let mut app = focus_app();
+        let widget = app
+            .world_mut()
+            .spawn((Focusable::default(), Visibility::default()))
+            .id();
+        press_tab(&mut app);
+        assert_eq!(current(&app), Some(widget));
+    }
+
+    #[test]
+    fn focus_clears_when_the_widget_becomes_hidden() {
+        let mut app = focus_app();
+        let widget = spawn_focusable(&mut app, 0);
+        press_cell_on(&mut app, widget);
+        assert_eq!(current(&app), Some(widget));
+        app.world_mut()
+            .entity_mut(widget)
+            .insert(Visibility::Hidden);
+        app.update();
+        assert_eq!(current(&app), None);
+        let log = app.world().resource::<FocusLog>();
+        assert_eq!(log.lost, [widget]);
+    }
+
+    #[test]
+    fn a_press_on_a_hidden_widget_is_ignored() {
+        let mut app = focus_app();
+        let visible = spawn_focusable(&mut app, 0);
+        let hidden = app
+            .world_mut()
+            .spawn((Focusable::default(), Visibility::Hidden))
+            .id();
+        press_cell_on(&mut app, visible);
+        press_cell_on(&mut app, hidden);
+        assert_eq!(current(&app), Some(visible));
     }
 
     #[test]
