@@ -18,9 +18,10 @@ use crate::{looks::WidgetLook, save_support::SaveStateAppExt};
 /// Which widget has the keys. It is a resource, saved with savestates, and `None` at the start.
 ///
 /// The library moves it for you: a press on an enabled [`Focusable`] takes the focus, a press on
-/// anything else clears it, and Tab and Shift+Tab walk through the enabled focusables. A custom
-/// widget reads it to know whether keys are for it, and reacts to [`FocusGained`] and
-/// [`FocusLost`] when it needs to know the moment that changes.
+/// anything else clears it (a press on a disabled [`Focusable`] changes nothing), and Tab and
+/// Shift+Tab walk through the enabled focusables. A custom widget reads it to know whether keys
+/// are for it, and reacts to [`FocusGained`] and [`FocusLost`] when it needs to know the moment
+/// that changes.
 ///
 /// ```ignore
 /// // A custom widget that only reads keys while it has the focus.
@@ -95,7 +96,8 @@ impl Focus {
 }
 
 /// Marks a widget that can take the keys. Tab visits the widgets by `tab_order` (lowest first),
-/// and widgets with the same `tab_order` in the order they were spawned.
+/// and widgets with the same `tab_order` in the order they were spawned. Tab is ignored while
+/// Control, Alt, or Super is held, so Ctrl+Tab and similar stay free for your game.
 ///
 /// It requires [`WidgetLook`] and `PickEmptyCells`, so the whole widget layer takes presses
 /// and hovers, even over its empty cells. The widget should be its own layer (such as a `Panel`),
@@ -126,8 +128,9 @@ pub struct Focusable {
 }
 
 /// Marks a widget that ignores the pointer and the keys and is drawn grayed out. A disabled
-/// [`Focusable`] is skipped by Tab, a press does not focus it, and if it has the focus when you
-/// add this, the focus is cleared.
+/// [`Focusable`] is skipped by Tab, a press on it leaves the focus unchanged (it neither focuses
+/// the widget nor clears the focus), and if it has the focus when you add this, the focus is
+/// cleared.
 ///
 /// It is not Bevy's `Disabled`, which hides an entity from every query. A widget with
 /// `WidgetDisabled` stays visible and queryable: your own systems check for it.
@@ -160,7 +163,9 @@ pub struct FocusGained {
 
 /// Sent to a widget when it loses the focus, once per change, before [`FocusGained`] goes to the
 /// next widget. It is triggered on the widget, and only when the widget still exists, so it never
-/// arrives for a despawned widget.
+/// arrives for a despawned widget. A widget given Bevy's own `Disabled` component, which hides an
+/// entity from queries, is treated like a despawned one: the focus clears and no `FocusLost` is
+/// sent.
 ///
 /// ```ignore
 /// // A custom widget that stops editing when it loses the focus.
@@ -232,11 +237,17 @@ fn stamp_spawn_sequence(
 
 fn focus_on_press(
     press: On<CellPressed>,
-    widgets: Query<(), (With<Focusable>, Without<WidgetDisabled>)>,
+    widgets: Query<Has<WidgetDisabled>, With<Focusable>>,
     mut focus: ResMut<Focus>,
 ) {
+    let wanted = match widgets.get(press.layer) {
+        // A disabled widget ignores the press, so the focus stays where it is.
+        Ok(true) => return,
+        Ok(false) => Some(press.layer),
+        // Not a focusable: a press elsewhere takes the focus away.
+        Err(_) => None,
+    };
     // Comparing first keeps the change tick quiet when nothing changes.
-    let wanted = widgets.contains(press.layer).then_some(press.layer);
     if focus.current() == wanted {
         return;
     }
@@ -254,6 +265,17 @@ fn move_focus_with_tab(
 ) {
     for key in keys.read() {
         if key.state != ButtonState::Pressed || key.logical_key != Key::Tab {
+            continue;
+        }
+        // Ctrl, Alt, or Super plus Tab belongs to the game or the OS.
+        if held.any_pressed([
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+            KeyCode::AltLeft,
+            KeyCode::AltRight,
+            KeyCode::SuperLeft,
+            KeyCode::SuperRight,
+        ]) {
             continue;
         }
         let mut sorted: Vec<_> = widgets
@@ -490,9 +512,33 @@ mod tests {
         press_tab(&mut app);
         assert_eq!(current(&app), Some(last));
         press_cell_on(&mut app, disabled);
-        assert_eq!(current(&app), None);
+        assert_eq!(current(&app), Some(last));
         press_cell_on(&mut app, first);
         assert_eq!(current(&app), Some(first));
+    }
+
+    #[test]
+    fn a_press_on_a_disabled_widget_keeps_an_empty_focus_empty() {
+        let mut app = focus_app();
+        let disabled = app
+            .world_mut()
+            .spawn((Focusable::default(), WidgetDisabled))
+            .id();
+        press_cell_on(&mut app, disabled);
+        assert_eq!(current(&app), None);
+    }
+
+    #[test]
+    fn control_alt_or_super_with_tab_leaves_the_focus() {
+        for modifier in [KeyCode::ControlLeft, KeyCode::AltRight, KeyCode::SuperLeft] {
+            let mut app = focus_app();
+            spawn_focusable(&mut app, 0);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(modifier);
+            press_tab(&mut app);
+            assert_eq!(current(&app), None, "{modifier:?} plus Tab moved the focus");
+        }
     }
 
     #[test]

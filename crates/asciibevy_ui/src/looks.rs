@@ -3,6 +3,7 @@
 use asciibevy::{CellPaint, CellPressed, CellReleased, HoveredCell};
 use bevy::{
     ecs::reflect::{ReflectComponent, ReflectResource},
+    picking::pointer::{PointerButton, PointerId},
     prelude::*,
 };
 
@@ -18,6 +19,9 @@ use crate::focus::{Focus, FocusSystems, Focusable, WidgetDisabled};
 ///
 /// It is computed in [`WidgetLookSystems`]; draw `.after(WidgetLookSystems)` to show a new look
 /// in the same frame. A press and release within one frame never shows `Pressed`.
+///
+/// When [`Focusable`](crate::Focusable) is removed from an entity, its look goes back to
+/// [`Normal`](Self::Normal) and stays there.
 ///
 /// ```ignore
 /// fn draw_my_widget(mut widgets: Query<(&WidgetLook, GridWriter), Changed<WidgetLook>>) {
@@ -47,9 +51,9 @@ pub enum WidgetLook {
     Disabled,
 }
 
-/// Present while a pointer button is down on the widget. The library adds it when a press lands
-/// on a [`Focusable`](crate::Focusable) and removes it when that press ends, even if the pointer
-/// has moved off the widget by then. It is input state, so savestates do not keep it. A press and
+/// Present while any pointer button is down on the widget. The library adds it when a press lands
+/// on a [`Focusable`](crate::Focusable) and removes it when the last press ends, even if the
+/// pointer has moved off the widget by then. It is input state, so savestates do not keep it. A press and
 /// release within one frame adds and removes it before any `Update` system sees it.
 ///
 /// Most widgets read [`WidgetLook`] instead; this marker is for a widget that needs to know about
@@ -167,23 +171,65 @@ pub(super) fn add_looks_support(app: &mut App) {
         .register_type::<WidgetTheme>()
         .add_observer(hold_on_press)
         .add_observer(release_hold)
+        .add_observer(reset_look_on_focusable_removed)
         .configure_sets(Update, WidgetLookSystems.after(FocusSystems))
         .add_systems(Update, update_looks.in_set(WidgetLookSystems));
 }
 
+/// The pointer buttons that are down on a widget, so [`PointerHeld`] stays until the last one
+/// comes up. Private: widgets read [`PointerHeld`].
+#[derive(Component, Default)]
+struct HeldPresses(Vec<(PointerId, PointerButton)>);
+
 fn hold_on_press(
     press: On<CellPressed>,
-    widgets: Query<(), With<Focusable>>,
+    mut widgets: Query<Option<&mut HeldPresses>, With<Focusable>>,
     mut commands: Commands,
 ) {
     // Most layers are not widgets, so most presses end here.
-    if widgets.contains(press.layer) {
-        commands.entity(press.layer).insert(PointerHeld);
+    let Ok(held_presses) = widgets.get_mut(press.layer) else {
+        return;
+    };
+    let pair = (press.pointer, press.button);
+    match held_presses {
+        Some(mut held_presses) => {
+            if !held_presses.0.contains(&pair) {
+                held_presses.0.push(pair);
+            }
+        }
+        None => {
+            commands.entity(press.layer).insert(HeldPresses(vec![pair]));
+        }
+    }
+    commands.entity(press.layer).insert(PointerHeld);
+}
+
+fn release_hold(
+    release: On<CellReleased>,
+    mut widgets: Query<&mut HeldPresses>,
+    mut commands: Commands,
+) {
+    // A layer without held presses has nothing to release, such as a plain layer or a widget that
+    // lost its `Focusable`.
+    let Ok(mut held_presses) = widgets.get_mut(release.layer) else {
+        return;
+    };
+    let pair = (release.pointer, release.button);
+    held_presses.0.retain(|held| *held != pair);
+    if held_presses.0.is_empty() {
+        commands
+            .entity(release.layer)
+            .try_remove::<(PointerHeld, HeldPresses)>();
     }
 }
 
-fn release_hold(release: On<CellReleased>, mut commands: Commands) {
-    commands.entity(release.layer).try_remove::<PointerHeld>();
+/// A widget that stops being a [`Focusable`] goes back to a plain look with no held press.
+fn reset_look_on_focusable_removed(remove: On<Remove<Focusable>>, mut commands: Commands) {
+    // The entity may be despawning, so every command is a `try_` one.
+    commands
+        .entity(remove.entity)
+        .try_insert(WidgetLook::Normal)
+        .try_remove::<(PointerHeld, HeldPresses)>();
 }
 
 /// The look for one widget; the first true condition wins.
@@ -268,13 +314,121 @@ mod tests {
     }
 
     fn release(app: &mut App, layer: Entity) {
+        release_button(app, layer, PointerId::Mouse, PointerButton::Primary);
+    }
+
+    fn press_button(app: &mut App, layer: Entity, pointer: PointerId, button: PointerButton) {
+        app.world_mut().trigger(CellPressed {
+            layer,
+            cell: IVec2::ZERO,
+            pointer,
+            button,
+        });
+        app.update();
+    }
+
+    fn release_button(app: &mut App, layer: Entity, pointer: PointerId, button: PointerButton) {
         app.world_mut().trigger(CellReleased {
             layer,
             cell: IVec2::ZERO,
-            pointer: PointerId::Mouse,
-            button: PointerButton::Primary,
+            pointer,
+            button,
         });
         app.update();
+    }
+
+    #[test]
+    fn two_buttons_down_keep_the_hold_until_both_are_released() {
+        let mut app = looks_app();
+        let widget = spawn_widget(&mut app);
+        press_button(&mut app, widget, PointerId::Mouse, PointerButton::Primary);
+        press_button(&mut app, widget, PointerId::Mouse, PointerButton::Secondary);
+        release_button(&mut app, widget, PointerId::Mouse, PointerButton::Primary);
+        assert!(is_held(&app, widget));
+        assert_eq!(look_of(&app, widget), WidgetLook::Pressed);
+        release_button(&mut app, widget, PointerId::Mouse, PointerButton::Secondary);
+        assert!(!is_held(&app, widget));
+        assert_ne!(look_of(&app, widget), WidgetLook::Pressed);
+    }
+
+    #[test]
+    fn two_presses_queued_in_one_frame_both_count() {
+        // The engine triggers cell events through commands, so both presses can arrive in one
+        // batch, before the first one's held-press record has been applied.
+        let mut app = looks_app();
+        let widget = spawn_widget(&mut app);
+        let world = app.world_mut();
+        let mut commands = world.commands();
+        for button in [PointerButton::Primary, PointerButton::Secondary] {
+            commands.trigger(CellPressed {
+                layer: widget,
+                cell: IVec2::ZERO,
+                pointer: PointerId::Mouse,
+                button,
+            });
+        }
+        world.flush();
+        app.update();
+        release_button(&mut app, widget, PointerId::Mouse, PointerButton::Primary);
+        assert!(is_held(&app, widget), "the second press was lost");
+        release_button(&mut app, widget, PointerId::Mouse, PointerButton::Secondary);
+        assert!(!is_held(&app, widget));
+    }
+
+    #[test]
+    fn two_pointers_down_keep_the_hold_until_both_are_released() {
+        let mut app = looks_app();
+        let widget = spawn_widget(&mut app);
+        press_button(&mut app, widget, PointerId::Mouse, PointerButton::Primary);
+        press_button(
+            &mut app,
+            widget,
+            PointerId::Touch(1),
+            PointerButton::Primary,
+        );
+        release_button(&mut app, widget, PointerId::Mouse, PointerButton::Primary);
+        assert!(is_held(&app, widget));
+        release_button(
+            &mut app,
+            widget,
+            PointerId::Touch(1),
+            PointerButton::Primary,
+        );
+        assert!(!is_held(&app, widget));
+    }
+
+    #[test]
+    fn the_same_press_twice_needs_only_one_release() {
+        let mut app = looks_app();
+        let widget = spawn_widget(&mut app);
+        press(&mut app, widget);
+        press(&mut app, widget);
+        release(&mut app, widget);
+        assert!(!is_held(&app, widget));
+    }
+
+    #[test]
+    fn removing_focusable_while_pressed_resets_the_look_and_the_hold() {
+        let mut app = looks_app();
+        let widget = spawn_widget(&mut app);
+        press(&mut app, widget);
+        assert_eq!(look_of(&app, widget), WidgetLook::Pressed);
+        app.world_mut().entity_mut(widget).remove::<Focusable>();
+        release(&mut app, widget);
+        assert_eq!(look_of(&app, widget), WidgetLook::Normal);
+        assert!(!is_held(&app, widget));
+    }
+
+    #[test]
+    fn removing_focusable_while_focused_resets_the_look() {
+        let mut app = looks_app();
+        let widget = spawn_widget(&mut app);
+        app.world_mut().resource_mut::<Focus>().set(widget);
+        app.update();
+        assert_eq!(look_of(&app, widget), WidgetLook::Focused);
+        app.world_mut().entity_mut(widget).remove::<Focusable>();
+        app.update();
+        assert_eq!(look_of(&app, widget), WidgetLook::Normal);
     }
 
     #[test]
