@@ -165,11 +165,15 @@ type ChangedGridData = (
     Entity,
     Ref<'static, TerminalGrid>,
     Mut<'static, DirtyCells>,
-    &'static GridFont,
+    Ref<'static, GridFont>,
     Option<&'static Children>,
 );
 
-type GridOrDirtyCellsChanged = Or<(Changed<TerminalGrid>, Changed<DirtyCells>)>;
+type GridOrDirtyCellsChanged = Or<(
+    Changed<TerminalGrid>,
+    Changed<DirtyCells>,
+    Changed<GridFont>,
+)>;
 
 /// The fonts a drawing reads glyph slots from and the atlases it adds first-drawn glyphs to.
 #[derive(SystemParam)]
@@ -189,7 +193,7 @@ type DrawingHandles = (
 /// differs, because Bevy re-uploads the whole texture whenever the image is flagged.
 ///
 /// A grid whose drawing is missing or sized for other dimensions (it was resized, or could not
-/// be drawn before) gets its font re-inserted instead, which triggers a full rebuild.
+/// be drawn before) gets a full rebuild queued instead.
 ///
 /// A glyph drawn for the first time is added to the font's atlas here.
 ///
@@ -209,29 +213,33 @@ pub(super) fn sync_changed_grids(
         let children = children.map(|children| &children[..]).unwrap_or_default();
         // The rebuild already cleared the drawing and warned when the missing font was set, and
         // this removes any drawing that is left, so the grid never shows stale glyphs. Not
-        // re-inserting the font here avoids repeating the warning on every edit; a later
+        // rebuilding here avoids repeating the warning on every edit; a later
         // insert of a loaded font rebuilds the drawing.
         let (Some(loaded), Some(font_atlas)) = (
-            fonts.glyph_fonts.get(font),
-            fonts.font_atlases.get_mut(font),
+            fonts.glyph_fonts.get(&font),
+            fonts.font_atlases.get_mut(&font),
         ) else {
             despawn_drawings(children, &drawing_markers, commands.reborrow());
             continue;
         };
-        let Some((cell_data, material)) = matching_drawing(children, &grid, &drawings, &images)
-        else {
-            commands.entity(grid_entity).insert(font.clone());
-            continue;
-        };
-        if !grid.is_consistent() {
-            warn!(
-                "grid has {} cells for a {}x{} size; not redrawn",
-                grid.cells().len(),
-                grid.width(),
-                grid.height()
-            );
+        // Same reasoning for a grid that cannot be drawn: the rebuild already warned once, and
+        // rebuilding would warn again on every edit. Resizing it to a drawable size changes the
+        // grid, which passes this check and queues a rebuild below.
+        if undrawable_grid_problem(&grid).is_some() {
+            despawn_drawings(children, &drawing_markers, commands.reborrow());
             continue;
         }
+        // A font replaced in place fires no Insert, so rebuild here. A newly added font is
+        // already covered by the Insert observer.
+        if font.is_changed() && !font.is_added() {
+            commands.queue(move |world: &mut World| rebuild_grid_drawing(world, grid_entity));
+            continue;
+        }
+        let Some((cell_data, material)) = matching_drawing(children, &grid, &drawings, &images)
+        else {
+            commands.queue(move |world: &mut World| rebuild_grid_drawing(world, grid_entity));
+            continue;
+        };
         // Draining the list must not flag it changed, or this would run every frame.
         let grid_replaced = dirty_cells.drawn_grid_serial() != grid.serial();
         let taken_cells = dirty_cells.bypass_change_detection().take();
@@ -568,7 +576,17 @@ pub(super) fn rebuild_grids_with_fonts(world: &mut World, fonts: &[GridFont]) ->
     first_error.map_or(Ok(()), Err)
 }
 
+/// Counts drawing rebuilds when a test registers it, so tests can see a rebuild that leaves no
+/// visible trace (an undrawable grid has no drawing).
+#[cfg(test)]
+#[derive(Resource, Default)]
+struct RebuildCount(u32);
+
 fn rebuild_grid_drawing(world: &mut World, grid_entity: Entity) -> Result {
+    #[cfg(test)]
+    if let Some(mut count) = world.get_resource_mut::<RebuildCount>() {
+        count.0 += 1;
+    }
     match plan_drawing_rebuild(world, grid_entity)? {
         DrawingRebuild::ClearDrawing => despawn_drawing_children(world, grid_entity),
         DrawingRebuild::Replace(specification) => {
@@ -1343,6 +1361,121 @@ mod tests {
         let original_serial = drawn.serial();
         let copy_serial = copy.serial();
         assert_ne!(original_serial, copy_serial);
+    }
+
+    fn mesh_handle_ids(app: &mut App) -> Vec<AssetId<Mesh>> {
+        let world = app.world_mut();
+        world
+            .query::<&Mesh2d>()
+            .iter(world)
+            .map(|mesh| mesh.0.id())
+            .collect()
+    }
+
+    fn replace_font_in_place(mut fonts: Query<&mut GridFont>) {
+        for mut font in &mut fonts {
+            *font = GridFont::named("replacement-font");
+        }
+    }
+
+    fn register_test_font(app: &mut App, font: &GridFont) {
+        let (loaded, atlas) = test_font();
+        app.world_mut()
+            .resource_mut::<GlyphFonts>()
+            .insert_loaded_for_test(font.clone(), loaded);
+        app.world_mut()
+            .resource_mut::<FontAtlases>()
+            .insert(font.clone(), atlas);
+    }
+
+    #[test]
+    fn a_font_replaced_in_place_rebuilds_the_drawing() {
+        let mut app = app_with_a_drawn_grid();
+        register_test_font(&mut app, &GridFont::named("replacement-font"));
+        let before = mesh_handle_ids(&mut app);
+        assert_eq!(before.len(), 1);
+        app.add_systems(Update, replace_font_in_place);
+        for _ in 0..3 {
+            app.update();
+        }
+        let after = mesh_handle_ids(&mut app);
+        assert_eq!(after.len(), 1);
+        assert_ne!(before, after);
+    }
+
+    fn app_with_an_undrawable_grid() -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<GlyphFonts>()
+            .init_resource::<FontAtlases>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<GridMaterial>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<crate::terminal::ScreenEffect>()
+            .init_resource::<RebuildCount>();
+        add_grid_sync_systems(&mut app);
+        app.add_observer(queue_drawing_rebuild);
+        let font = GridFont::named("sync-font");
+        register_test_font(&mut app, &font);
+        let too_wide = MAXIMUM_DRAWN_GRID_SIDE + 1;
+        let grid = app
+            .world_mut()
+            .spawn((TerminalGrid::new(too_wide, 1, plain_cell('a')), font))
+            .id();
+        app.update();
+        (app, grid)
+    }
+
+    fn drawing_count(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), With<GridDrawing>>()
+            .iter(world)
+            .count()
+    }
+
+    #[test]
+    fn an_undrawable_grid_edited_every_frame_is_not_rebuilt_every_frame() {
+        let (mut app, _) = app_with_an_undrawable_grid();
+        let rebuilds_at_spawn = app.world().resource::<RebuildCount>().0;
+        app.add_systems(Update, write_second_cell);
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<RebuildCount>().0, rebuilds_at_spawn);
+        assert_eq!(drawing_count(&mut app), 0);
+    }
+
+    // Regression guard: a grid that becomes drawable again must still get drawn.
+    #[test]
+    fn a_grid_resized_back_to_a_drawable_size_is_drawn() {
+        let (mut app, grid) = app_with_an_undrawable_grid();
+        app.add_systems(Update, write_second_cell);
+        app.update();
+        assert_eq!(drawing_count(&mut app), 0);
+        *app.world_mut()
+            .get_mut::<TerminalGrid>(grid)
+            .expect("the grid still exists") = TerminalGrid::new(2, 1, plain_cell('a'));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(drawing_count(&mut app), 1);
+        let drawn_mesh = mesh_handle_ids(&mut app);
+        app.update();
+        assert_eq!(mesh_handle_ids(&mut app), drawn_mesh);
+    }
+
+    // Regression guard: fix 1 and fix 2 together must not loop on an undrawable grid.
+    #[test]
+    fn a_font_replaced_in_place_on_an_undrawable_grid_does_not_loop() {
+        let (mut app, _) = app_with_an_undrawable_grid();
+        register_test_font(&mut app, &GridFont::named("replacement-font"));
+        let rebuilds_at_spawn = app.world().resource::<RebuildCount>().0;
+        app.add_systems(Update, replace_font_in_place);
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<RebuildCount>().0, rebuilds_at_spawn);
+        assert_eq!(drawing_count(&mut app), 0);
     }
 
     #[test]
