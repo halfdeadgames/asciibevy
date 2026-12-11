@@ -53,7 +53,9 @@ pub struct TypewriterFinished {
 ///   are not drawn yet. Add a [`PagedText`] to reveal what the layer shows.
 /// - Replacing the text with [`WrappedText::set_text`] starts it again, unless the new text
 ///   continues the old one: it starts with the old text, or with the old text minus its first
-///   whole lines (a log that dropped its oldest line). Then a run in progress keeps going, and a
+///   whole lines (a log that dropped its oldest line), where the kept part must end at a line
+///   break in the new text: `"Yes\nNo"` to `"No\nOrc!"` continues, `"No, never!"` restarts. Then
+///   a run in progress keeps going, and a
 ///   finished run keeps the old characters shown, types only the new ones, and triggers
 ///   [`TypewriterFinished`] once more. So [`push_line`](WrappedText::push_line) on a log types
 ///   only the new line. Call [`restart`](Self::restart) to type such a text from the start.
@@ -433,15 +435,20 @@ fn advance_run(
 
 /// How many leading characters of `old` the text `new` has dropped, when `new` continues `old`:
 /// 0 when `new` starts with all of `old`, else the characters of the first n whole lines of
-/// `old` (n of 1 or more, the first n that matches) when `new` starts with what remains. `None`
-/// when `new` is not a continuation.
+/// `old` (n of 1 or more, the first n that matches) when `new` starts with what remains and the
+/// kept text ends at a line break in `new` (nothing follows it, or a newline does). So a log that
+/// dropped its oldest line continues, and a new line that merely starts like the old last line
+/// does not. `None` when `new` is not a continuation.
 fn continuation_offset(old: &str, new: &str) -> Option<usize> {
     if !old.is_empty() && new.starts_with(old) {
         return Some(0);
     }
     old.match_indices('\n').find_map(|(newline, _)| {
         let rest = &old[newline + 1..];
-        (!rest.is_empty() && new.starts_with(rest)).then(|| old[..=newline].chars().count())
+        let ends_at_line_break = new
+            .strip_prefix(rest)
+            .is_some_and(|after| after.is_empty() || after.starts_with('\n'));
+        (!rest.is_empty() && ends_at_line_break).then(|| old[..=newline].chars().count())
     })
 }
 
@@ -949,6 +956,29 @@ mod tests {
         assert_eq!(continuation_offset("a\nb\nc", "c\nd"), Some(4));
         assert_eq!(continuation_offset("a\nb", "x\nb"), None);
         assert_eq!(continuation_offset("", "abc"), None);
+    }
+
+    #[test]
+    fn a_line_trimmed_continuation_must_end_at_a_line_break() {
+        assert_eq!(continuation_offset("Yes\nNo", "No\nOrc!"), Some(4));
+        assert_eq!(continuation_offset("Yes\nNo", "No"), Some(4));
+        assert_eq!(continuation_offset("Yes\nNo", "No, never!"), None);
+        // The whole-prefix rule is unchanged: any text that starts with the old text continues.
+        assert_eq!(continuation_offset("Yes", "Yes, indeed"), Some(0));
+    }
+
+    #[test]
+    fn a_next_line_that_starts_like_the_old_tail_restarts_the_reveal() -> Result {
+        let (mut app, layer) = app_with_run(20, 5, "Yes\nNo", false, 10.0)?;
+        tick(&mut app, 10.0);
+        assert!(run(&app, layer).is_done());
+        app.world_mut()
+            .get_mut::<WrappedText>(layer)
+            .expect("the layer has wrapped text")
+            .set_text("No, never!");
+        tick(&mut app, 0.0);
+        assert_eq!(visible(&app, layer), Some(0));
+        Ok(())
     }
 
     #[test]

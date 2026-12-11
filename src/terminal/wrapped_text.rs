@@ -312,7 +312,9 @@ impl WrappedText {
     ///
     /// A [`TypewriterRun`](super::TypewriterRun) on the same entity types the new text from the
     /// start, unless the new plain text continues the old one: it starts with the old text, or
-    /// with the old text minus its first whole lines. Then a run in progress keeps going, and a
+    /// with the old text minus its first whole lines (the kept part must then end at a line
+    /// break in the new text: `"Yes\nNo"` to `"No\nOrc!"` continues, `"No, never!"` restarts).
+    /// Then a run in progress keeps going, and a
     /// finished run keeps the old characters shown, types only the new ones, and finishes again.
     /// Call [`TypewriterRun::restart`](super::TypewriterRun::restart) to type it again. A text
     /// that is unchanged neither retypes nor finishes again.
@@ -598,6 +600,11 @@ fn lay_out_one_text(wrapped: &mut WrappedText, grid: &TerminalGrid, panel: Optio
         if grid.width() > 0 && size != wrapped.layer_size {
             wrapped.layer_size = size;
             wrapped.needs_draw = true;
+        }
+        if grid.width() == 0 {
+            // Forget the width, so the return to the old width looks like a change and draws. The
+            // height stays, so paging and the reveal keep their page size while collapsed.
+            wrapped.layer_size.x = 0;
         }
         // A panel layer is 0 cells wide until its first sizing pass; laying out at the minimum
         // width of 1 would run a pointless hyphenation pass. Wait, keeping the pending flags.
@@ -974,6 +981,30 @@ mod tests {
         app.update();
         assert_eq!(row_text(&app, layer, 0, 7), "xx yy  ");
         assert_eq!(row_text(&app, layer, 1, 3), "   ");
+    }
+
+    #[test]
+    fn text_is_drawn_again_after_the_grid_goes_to_zero_width_and_back() {
+        let (mut app, layer) = app_with_layer(10, 2, WrappedText::new("hello"));
+        app.update();
+        assert_eq!(row_text(&app, layer, 0, 5), "hello");
+        let resized = |columns: u32| {
+            move |mut writers: Query<GridWriter>| {
+                for mut writer in &mut writers {
+                    writer.resize(columns, 2, Cell::default());
+                }
+            }
+        };
+        app.world_mut()
+            .run_system_once(resized(0))
+            .expect("the resize system runs");
+        app.update();
+        app.world_mut()
+            .run_system_once(resized(10))
+            .expect("the resize system runs");
+        app.update();
+        app.update();
+        assert_eq!(row_text(&app, layer, 0, 5), "hello");
     }
 
     #[test]
