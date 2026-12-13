@@ -7,7 +7,10 @@ use bevy::{
     prelude::*,
 };
 
-use crate::focus::{Focus, FocusSystems, Focusable, WidgetDisabled};
+use crate::{
+    focus::{Focus, FocusSystems, Focusable, WidgetDisabled},
+    parts::PartOf,
+};
 
 /// The five looks of a widget. The library computes it for every [`Focusable`](crate::Focusable)
 /// from the pointer, the focus, and [`WidgetDisabled`](crate::WidgetDisabled), and your widget
@@ -137,9 +140,38 @@ impl Default for WidgetTheme {
 ///     // `changed.widget` is the checkbox and `changed.value` is its new state.
 /// });
 /// ```
+///
+/// # Parts of a compound
+///
+/// The event bubbles from a part to its compound along [`PartOf`](crate::PartOf), automatically.
+/// A widget without `PartOf` sends it once, to itself, exactly as above. For a compound:
+///
+/// - An observer on the compound hears every part's event, and `original_event_target()` names
+///   the part. At each hop Bevy sets `widget` to the entity being visited, so at the compound
+///   `widget` is the compound.
+/// - A global observer runs once per hop, so it sees one user change of a part twice: at the part
+///   and at the compound. A global observer that acts on every event starts with this line:
+///   `if !changed.is_original() { return; }` ([`PropagatedEventExt`](crate::PropagatedEventExt)).
+///   A global observer that checks a marker on `changed.widget` (such as a `Query<&MyField>`
+///   `get`) already ignores the compound hop.
+/// - A one-control compound (a drop-down) calls `changed.propagate(false)` in an observer on the
+///   compound, then triggers its own event. Global observers still saw the part's event once, at
+///   the part hop, before the compound could stop it.
+///
+/// ```ignore
+/// // A global observer that acts on every change once, whatever the widget is made of.
+/// app.add_observer(|changed: On<ValueChanged<f32>>| {
+///     if !changed.is_original() {
+///         return;
+///     }
+///     // Act on `changed.value`.
+/// });
+/// ```
 #[derive(EntityEvent, Clone, Debug)]
+#[entity_event(propagate = &'static PartOf, auto_propagate)]
 pub struct ValueChanged<T: Send + Sync + 'static> {
-    /// The widget whose value changed. This is the event's target.
+    /// The widget whose value changed. This is the event's target at the hop being run: the part
+    /// first, then each compound above it.
     #[event_target]
     pub widget: Entity,
     /// The new value.
@@ -629,5 +661,127 @@ mod tests {
         let log = app.world().resource::<ChangeLog>();
         assert_eq!(log.flags, [(checkbox, true)]);
         assert_eq!(log.texts, [(field, String::from("Ada"))]);
+    }
+
+    /// The `(widget, original target)` pair an observer saw at each hop.
+    #[derive(Resource, Default)]
+    struct HopLog(Vec<(Entity, Entity)>);
+
+    fn compound_with_part(app: &mut App) -> (Entity, Entity) {
+        let compound = app.world_mut().spawn_empty().id();
+        let part = app.world_mut().spawn(PartOf(compound)).id();
+        (compound, part)
+    }
+
+    #[test]
+    fn a_standalone_widget_reaches_a_global_observer_exactly_once() {
+        let mut app = looks_app();
+        let widget = spawn_widget(&mut app);
+        app.world_mut().trigger(ValueChanged {
+            widget,
+            value: true,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<ChangeLog>().flags, [(widget, true)]);
+    }
+
+    #[test]
+    fn a_compound_observer_hears_its_part_and_can_tell_which_one() {
+        let mut app = looks_app();
+        app.init_resource::<HopLog>();
+        let (compound, part) = compound_with_part(&mut app);
+        app.world_mut().entity_mut(compound).observe(
+            |changed: On<ValueChanged<bool>>, mut hops: ResMut<HopLog>| {
+                hops.0
+                    .push((changed.widget, changed.original_event_target()));
+            },
+        );
+        app.world_mut().trigger(ValueChanged {
+            widget: part,
+            value: true,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<HopLog>().0, [(compound, part)]);
+    }
+
+    #[test]
+    fn a_global_observer_sees_a_part_change_at_each_hop_and_the_filter_keeps_one() {
+        let mut app = looks_app();
+        app.init_resource::<HopLog>();
+        let (compound, part) = compound_with_part(&mut app);
+        app.add_observer(|changed: On<ValueChanged<u8>>, mut hops: ResMut<HopLog>| {
+            if changed.widget != changed.original_event_target() {
+                return;
+            }
+            hops.0
+                .push((changed.widget, changed.original_event_target()));
+        });
+        app.world_mut().trigger(ValueChanged {
+            widget: part,
+            value: 3_u8,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<HopLog>().0, [(part, part)]);
+        assert!(app.world().get_entity(compound).is_ok());
+    }
+
+    #[test]
+    fn a_global_observer_without_the_filter_runs_at_the_part_then_the_compound() {
+        let mut app = looks_app();
+        let (compound, part) = compound_with_part(&mut app);
+        app.world_mut().trigger(ValueChanged {
+            widget: part,
+            value: true,
+        });
+        app.update();
+        let flags = &app.world().resource::<ChangeLog>().flags;
+        assert_eq!(flags, &[(part, true), (compound, true)]);
+    }
+
+    #[test]
+    fn a_one_control_compound_stops_the_part_event_and_sends_its_own() {
+        let mut app = looks_app();
+        app.init_resource::<HopLog>();
+        let (compound, part) = compound_with_part(&mut app);
+        let outer = app.world_mut().spawn_empty().id();
+        app.world_mut().entity_mut(compound).insert(PartOf(outer));
+        app.world_mut()
+            .entity_mut(outer)
+            .observe(|_changed: On<ValueChanged<bool>>| {
+                panic!("the compound stops the event before it reaches the outer widget");
+            });
+        app.world_mut().entity_mut(compound).observe(
+            |mut changed: On<ValueChanged<bool>>, mut commands: Commands| {
+                changed.propagate(false);
+                commands.trigger(ValueChanged {
+                    widget: changed.widget,
+                    value: 7_u8,
+                });
+            },
+        );
+        app.add_observer(|changed: On<ValueChanged<u8>>, mut hops: ResMut<HopLog>| {
+            if changed.widget == changed.original_event_target() {
+                hops.0
+                    .push((changed.widget, changed.original_event_target()));
+            }
+        });
+        app.world_mut().trigger(ValueChanged {
+            widget: part,
+            value: true,
+        });
+        app.update();
+        // The global bool observer saw the part, then the compound (where propagation stopped),
+        // and the compound's own event reached the u8 observer once.
+        let flags = &app.world().resource::<ChangeLog>().flags;
+        assert_eq!(flags, &[(part, true), (compound, true)]);
+        assert_eq!(app.world().resource::<HopLog>().0, [(compound, compound)]);
+    }
+
+    #[test]
+    fn despawning_a_compound_despawns_its_parts() {
+        let mut app = looks_app();
+        let (compound, part) = compound_with_part(&mut app);
+        app.world_mut().despawn(compound);
+        assert!(app.world().get_entity(part).is_err());
     }
 }

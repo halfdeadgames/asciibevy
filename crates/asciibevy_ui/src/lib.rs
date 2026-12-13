@@ -12,6 +12,10 @@
 //!   [`ValueChanged`] are
 //!   the pieces for widgets that take the keys: who has focus, Tab order, how a widget looks, the
 //!   colors for each look, and the event a widget sends when the user changes its value.
+//! - [`GridLabel`] is a text label. [`SkinQuery`], [`DefaultSkin`], [`LookPaints`], and
+//!   [`LabelSkin`] are the skin pattern (an app-wide skin plus a per-widget override), and
+//!   [`CustomDrawn`] hands a widget's drawing to you. [`labeled_row`] splits a row into label
+//!   and control, and [`PartOf`] links the parts of a compound widget to it.
 //!
 //! One import gives you these names and the whole `asciibevy` prelude, and `AsciibevyUiPlugin`
 //! goes next to `TerminalPlugin`:
@@ -39,19 +43,30 @@
 //! The names are also available flat at the crate root, such as `asciibevy_ui::Popup`.
 
 mod focus;
+mod label;
 mod list_view;
 mod looks;
+mod parts;
 mod popup;
+mod row_layout;
 mod save_support;
+mod skin;
 mod text_caret;
 mod text_log;
 
 use bevy::prelude::*;
 
 pub use focus::{Focus, FocusGained, FocusLost, FocusSystems, Focusable, WidgetDisabled};
+pub use label::{GridLabel, LabelSkin};
 pub use list_view::ListView;
 pub use looks::{PointerHeld, ValueChanged, WidgetLook, WidgetLookSystems, WidgetTheme};
+pub use parts::{PartOf, Parts, PropagatedEventExt};
 pub use popup::Popup;
+pub use row_layout::{LabeledRow, labeled_row};
+pub use skin::{
+    CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints,
+    NeedsRedraw, SkinMissing, SkinQuery,
+};
 pub use text_caret::TextCaret;
 pub use text_log::TextLog;
 
@@ -67,6 +82,9 @@ impl Plugin for AsciibevyUiPlugin {
     fn build(&self, app: &mut App) {
         focus::add_focus_support(app);
         looks::add_looks_support(app);
+        parts::add_parts_support(app);
+        skin::add_custom_draw_support(app);
+        label::add_label_support(app);
         list_view::add_list_view_support(app);
         text_log::add_text_log_support(app);
         popup::add_popup_support(app);
@@ -79,8 +97,10 @@ pub mod prelude {
     pub use asciibevy::prelude::*;
 
     pub use crate::{
-        AsciibevyUiPlugin, Focus, FocusGained, FocusLost, FocusSystems, Focusable, ListView,
-        PointerHeld, Popup, TextCaret, TextLog, ValueChanged, WidgetDisabled, WidgetLook,
-        WidgetLookSystems, WidgetTheme,
+        AsciibevyUiPlugin, CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin,
+        DefaultSkinAppExt, Focus, FocusGained, FocusLost, FocusSystems, Focusable, GridLabel,
+        LabelSkin, LabeledRow, ListView, LookPaints, NeedsRedraw, PartOf, Parts, PointerHeld,
+        Popup, PropagatedEventExt, SkinMissing, SkinQuery, TextCaret, TextLog, ValueChanged,
+        WidgetDisabled, WidgetLook, WidgetLookSystems, WidgetTheme, labeled_row,
     };
 }

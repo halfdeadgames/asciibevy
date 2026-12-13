@@ -19,6 +19,7 @@ mod font_cycle;
 mod glyph_art;
 mod hyphenated_wrap;
 mod junction_gallery;
+mod labels_and_skins;
 mod layer_color_effects;
 mod layer_panels;
 mod layer_placement;
@@ -127,5 +128,6 @@ impl Plugin for ScenesPlugin {
         spell_targeting::register(app);
         match_puzzle::register(app);
         map_and_hud::register(app);
+        labels_and_skins::register(app);
     }
 }

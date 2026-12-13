@@ -13,9 +13,10 @@ use bevy::{
 };
 
 use super::{
-    CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridWriter, Hyphenators,
-    Panel, PanelSystems, StyledText, StyledTextParser, TerminalGrid, TerminalSystems, TextPaint,
-    TextStyles, WrapLayout, WrapRules, panel::content_area, text_layout::HyphenatorLookup,
+    CellEffectRegistry, CellEffects, CellPaint, CellRectangle, DrawTarget, GridDrawSystems,
+    GridWriter, Hyphenators, Panel, PanelSystems, StyledText, StyledTextParser, TerminalGrid,
+    TerminalSystems, TextPaint, TextStyles, WrapLayout, WrapRules, panel::content_area,
+    text_layout::HyphenatorLookup,
 };
 use crate::save_support::SaveStateAppExt;
 
@@ -776,6 +777,7 @@ pub(super) fn add_wrapped_text_systems(app: &mut App) {
                 .after(PanelSystems::Sizing)
                 .before(TerminalSystems::SyncGrids),
         )
+        .configure_sets(PostUpdate, RelayoutPass::Draw.in_set(GridDrawSystems))
         .add_systems(
             PostUpdate,
             (

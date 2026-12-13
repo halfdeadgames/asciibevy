@@ -69,10 +69,12 @@ pub enum DemoMenu {
     TextLayout,
     /// Demos of whole screens built from text.
     TextScreens,
+    /// Demos of the interface widgets: labels, skins, and the pieces for building new widgets.
+    Widgets,
 }
 
 impl DemoMenu {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Top,
         Self::Fonts,
         Self::BoxesAndBorders,
@@ -84,6 +86,7 @@ impl DemoMenu {
         Self::Animation,
         Self::TextLayout,
         Self::TextScreens,
+        Self::Widgets,
     ];
 }
 
@@ -192,10 +195,13 @@ pub enum DemoScene {
     MatchPuzzle,
     /// A roguelike screen: a map that follows the player, a stats panel, and a message log.
     MapAndHud,
+    /// Labels in three alignments, a skin set for all labels, one label with its own skin, and
+    /// one label that the scene draws itself.
+    LabelsAndSkins,
 }
 
 impl DemoScene {
-    const ALL: [Self; 49] = [
+    const ALL: [Self; 50] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -245,6 +251,7 @@ impl DemoScene {
         Self::SpellTargeting,
         Self::MatchPuzzle,
         Self::MapAndHud,
+        Self::LabelsAndSkins,
     ];
 }
 
@@ -410,7 +417,13 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 submenu("Text", DemoMenu::Text),
                 submenu("Maps", DemoMenu::Maps),
                 submenu("Animation", DemoMenu::Animation),
+                submenu("Widgets", DemoMenu::Widgets),
             ],
+        },
+        MenuNode {
+            id: DemoMenu::Widgets,
+            title: "Widgets",
+            entries: &[scene("Labels and skins", DemoScene::LabelsAndSkins)],
         },
         MenuNode {
             id: DemoMenu::Fonts,
@@ -627,6 +640,8 @@ pub struct MenuSelections {
     animation: usize,
     text_layout: usize,
     text_screens: usize,
+    #[reflect(default)]
+    widgets: usize,
 }
 
 impl MenuSelections {
@@ -645,6 +660,7 @@ impl MenuSelections {
             DemoMenu::Animation => self.animation,
             DemoMenu::TextLayout => self.text_layout,
             DemoMenu::TextScreens => self.text_screens,
+            DemoMenu::Widgets => self.widgets,
         };
         let entry_count = DEMO_TREE.menu(menu).map_or(0, |node| node.entries.len());
         stored.min(entry_count.saturating_sub(1))
@@ -663,6 +679,7 @@ impl MenuSelections {
             DemoMenu::Animation => &mut self.animation,
             DemoMenu::TextLayout => &mut self.text_layout,
             DemoMenu::TextScreens => &mut self.text_screens,
+            DemoMenu::Widgets => &mut self.widgets,
         };
         *slot = index;
     }

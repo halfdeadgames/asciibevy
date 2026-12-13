@@ -63,6 +63,24 @@ pub enum PanelSystems {
     Sizing,
 }
 
+/// The engine's own late-frame drawing in `PostUpdate`: wrapped text redrawn after a resize, and
+/// the frames of panels. It runs after [`PanelSystems::Sizing`] and before
+/// [`TerminalSystems::SyncGrids`]. Order your own `PostUpdate` drawing `.after(GridDrawSystems)` to
+/// draw over the engine's text on a layer. A panel's frame stays the panel's: the engine restores
+/// it whenever the layer changes, so draw inside [`Panel::content_area`], or give the panel no
+/// frame and draw the border yourself:
+///
+/// ```ignore
+/// app.add_systems(
+///     PostUpdate,
+///     draw_over_the_text
+///         .after(GridDrawSystems)
+///         .before(TerminalSystems::SyncGrids),
+/// );
+/// ```
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GridDrawSystems;
+
 /// A rectangle of a [`GridStack`](super::GridStack) that one layer fills: the layer's grid is sized
 /// to cover it, the layer sits at its top-left corner, and everything the layer draws outside it is
 /// clipped.
@@ -559,9 +577,16 @@ pub(super) fn size_panel_layers(
 /// wrapped text that is drawn again after a resize in `PostUpdate` is drawn before the frames, so
 /// it never wipes them.
 pub(super) fn add_panel_frame_system(app: &mut App) {
-    app.add_systems(
+    app.configure_sets(
+        PostUpdate,
+        GridDrawSystems
+            .after(PanelSystems::Sizing)
+            .before(TerminalSystems::SyncGrids),
+    )
+    .add_systems(
         PostUpdate,
         draw_panel_frames
+            .in_set(GridDrawSystems)
             .after(PanelSystems::Sizing)
             .after(super::wrapped_text::RelayoutPass::Draw)
             .before(TerminalSystems::SyncGrids),

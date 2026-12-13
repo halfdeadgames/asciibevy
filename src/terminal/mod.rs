@@ -114,7 +114,7 @@ pub use map_view::{
 };
 pub use paged_text::{PagedText, PagedTextSystems};
 pub use paint::CellPaint;
-pub use panel::{Panel, PanelSystems};
+pub use panel::{GridDrawSystems, Panel, PanelSystems};
 pub use panel_placement::PanelPlacement;
 pub use picking::{
     GridPointer, LayerHit, OverlayLayer, PickEmptyCells, cell_at_layer_point,
