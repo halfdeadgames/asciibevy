@@ -60,6 +60,11 @@ use crate::save_support::SaveStateAppExt;
 /// itself is removed by Bevy with a warning. Savestates keep `PartOf` and [`Parts`] together (the
 /// entities are mapped on load; loading skips relationship hooks, so both are saved, like
 /// `ChildOf` and `Children`). The compound and its parts must carry the `Saved` marker.
+///
+/// Parts of a compound widget never take the focus and are never in the tab order: a press on a
+/// part focuses its compound (the nearest [`Focusable`](crate::Focusable) one along `PartOf`), in
+/// the same frame, with no [`FocusLost`](crate::FocusLost) or [`FocusGained`](crate::FocusGained)
+/// when the compound already had the focus. See [`Focus`](crate::Focus).
 #[derive(Component, Reflect, Clone, PartialEq, Eq, Debug)]
 #[reflect(Component, PartialEq, Debug, FromWorld, Clone)]
 #[relationship(relationship_target = Parts)]

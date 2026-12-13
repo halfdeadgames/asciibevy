@@ -216,6 +216,8 @@ fn add_headless_parts(app: &mut App) {
         .init_resource::<glyph_sheet::GlyphSheetRegistrations>()
         .init_resource::<glyph_generator::GeneratedFontRegistrations>()
         .init_resource::<TextStyles>()
+        // GridPointer reads it to skip see-through layers, with or without drawing.
+        .init_resource::<ScreenEffect>()
         .register_saved_component::<TerminalGrid>()
         .register_rebuilt_component::<DirtyCells>()
         .register_saved_component::<GridFont>()
@@ -423,6 +425,17 @@ mod tests {
         assert_eq!(first_row, "hello");
         let placed = app.world().get::<GridCellSize>(terminal).unwrap();
         assert_eq!(placed.get(), Some(UVec2::new(8, 16)));
+    }
+
+    #[test]
+    fn a_system_using_grid_pointer_runs_without_a_window() {
+        fn read_pointer(pointer: GridPointer) {
+            let _ = pointer;
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin))
+            .add_systems(Update, read_pointer);
+        app.update();
     }
 
     #[test]

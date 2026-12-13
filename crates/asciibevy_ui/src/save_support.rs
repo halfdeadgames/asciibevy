@@ -10,6 +10,17 @@ pub(crate) use asciibevy::save_state::SaveStateAppExt;
 #[cfg(not(feature = "save_state"))]
 use bevy::prelude::App;
 
+/// The `RebuiltChild` marker for a drawing child that a widget system spawns, so a savestate load
+/// drops it and the system builds it again. Nothing without the `save_state` feature.
+#[cfg(feature = "save_state")]
+pub(crate) fn rebuilt_child() -> impl bevy::ecs::bundle::Bundle {
+    asciibevy::save_state::RebuiltChild
+}
+
+/// Nothing without the `save_state` feature.
+#[cfg(not(feature = "save_state"))]
+pub(crate) fn rebuilt_child() -> impl bevy::ecs::bundle::Bundle {}
+
 /// Stand-in for `bevy_save_state::SaveStateAppExt` when the `save_state` feature is off: the
 /// registrations are accepted and ignored.
 #[cfg(not(feature = "save_state"))]

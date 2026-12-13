@@ -1,0 +1,32 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":37},"equals":"Demos > Widgets > Sliders and buttons"}
+{"command":"screenshot","path":"screenshots/sliders-and-buttons/01-scene.png"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"ArrowRight"}
+{"command":"key_tap","key":"PageUp"}
+{"command":"wait_frames","frames":5}
+{"command":"screenshot","path":"screenshots/sliders-and-buttons/02-keys.png"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":5}
+{"command":"screenshot","path":"screenshots/sliders-and-buttons/03-button.png"}
+{"command":"drag","from":{"target":"grid_cell","grid":"Gain slider","row":0,"column":36},"to":{"target":"grid_cell","grid":"Gain slider","row":0,"column":48},"frames":10}
+{"command":"wait_frames","frames":5}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Status line","row":0,"column":0,"length":16},"equals":"Gain is now 0.82"}
+{"command":"screenshot","path":"screenshots/sliders-and-buttons/04-drag.png"}
+{"command":"quit"}

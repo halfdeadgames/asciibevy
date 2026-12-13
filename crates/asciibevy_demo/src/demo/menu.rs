@@ -198,10 +198,12 @@ pub enum DemoScene {
     /// Labels in three alignments, a skin set for all labels, one label with its own skin, and
     /// one label that the scene draws itself.
     LabelsAndSkins,
+    /// Sliders with steps, snap points, and a skin, and buttons that count presses.
+    SlidersAndButtons,
 }
 
 impl DemoScene {
-    const ALL: [Self; 50] = [
+    const ALL: [Self; 51] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -252,6 +254,7 @@ impl DemoScene {
         Self::MatchPuzzle,
         Self::MapAndHud,
         Self::LabelsAndSkins,
+        Self::SlidersAndButtons,
     ];
 }
 
@@ -423,7 +426,10 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
         MenuNode {
             id: DemoMenu::Widgets,
             title: "Widgets",
-            entries: &[scene("Labels and skins", DemoScene::LabelsAndSkins)],
+            entries: &[
+                scene("Labels and skins", DemoScene::LabelsAndSkins),
+                scene("Sliders and buttons", DemoScene::SlidersAndButtons),
+            ],
         },
         MenuNode {
             id: DemoMenu::Fonts,

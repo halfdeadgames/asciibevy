@@ -37,6 +37,7 @@ mod pointer_picking;
 mod resize_and_scroll;
 mod scrolling_journal;
 mod shapes;
+mod sliders_and_buttons;
 mod sliding_pieces;
 mod spell_targeting;
 mod subcell_drawing;
@@ -129,5 +130,6 @@ impl Plugin for ScenesPlugin {
         match_puzzle::register(app);
         map_and_hud::register(app);
         labels_and_skins::register(app);
+        sliders_and_buttons::register(app);
     }
 }

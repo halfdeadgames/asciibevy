@@ -13,7 +13,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::{looks::WidgetLook, save_support::SaveStateAppExt};
+use crate::{looks::WidgetLook, parts::PartOf, save_support::SaveStateAppExt};
 
 /// Which widget has the keys. It is a resource, saved with savestates, and `None` at the start.
 ///
@@ -24,6 +24,11 @@ use crate::{looks::WidgetLook, save_support::SaveStateAppExt};
 /// becomes hidden loses the focus. A custom widget reads it to know whether keys
 /// are for it, and reacts to [`FocusGained`] and [`FocusLost`] when it needs to know the moment
 /// that changes.
+///
+/// Parts of a compound widget ([`PartOf`]) never take the focus and are never in the tab order:
+/// a press on a part focuses its compound (the nearest [`Focusable`] one along [`PartOf`]), in the
+/// same frame, with no [`FocusLost`] or [`FocusGained`] when the compound already had the focus. A
+/// part with no focusable compound above it behaves as any layer does.
 ///
 /// ```ignore
 /// // A custom widget that only reads keys while it has the focus.
@@ -121,6 +126,16 @@ impl Focus {
 ///     Panel::new(CellRectangle::new(2, 6, 20, 1)),
 ///     ChildOf(terminal),
 /// ));
+/// ```
+///
+/// A press on a part of a compound focuses the compound, and parts are never in the tab order,
+/// even when they carry `Focusable` (see [`Focus`] and [`PartOf`](crate::PartOf)):
+///
+/// ```ignore
+/// // The drop-down is the focusable; its face button is a part, so a click on the face
+/// // gives the keys to the drop-down.
+/// let drop_down = commands.spawn((MyDropDown, Panel::new(list_area), ChildOf(terminal))).id();
+/// commands.spawn((GridButton::new("Choose"), PartOf(drop_down), Panel::new(face), ChildOf(terminal)));
 /// ```
 ///
 /// After a savestate load, widgets with the same `tab_order` may visit in a different order than
@@ -260,17 +275,42 @@ fn is_shown(entity: Entity, hierarchy: &Query<(Option<&Visibility>, Option<&Chil
     true
 }
 
+/// How many `PartOf` links a press walks up before it gives up, which only a cycle can reach.
+const MAXIMUM_PART_DEPTH: usize = 32;
+
+/// The entity a press on `layer` gives the focus to: the nearest [`Focusable`] compound above it
+/// along [`PartOf`], or `layer` itself when it is no part or has no focusable compound.
+fn press_target(
+    layer: Entity,
+    part_ofs: &Query<&PartOf>,
+    focusables: &Query<Has<WidgetDisabled>, With<Focusable>>,
+) -> Entity {
+    let mut current = layer;
+    for _ in 0..MAXIMUM_PART_DEPTH {
+        let Ok(part_of) = part_ofs.get(current) else {
+            break;
+        };
+        current = part_of.compound();
+        if focusables.contains(current) {
+            return current;
+        }
+    }
+    layer
+}
+
 fn focus_on_press(
     press: On<CellPressed>,
     widgets: Query<Has<WidgetDisabled>, With<Focusable>>,
+    part_ofs: Query<&PartOf>,
     hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
     mut focus: ResMut<Focus>,
 ) {
-    let wanted = match widgets.get(press.layer) {
+    let target = press_target(press.layer, &part_ofs, &widgets);
+    let wanted = match widgets.get(target) {
         // A disabled or hidden widget ignores the press, so the focus stays where it is.
         Ok(true) => return,
-        Ok(false) if !is_shown(press.layer, &hierarchy) => return,
-        Ok(false) => Some(press.layer),
+        Ok(false) if !is_shown(target, &hierarchy) => return,
+        Ok(false) => Some(target),
         // Not a focusable: a press elsewhere takes the focus away.
         Err(_) => None,
     };
@@ -284,10 +324,13 @@ fn focus_on_press(
     }
 }
 
+/// Which focusables Tab visits: the enabled ones that are not a part of a compound.
+type TabStops = (Without<WidgetDisabled>, Without<PartOf>);
+
 fn move_focus_with_tab(
     mut keys: MessageReader<KeyboardInput>,
     held: Res<ButtonInput<KeyCode>>,
-    widgets: Query<(Entity, &Focusable, &SpawnSequence), Without<WidgetDisabled>>,
+    widgets: Query<(Entity, &Focusable, &SpawnSequence), TabStops>,
     hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
     mut focus: ResMut<Focus>,
 ) {
@@ -430,6 +473,74 @@ mod tests {
     fn entities(count: usize) -> Vec<Entity> {
         let mut world = World::new();
         (0..count).map(|_| world.spawn_empty().id()).collect()
+    }
+
+    #[test]
+    fn a_press_on_a_part_focuses_the_compound_in_the_same_frame() {
+        let mut app = focus_app();
+        let compound = spawn_focusable(&mut app, 0);
+        let part = app
+            .world_mut()
+            .spawn((Focusable::default(), PartOf(compound)))
+            .id();
+        press_cell_on(&mut app, part);
+        assert_eq!(current(&app), Some(compound));
+        assert_eq!(app.world().resource::<FocusLog>().gained, [compound]);
+    }
+
+    #[test]
+    fn a_press_on_a_nested_part_focuses_the_nearest_focusable_compound() {
+        let mut app = focus_app();
+        let outer = spawn_focusable(&mut app, 0);
+        let middle = app.world_mut().spawn(PartOf(outer)).id();
+        let inner = app.world_mut().spawn(PartOf(middle)).id();
+        press_cell_on(&mut app, inner);
+        assert_eq!(current(&app), Some(outer));
+    }
+
+    #[test]
+    fn a_press_on_a_part_of_a_disabled_compound_changes_nothing() {
+        let mut app = focus_app();
+        let other = spawn_focusable(&mut app, 0);
+        let compound = app
+            .world_mut()
+            .spawn((Focusable::default(), WidgetDisabled))
+            .id();
+        let part = app.world_mut().spawn(PartOf(compound)).id();
+        app.world_mut().resource_mut::<Focus>().set(other);
+        app.update();
+        press_cell_on(&mut app, part);
+        assert_eq!(current(&app), Some(other));
+    }
+
+    #[test]
+    fn tab_skips_a_focusable_part() {
+        let mut app = focus_app();
+        let compound = spawn_focusable(&mut app, 0);
+        let _part = app
+            .world_mut()
+            .spawn((Focusable::default(), PartOf(compound)))
+            .id();
+        let last = spawn_focusable(&mut app, 0);
+        let mut visited = Vec::new();
+        for _ in 0..3 {
+            press_tab(&mut app);
+            visited.push(current(&app));
+        }
+        assert_eq!(visited, [Some(compound), Some(last), Some(compound)]);
+    }
+
+    #[test]
+    fn pressing_a_part_of_the_focused_compound_sends_no_focus_events() {
+        let mut app = focus_app();
+        let compound = spawn_focusable(&mut app, 0);
+        let part = app.world_mut().spawn(PartOf(compound)).id();
+        app.world_mut().resource_mut::<Focus>().set(compound);
+        app.update();
+        press_cell_on(&mut app, part);
+        let log = app.world().resource::<FocusLog>();
+        assert_eq!(log.gained, [compound]);
+        assert!(log.lost.is_empty());
     }
 
     #[test]

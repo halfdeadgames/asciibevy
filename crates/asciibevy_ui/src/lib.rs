@@ -16,6 +16,9 @@
 //!   [`LabelSkin`] are the skin pattern (an app-wide skin plus a per-widget override), and
 //!   [`CustomDrawn`] hands a widget's drawing to you. [`labeled_row`] splits a row into label
 //!   and control, and [`PartOf`] links the parts of a compound widget to it.
+//! - [`GridSlider`] is a labeled slider with a handle, a step, and magnetic snap points, and
+//!   [`GridButton`] is a framed button that sends [`ButtonPressed`]. [`SliderSkin`] and
+//!   [`ButtonSkin`] restyle them.
 //!
 //! One import gives you these names and the whole `asciibevy` prelude, and `AsciibevyUiPlugin`
 //! goes next to `TerminalPlugin`:
@@ -42,6 +45,7 @@
 //!
 //! The names are also available flat at the crate root, such as `asciibevy_ui::Popup`.
 
+mod button;
 mod focus;
 mod label;
 mod list_view;
@@ -51,11 +55,13 @@ mod popup;
 mod row_layout;
 mod save_support;
 mod skin;
+mod slider;
 mod text_caret;
 mod text_log;
 
 use bevy::prelude::*;
 
+pub use button::{ButtonPressed, ButtonSkin, ButtonSystems, GridButton};
 pub use focus::{Focus, FocusGained, FocusLost, FocusSystems, Focusable, WidgetDisabled};
 pub use label::{GridLabel, LabelSkin};
 pub use list_view::ListView;
@@ -67,6 +73,7 @@ pub use skin::{
     CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints,
     NeedsRedraw, SkinMissing, SkinQuery,
 };
+pub use slider::{GridSlider, SliderSkin, SliderSystems};
 pub use text_caret::TextCaret;
 pub use text_log::TextLog;
 
@@ -85,6 +92,8 @@ impl Plugin for AsciibevyUiPlugin {
         parts::add_parts_support(app);
         skin::add_custom_draw_support(app);
         label::add_label_support(app);
+        slider::add_slider_support(app);
+        button::add_button_support(app);
         list_view::add_list_view_support(app);
         text_log::add_text_log_support(app);
         popup::add_popup_support(app);
@@ -97,10 +106,11 @@ pub mod prelude {
     pub use asciibevy::prelude::*;
 
     pub use crate::{
-        AsciibevyUiPlugin, CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin,
-        DefaultSkinAppExt, Focus, FocusGained, FocusLost, FocusSystems, Focusable, GridLabel,
-        LabelSkin, LabeledRow, ListView, LookPaints, NeedsRedraw, PartOf, Parts, PointerHeld,
-        Popup, PropagatedEventExt, SkinMissing, SkinQuery, TextCaret, TextLog, ValueChanged,
-        WidgetDisabled, WidgetLook, WidgetLookSystems, WidgetTheme, labeled_row,
+        AsciibevyUiPlugin, ButtonPressed, ButtonSkin, ButtonSystems, CustomDrawAppExt,
+        CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt, Focus, FocusGained,
+        FocusLost, FocusSystems, Focusable, GridButton, GridLabel, GridSlider, LabelSkin,
+        LabeledRow, ListView, LookPaints, NeedsRedraw, PartOf, Parts, PointerHeld, Popup,
+        PropagatedEventExt, SkinMissing, SkinQuery, SliderSkin, SliderSystems, TextCaret, TextLog,
+        ValueChanged, WidgetDisabled, WidgetLook, WidgetLookSystems, WidgetTheme, labeled_row,
     };
 }
