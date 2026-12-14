@@ -170,12 +170,21 @@ impl GridTextField {
     /// field.set_text("Grace");
     /// commands.trigger(ValueChanged { widget: field_entity, value: "Grace".to_owned() });
     /// ```
-    pub fn set_text(&mut self, text: impl Into<String>) {
+    ///
+    /// Returns whether the text changed. To sync it every frame without marking the field changed,
+    /// use [`SetIfChanged`](crate::SetIfChanged):
+    ///
+    /// ```ignore
+    /// field.set_if_changed(|field| field.set_text(profile.name.clone()));
+    /// ```
+    pub fn set_text(&mut self, text: impl Into<String>) -> bool {
         let text = text.into();
-        if self.text != text {
-            self.text = text;
-            self.caret.end(&self.text);
+        if self.text == text {
+            return false;
         }
+        self.text = text;
+        self.caret.end(&self.text);
+        true
     }
 
     /// The label, as given (markup not parsed).
@@ -186,21 +195,26 @@ impl GridTextField {
 
     /// Replaces the label. Sends nothing, and the same label changes nothing. The text is stored
     /// as given and parsed as markup when drawn; pass user-supplied text through
-    /// [`StyledText::escape`](asciibevy::StyledText::escape) first.
-    pub fn set_label(&mut self, label: impl Into<String>) {
+    /// [`StyledText::escape`](asciibevy::StyledText::escape) first. Returns whether the label
+    /// changed (see [`SetIfChanged`](crate::SetIfChanged)).
+    pub fn set_label(&mut self, label: impl Into<String>) -> bool {
         let label = label.into();
-        if self.label != label {
-            self.label = label;
+        if self.label == label {
+            return false;
         }
+        self.label = label;
+        true
     }
 
     /// Replaces the label width set on this field: `Some(cells)` as for
     /// [`with_label_width`](Self::with_label_width), `None` to let the skin decide. Sends nothing,
-    /// and the same width changes nothing.
-    pub fn set_label_width(&mut self, label_width: Option<u32>) {
-        if self.label_width != label_width {
-            self.label_width = label_width;
+    /// and the same width changes nothing. Returns whether it changed.
+    pub fn set_label_width(&mut self, label_width: Option<u32>) -> bool {
+        if self.label_width == label_width {
+            return false;
         }
+        self.label_width = label_width;
+        true
     }
 
     /// The label width set on this field, or `None` when the skin decides.
@@ -222,8 +236,12 @@ impl GridTextField {
     /// ```ignore
     /// field.set_caret_index(0);
     /// ```
-    pub fn set_caret_index(&mut self, index: usize) {
+    ///
+    /// Returns whether the caret moved.
+    pub fn set_caret_index(&mut self, index: usize) -> bool {
+        let before = self.caret.index();
         self.caret.set_index(&self.text, index);
+        self.caret.index() != before
     }
 
     /// Applies one key. `typed` is the text the key produced, when the system knows it.

@@ -35,6 +35,7 @@ mod mixed_borders;
 mod off_edge_and_ovals;
 mod piece_effects;
 mod pointer_picking;
+mod progress_bars;
 mod resize_and_scroll;
 mod scrollbars;
 mod scrolling_journal;
@@ -137,5 +138,6 @@ impl Plugin for ScenesPlugin {
         drop_downs::register(app);
         settings_screen::register(app);
         scrollbars::register(app);
+        progress_bars::register(app);
     }
 }

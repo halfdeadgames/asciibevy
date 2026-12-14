@@ -208,10 +208,13 @@ pub enum DemoScene {
     SettingsScreen,
     /// A long log in a window with a vertical and a horizontal scrollbar whose thumbs glide.
     Scrollbars,
+    /// Progress bars in four fill directions, a timer-driven loading bar, a health bar, a level
+    /// meter, and two bars that glide with an eased move and a spring.
+    ProgressBars,
 }
 
 impl DemoScene {
-    const ALL: [Self; 54] = [
+    const ALL: [Self; 55] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -266,6 +269,7 @@ impl DemoScene {
         Self::DropDowns,
         Self::SettingsScreen,
         Self::Scrollbars,
+        Self::ProgressBars,
     ];
 }
 
@@ -443,6 +447,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Drop-downs", DemoScene::DropDowns),
                 scene("Settings screen", DemoScene::SettingsScreen),
                 scene("Scrollbars", DemoScene::Scrollbars),
+                scene("Progress bars", DemoScene::ProgressBars),
             ],
         },
         MenuNode {

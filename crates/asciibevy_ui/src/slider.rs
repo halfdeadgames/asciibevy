@@ -194,46 +194,80 @@ impl GridSlider {
     /// slider.set_value(120.0);
     /// commands.trigger(ValueChanged { widget: entity, value: slider.value() });
     /// ```
-    pub fn set_value(&mut self, value: f32) {
-        self.value = self.quantized(value);
+    ///
+    /// Returns whether the stored value changed. Calling it through `Mut<GridSlider>` marks the
+    /// component changed even when nothing changed; to sync every frame without that, use
+    /// [`SetIfChanged`](crate::SetIfChanged):
+    ///
+    /// ```ignore
+    /// slider.set_if_changed(|slider| slider.set_value(level));
+    /// ```
+    pub fn set_value(&mut self, value: f32) -> bool {
+        let wanted = self.quantized(value);
+        if wanted.to_bits() == self.value.to_bits() {
+            return false;
+        }
+        self.value = wanted;
+        true
     }
 
-    /// Replaces the label text. The label part follows. Sends nothing.
+    /// Replaces the label text. The label part follows. Sends nothing. Returns whether the text
+    /// changed (see [`SetIfChanged`](crate::SetIfChanged) to call it every frame without marking
+    /// the slider changed).
     ///
     /// ```ignore
     /// slider.set_label("Pitch (Hz)");
     /// ```
-    pub fn set_label(&mut self, label: impl Into<String>) {
-        self.label = label.into();
+    pub fn set_label(&mut self, label: impl Into<String>) -> bool {
+        let label = label.into();
+        if label == self.label {
+            return false;
+        }
+        self.label = label;
+        true
     }
 
     /// Replaces the step (`None` or a step that is zero, negative, or not finite means no step),
-    /// and puts the value on the new step silently. Sends nothing.
+    /// and puts the value on the new step silently. Sends nothing. Returns whether the step or the
+    /// value changed.
     ///
     /// ```ignore
     /// slider.set_step(Some(0.5));
     /// ```
-    pub fn set_step(&mut self, step: Option<f32>) {
-        self.step = step.filter(|step| step.is_finite() && *step > 0.0);
+    pub fn set_step(&mut self, step: Option<f32>) -> bool {
+        let wanted = step.filter(|step| step.is_finite() && *step > 0.0);
+        let before = (self.step, self.value.to_bits());
+        self.step = wanted;
         self.value = self.quantized(self.value);
+        before != (self.step, self.value.to_bits())
     }
 
-    /// Replaces the label width (`None` lets the skin decide). Sends nothing.
+    /// Replaces the label width (`None` lets the skin decide). Sends nothing. Returns whether it
+    /// changed.
     ///
     /// ```ignore
     /// slider.set_label_width(Some(12));
     /// ```
-    pub const fn set_label_width(&mut self, cells: Option<u32>) {
+    pub fn set_label_width(&mut self, cells: Option<u32>) -> bool {
+        if cells == self.label_width {
+            return false;
+        }
         self.label_width = cells;
+        true
     }
 
-    /// Replaces the readout decimal places (`None` lets the step decide). Sends nothing.
+    /// Replaces the readout decimal places (`None` lets the step decide). Sends nothing. Returns
+    /// whether it changed.
     ///
     /// ```ignore
     /// slider.set_readout_decimals(Some(2));
     /// ```
-    pub const fn set_readout_decimals(&mut self, decimals: Option<u8>) {
+    pub fn set_readout_decimals(&mut self, decimals: Option<u8>) -> bool {
+        if decimals == self.readout_decimals {
+            return false;
+        }
         self.readout_decimals = decimals;
+        true
     }
 
     /// The range of the value.
@@ -243,13 +277,24 @@ impl GridSlider {
     }
 
     /// Replaces the range, with the same rules as [`new`](Self::new), and clamps the value into
-    /// it. Sends no [`ValueChanged`].
-    pub fn set_range(&mut self, range: RangeInclusive<f32>) {
+    /// it. Sends no [`ValueChanged`]. Returns whether the range or the value changed.
+    pub fn set_range(&mut self, range: RangeInclusive<f32>) -> bool {
         let first = finite_or_zero(*range.start());
         let second = finite_or_zero(*range.end());
+        let before = (
+            self.minimum.to_bits(),
+            self.maximum.to_bits(),
+            self.value.to_bits(),
+        );
         self.minimum = first.min(second);
         self.maximum = first.max(second);
         self.value = self.quantized(self.value);
+        before
+            != (
+                self.minimum.to_bits(),
+                self.maximum.to_bits(),
+                self.value.to_bits(),
+            )
     }
 
     /// The step, or `None` for a slider that moves freely.
@@ -264,14 +309,19 @@ impl GridSlider {
         &self.snap_points
     }
 
-    /// Replaces the snap points. Sends nothing.
-    pub fn set_snap_points(&mut self, points: impl IntoIterator<Item = f32>) {
-        self.snap_points = points
+    /// Replaces the snap points. Sends nothing. Returns whether they changed.
+    pub fn set_snap_points(&mut self, points: impl IntoIterator<Item = f32>) -> bool {
+        let mut wanted: Vec<f32> = points
             .into_iter()
             .filter(|point| point.is_finite())
             .collect();
-        self.snap_points.sort_by(f32::total_cmp);
-        self.snap_points.dedup();
+        wanted.sort_by(f32::total_cmp);
+        wanted.dedup();
+        if wanted == self.snap_points {
+            return false;
+        }
+        self.snap_points = wanted;
+        true
     }
 
     /// The label text.

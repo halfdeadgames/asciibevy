@@ -271,12 +271,13 @@ impl GridScrollbar {
     }
 
     /// Moves to `position` (clamped), sending no [`ValueChanged`]. The thumb glides there. Returns
-    /// whether the position changed; nothing is written when it did not. While a pointer drags the
-    /// thumb this does nothing and returns `false`: the pointer owns the position until it comes
-    /// up.
+    /// whether the position changed. While a pointer drags the thumb this does nothing and returns
+    /// `false`: the pointer owns the position until it comes up. Calling it through
+    /// `Mut<GridScrollbar>` marks the component changed even when nothing changed; to sync it every
+    /// frame without that, use [`SetIfChanged`](crate::SetIfChanged):
     ///
     /// ```ignore
-    /// bar.set_position(list.first_row());
+    /// bar.set_if_changed(|bar| bar.set_position(list.first_row()));
     /// ```
     pub fn set_position(&mut self, position: usize) -> bool {
         let wanted = position.min(self.max_position());

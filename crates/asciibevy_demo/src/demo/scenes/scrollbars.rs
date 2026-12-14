@@ -219,10 +219,8 @@ fn push_first_row(
 ) {
     for (log, parts) in &logs {
         for part in parts.iter() {
-            if let Ok(mut bar) = bars.get_mut(part)
-                && bar.position() != log.first_row
-            {
-                bar.set_position(log.first_row);
+            if let Ok(mut bar) = bars.get_mut(part) {
+                bar.set_if_changed(|bar| bar.set_position(log.first_row));
             }
         }
     }
@@ -253,18 +251,20 @@ fn show_log(
     }
     let (first_row, first_column) = (log.first_row, horizontal.position());
     for (row, mut label) in &mut rows {
-        label.set_text(log_line(first_row + row.0, first_column));
+        label.set_if_changed(|label| label.set_text(log_line(first_row + row.0, first_column)));
     }
     for mut label in &mut status {
-        label.set_text(format!(
-            "Rows {} to {} of {}   Columns {} to {} of {}",
-            first_row + 1,
-            first_row + VISIBLE_ROWS as usize,
-            TOTAL_ROWS,
-            first_column + 1,
-            first_column + VISIBLE_COLUMNS as usize,
-            TOTAL_COLUMNS,
-        ));
+        label.set_if_changed(|label| {
+            label.set_text(format!(
+                "Rows {} to {} of {}   Columns {} to {} of {}",
+                first_row + 1,
+                first_row + VISIBLE_ROWS as usize,
+                TOTAL_ROWS,
+                first_column + 1,
+                first_column + VISIBLE_COLUMNS as usize,
+                TOTAL_COLUMNS,
+            ))
+        });
     }
     Ok(())
 }

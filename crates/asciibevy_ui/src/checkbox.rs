@@ -132,10 +132,19 @@ impl GridCheckbox {
     /// checkbox.set_checked(false);
     /// commands.trigger(ValueChanged { widget: checkbox_entity, value: false });
     /// ```
-    pub const fn set_checked(&mut self, checked: bool) {
-        if self.checked != checked {
-            self.checked = checked;
+    ///
+    /// Returns whether the state changed. To sync it every frame without marking the checkbox
+    /// changed, use [`SetIfChanged`](crate::SetIfChanged):
+    ///
+    /// ```ignore
+    /// checkbox.set_if_changed(|checkbox| checkbox.set_checked(settings.sound));
+    /// ```
+    pub const fn set_checked(&mut self, checked: bool) -> bool {
+        if self.checked == checked {
+            return false;
         }
+        self.checked = checked;
+        true
     }
 
     /// The label, as given (markup not parsed).
@@ -146,21 +155,26 @@ impl GridCheckbox {
 
     /// Replaces the label. Sends nothing, and the same label changes nothing. The text is stored
     /// as given and parsed as markup when drawn; pass user-supplied text through
-    /// [`StyledText::escape`](asciibevy::StyledText::escape) first.
-    pub fn set_label(&mut self, label: impl Into<String>) {
+    /// [`StyledText::escape`](asciibevy::StyledText::escape) first. Returns whether the label
+    /// changed (see [`SetIfChanged`](crate::SetIfChanged)).
+    pub fn set_label(&mut self, label: impl Into<String>) -> bool {
         let label = label.into();
-        if self.label != label {
-            self.label = label;
+        if self.label == label {
+            return false;
         }
+        self.label = label;
+        true
     }
 
     /// Replaces the label width set on this checkbox: `Some(cells)` as for
     /// [`with_label_width`](Self::with_label_width), `None` to let the skin decide. Sends nothing,
-    /// and the same width changes nothing.
-    pub fn set_label_width(&mut self, label_width: Option<u32>) {
-        if self.label_width != label_width {
-            self.label_width = label_width;
+    /// and the same width changes nothing. Returns whether it changed.
+    pub fn set_label_width(&mut self, label_width: Option<u32>) -> bool {
+        if self.label_width == label_width {
+            return false;
         }
+        self.label_width = label_width;
+        true
     }
 
     /// The label width set on this checkbox, or `None` when the skin decides.

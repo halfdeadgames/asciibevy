@@ -114,9 +114,19 @@ impl GridButton {
         &self.label
     }
 
-    /// Replaces the label. Sends nothing.
-    pub fn set_label(&mut self, label: impl Into<String>) {
-        self.label = label.into();
+    /// Replaces the label. Sends nothing. Returns whether the label changed. To sync it every frame
+    /// without marking the button changed, use [`SetIfChanged`](crate::SetIfChanged):
+    ///
+    /// ```ignore
+    /// button.set_if_changed(|button| button.set_label(format!("Count {count}")));
+    /// ```
+    pub fn set_label(&mut self, label: impl Into<String>) -> bool {
+        let label = label.into();
+        if label == self.label {
+            return false;
+        }
+        self.label = label;
+        true
     }
 }
 

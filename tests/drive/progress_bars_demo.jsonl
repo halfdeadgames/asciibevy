@@ -1,0 +1,36 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":31},"equals":"Demos > Widgets > Progress bars"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Left to right bar","row":0,"column":0,"length":20},"equals":"██████████▌         "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Right to left bar","row":0,"column":0,"length":20},"equals":"         ▐██████████"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Up bar","row":3,"column":0,"length":3},"equals":"   "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Up bar","row":4,"column":0,"length":3},"equals":"▄▄▄"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Up bar","row":5,"column":0,"length":3},"equals":"███"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Down bar","row":4,"column":0,"length":3},"equals":"███"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Down bar","row":5,"column":0,"length":3},"equals":"▀▀▀"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Down bar","row":6,"column":0,"length":3},"equals":"   "}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Eased bar","row":0,"column":0,"length":20},"equals":"██                  "}
+{"command":"screenshot","path":"screenshots/progress_bars/01-scene.png"}
+{"command":"time_fixed_step","milliseconds":16.667}
+{"command":"key_tap","key":"Space"}
+{"command":"wait_frames","frames":400}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Status line","row":0,"column":0,"length":31},"equals":"The glide bars are going to 90%"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Eased bar","row":0,"column":0,"length":20},"equals":"██████████████████  "}
+{"command":"screenshot","path":"screenshots/progress_bars/02-glided.png"}
+{"command":"time_real"}
+{"command":"quit"}

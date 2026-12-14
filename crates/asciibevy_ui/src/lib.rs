@@ -25,6 +25,8 @@
 //! - [`GridScrollbar`] is a vertical or horizontal scrollbar whose thumb glides, and
 //!   [`ScrollbarSkin`] restyles it. [`WidgetMotion`] says how widgets glide (instant, eased, or a
 //!   spring), and [`MotionFollower`] follows a target with it for widgets of your own.
+//! - [`GridProgressBar`] is a display-only bar that fills to the nearest eighth of a cell, in four
+//!   directions, and glides to new values. [`ProgressBarSkin`] restyles it.
 //!
 //! One import gives you these names and the whole `asciibevy` prelude, and `AsciibevyUiPlugin`
 //! goes next to `TerminalPlugin`:
@@ -63,9 +65,11 @@ mod looks;
 mod motion;
 mod parts;
 mod popup;
+mod progress_bar;
 mod row_layout;
 mod save_support;
 mod scrollbar;
+mod set_if_changed;
 mod skin;
 mod slider;
 mod text_caret;
@@ -85,10 +89,12 @@ pub use looks::{PointerHeld, ValueChanged, WidgetLook, WidgetLookSystems, Widget
 pub use motion::{MotionFollower, WidgetMotion};
 pub use parts::{PartOf, Parts, PropagatedEventExt};
 pub use popup::Popup;
+pub use progress_bar::{GridProgressBar, ProgressBarSkin, ProgressBarSystems, ProgressDirection};
 pub use row_layout::{LabeledRow, labeled_row};
 pub use scrollbar::{
     GridScrollbar, ScrollOrientation, ScrollbarSkin, ScrollbarSystems, TrackClick,
 };
+pub use set_if_changed::SetIfChanged;
 pub use skin::{
     CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints,
     NeedsRedraw, SkinMissing, SkinQuery,
@@ -115,6 +121,7 @@ impl Plugin for AsciibevyUiPlugin {
         label::add_label_support(app);
         slider::add_slider_support(app);
         scrollbar::add_scrollbar_support(app);
+        progress_bar::add_progress_bar_support(app);
         button::add_button_support(app);
         checkbox::add_checkbox_support(app);
         text_field::add_text_field_support(app);
@@ -136,11 +143,12 @@ pub mod prelude {
         CheckboxSkin, CheckboxSystems, CustomDrawAppExt, CustomDrawSystems, CustomDrawn,
         DefaultSkin, DefaultSkinAppExt, DropDownSkin, DropDownSystems, Focus, FocusGained,
         FocusLost, FocusSystems, Focusable, GridButton, GridCheckbox, GridDropDown, GridLabel,
-        GridScrollbar, GridSlider, GridTextField, LabelSkin, LabeledRow, ListView, LookPaints,
-        MotionFollower, NeedsRedraw, OpenDirection, PartOf, Parts, PointerHeld, Popup,
-        PropagatedEventExt, ScrollOrientation, ScrollbarSkin, ScrollbarSystems, SkinMissing,
-        SkinQuery, SliderSkin, SliderSystems, TextCaret, TextFieldSkin, TextFieldSystems, TextLog,
-        TrackClick, ValueChanged, WantsEscape, WantsEscapeAppExt, WidgetDisabled, WidgetLook,
+        GridProgressBar, GridScrollbar, GridSlider, GridTextField, LabelSkin, LabeledRow, ListView,
+        LookPaints, MotionFollower, NeedsRedraw, OpenDirection, PartOf, Parts, PointerHeld, Popup,
+        ProgressBarSkin, ProgressBarSystems, ProgressDirection, PropagatedEventExt,
+        ScrollOrientation, ScrollbarSkin, ScrollbarSystems, SetIfChanged, SkinMissing, SkinQuery,
+        SliderSkin, SliderSystems, TextCaret, TextFieldSkin, TextFieldSystems, TextLog, TrackClick,
+        ValueChanged, WantsEscape, WantsEscapeAppExt, WidgetDisabled, WidgetLook,
         WidgetLookSystems, WidgetMotion, WidgetTheme, labeled_row, no_widget_wants_escape,
     };
 }

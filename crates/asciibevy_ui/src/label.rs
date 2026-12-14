@@ -69,9 +69,19 @@ impl GridLabel {
         &self.text
     }
 
-    /// Replaces the text. Sends nothing.
-    pub fn set_text(&mut self, text: impl Into<String>) {
-        self.text = text.into();
+    /// Replaces the text. Sends nothing. Returns whether the text changed. To sync it every frame
+    /// without marking the label changed, use [`SetIfChanged`](crate::SetIfChanged):
+    ///
+    /// ```ignore
+    /// label.set_if_changed(|label| label.set_text(format!("HP {hit_points}")));
+    /// ```
+    pub fn set_text(&mut self, text: impl Into<String>) -> bool {
+        let text = text.into();
+        if text == self.text {
+            return false;
+        }
+        self.text = text;
+        true
     }
 
     /// The alignment set on this label, or `None` when the skin decides.
@@ -80,9 +90,13 @@ impl GridLabel {
         self.alignment
     }
 
-    /// Sets the alignment of this label; `None` leaves it to the skin.
-    pub const fn set_alignment(&mut self, alignment: Option<TextAlignment>) {
+    /// Sets the alignment of this label; `None` leaves it to the skin. Returns whether it changed.
+    pub fn set_alignment(&mut self, alignment: Option<TextAlignment>) -> bool {
+        if alignment == self.alignment {
+            return false;
+        }
         self.alignment = alignment;
+        true
     }
 }
 
