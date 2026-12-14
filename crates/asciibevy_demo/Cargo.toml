@@ -2,6 +2,7 @@
 name = "asciibevy_demo"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 # The demo menu app: caller code for the asciibevy crates, never published.
 publish = false
 
