@@ -133,11 +133,12 @@ fn part_with<C: Component>(app: &App, widget: Entity) -> Option<Entity> {
         .find(|part| app.world().get::<C>(*part).is_some())
 }
 
-/// The open list: the part that is neither the label nor the face.
+/// The open list: the part that is neither the label, the face, nor the scrollbar.
 fn list_part(app: &App, widget: Entity) -> Option<Entity> {
     app.world().get::<Parts>(widget)?.iter().find(|part| {
         app.world().get::<GridLabel>(*part).is_none()
             && app.world().get::<GridButton>(*part).is_none()
+            && app.world().get::<GridScrollbar>(*part).is_none()
     })
 }
 
@@ -382,6 +383,50 @@ fn a_disabled_drop_down_closes_its_list() {
     assert!(!is_open(&app, widget));
 }
 
+#[derive(Resource, Default)]
+struct SeenChanged(Vec<bool>);
+
+fn record_drop_down_changed(drop_downs: Query<Ref<GridDropDown>>, mut seen: ResMut<SeenChanged>) {
+    for drop_down in &drop_downs {
+        seen.0.push(drop_down.is_changed());
+    }
+}
+
+fn select_index(In(index): In<usize>, mut drop_downs: Query<&mut GridDropDown>) {
+    for mut drop_down in &mut drop_downs {
+        drop_down.set_if_changed(|drop_down| drop_down.select(index));
+    }
+}
+
+#[test]
+fn set_if_changed_with_the_same_index_leaves_the_drop_down_unchanged_and_a_new_one_marks_it() {
+    let mut world = World::new();
+    world.init_resource::<SeenChanged>();
+    world.spawn(GridDropDown::new("Language", ["a", "b", "c"], 1));
+    let record = world.register_system(record_drop_down_changed);
+    let select = world.register_system(select_index);
+    // The spawn counts as a change; look at it once so later checks start clean.
+    world.run_system(record).expect("the system runs");
+    world.run_system_with(select, 1).expect("the system runs");
+    world.run_system(record).expect("the system runs");
+    world.run_system_with(select, 2).expect("the system runs");
+    world.run_system(record).expect("the system runs");
+    assert_eq!(world.resource::<SeenChanged>().0, [true, false, true]);
+}
+
+#[test]
+fn setters_report_whether_they_changed_something() {
+    let mut drop_down = GridDropDown::new("Language", ["a", "b"], 0);
+    assert!(!drop_down.select(0));
+    assert!(drop_down.select(1));
+    assert!(drop_down.open());
+    assert!(!drop_down.open());
+    assert!(drop_down.close());
+    assert!(!drop_down.set_options(["a", "b"]));
+    assert!(drop_down.set_label("Voice"));
+    assert!(!drop_down.set_label("Voice"));
+}
+
 #[test]
 fn setters_from_code_send_nothing_and_keep_the_choice_in_range() {
     let (mut app, _terminal, widget) = drop_down_app();
@@ -417,6 +462,7 @@ fn the_skin_and_the_builders_work_from_outside_the_crate() {
         .with_frame(LineStyle::Rounded)
         .with_selection_mark('>')
         .with_scroll_marks('-', '+')
+        .with_list_scrollbar(false)
         .with_label_width(10)
         .with_padding(2)
         .with_highlight_paint(CellPaint::new(Color::BLACK, Color::WHITE))
@@ -427,6 +473,7 @@ fn the_skin_and_the_builders_work_from_outside_the_crate() {
     assert_eq!(skin.closed_arrow(), 'v');
     assert_eq!(skin.open_arrow(), '^');
     assert_eq!(skin.frame(), LineStyle::Rounded);
+    assert!(!skin.list_scrollbar());
     assert_eq!(skin.label_width(), Some(10));
     assert_eq!(skin.padding(), 2);
     assert!(skin.highlight_paint().is_some());
@@ -444,6 +491,15 @@ fn the_skin_and_the_builders_work_from_outside_the_crate() {
 
 /// An app with a drop-down of 20 options that shows 5, focused and open, with its list part.
 fn long_list_app() -> (App, Entity) {
+    let (app, widget, _) = long_list_app_with(DropDownSkin::default());
+    let Some(list) = list_part(&app, widget) else {
+        panic!("the open drop-down has a list part");
+    };
+    (app, list)
+}
+
+/// The same app with `skin` on the drop-down; also returns the drop-down and its list.
+fn long_list_app_with(skin: DropDownSkin) -> (App, Entity, Entity) {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, HeadlessTerminalPlugin, AsciibevyUiPlugin));
     let terminal = app
@@ -459,6 +515,7 @@ fn long_list_app() -> (App, Entity) {
                 0,
             )
             .with_maximum_visible_rows(5),
+            skin,
             Panel::new(CellRectangle::new(2, 3, 30, 1)),
             ChildOf(terminal),
         ))
@@ -475,7 +532,7 @@ fn long_list_app() -> (App, Entity) {
     let Some(list) = list_part(&app, widget) else {
         panic!("the open drop-down has a list part");
     };
-    (app, list)
+    (app, widget, list)
 }
 
 /// The cells of one grid row of the list, as text.
@@ -516,7 +573,10 @@ const DOWN_MARK: char = '\u{25bc}';
 
 #[test]
 fn the_scroll_marks_show_only_when_rows_are_hidden_above_or_below() {
-    let (mut app, list) = long_list_app();
+    let (mut app, widget, list) =
+        long_list_app_with(DropDownSkin::default().with_list_scrollbar(false));
+    // With the marks back, there is no scrollbar part.
+    assert!(part_with::<GridScrollbar>(&app, widget).is_none());
     let rows = window(&app, list);
     assert!(rows[0].contains("Option 00"), "{rows:?}");
     assert!(!rows[0].contains(UP_MARK));
@@ -525,6 +585,117 @@ fn the_scroll_marks_show_only_when_rows_are_hidden_above_or_below() {
     let rows = window(&app, list);
     assert!(rows[0].contains(UP_MARK));
     assert!(!rows[4].contains(DOWN_MARK));
+}
+
+fn bar_of(app: &App, widget: Entity) -> Entity {
+    let Some(bar) = part_with::<GridScrollbar>(app, widget) else {
+        panic!("the open list has a scrollbar part");
+    };
+    bar
+}
+
+fn bar_position(app: &App, bar: Entity) -> Option<usize> {
+    app.world()
+        .get::<GridScrollbar>(bar)
+        .map(GridScrollbar::position)
+}
+
+#[test]
+fn a_list_with_hidden_rows_has_a_scrollbar_instead_of_marks() {
+    let (app, widget, list) = long_list_app_with(DropDownSkin::default());
+    let bar = bar_of(&app, widget);
+    let state = app.world().get::<GridScrollbar>(bar);
+    assert_eq!(state.map(GridScrollbar::total), Some(20));
+    assert_eq!(state.map(GridScrollbar::visible), Some(5));
+    assert!(app.world().get::<Focusable>(bar).is_none());
+    let rows = window(&app, list);
+    assert!(!rows[4].contains(DOWN_MARK), "{rows:?}");
+}
+
+#[test]
+fn the_bar_uses_the_glyphs_of_the_drop_down_skin() {
+    let (app, widget, _list) = long_list_app_with(DropDownSkin::default());
+    let bar = bar_of(&app, widget);
+    let skin = app.world().get::<ScrollbarSkin>(bar);
+    assert_eq!(skin.map(ScrollbarSkin::track), Some('\u{2502}'));
+    assert_eq!(skin.map(ScrollbarSkin::thumb), Some('\u{2503}'));
+    let (custom_app, custom_widget, _custom_list) =
+        long_list_app_with(DropDownSkin::default().with_list_scrollbar_glyphs('.', '#'));
+    let custom_bar = bar_of(&custom_app, custom_widget);
+    let custom_skin = custom_app.world().get::<ScrollbarSkin>(custom_bar);
+    assert_eq!(custom_skin.map(ScrollbarSkin::track), Some('.'));
+    assert_eq!(custom_skin.map(ScrollbarSkin::thumb), Some('#'));
+}
+
+#[test]
+fn a_list_with_no_hidden_rows_has_no_scrollbar() {
+    let (mut app, _terminal, widget) = drop_down_app();
+    press(&mut app, KeyCode::Enter, Key::Enter);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(is_open(&app, widget));
+    assert!(part_with::<GridScrollbar>(&app, widget).is_none());
+    assert_eq!(part_count(&app, widget), 3);
+}
+
+#[test]
+fn keys_and_the_wheel_on_the_list_move_the_bar() {
+    let (mut app, widget, list) = long_list_app_with(DropDownSkin::default());
+    let bar = bar_of(&app, widget);
+    press(&mut app, KeyCode::End, Key::End);
+    assert_eq!(bar_position(&app, bar), Some(15));
+    press(&mut app, KeyCode::Home, Key::Home);
+    assert_eq!(bar_position(&app, bar), Some(0));
+    scroll_list(&mut app, list, -2.0);
+    assert_eq!(bar_position(&app, bar), Some(6));
+}
+
+#[test]
+fn a_change_from_the_bar_scrolls_the_list_and_keeps_the_highlight_and_the_choice() {
+    let (mut app, widget, list) = long_list_app_with(DropDownSkin::default());
+    let bar = bar_of(&app, widget);
+    app.init_resource::<Changes>().add_observer(
+        |changed: On<ValueChanged<usize>>, mut log: ResMut<Changes>| {
+            log.0.push((changed.widget, changed.value));
+        },
+    );
+    app.world_mut().trigger(ValueChanged {
+        widget: bar,
+        value: 7usize,
+    });
+    app.update();
+    let rows = window(&app, list);
+    assert!(rows[0].contains("Option 07"), "{rows:?}");
+    assert!(highlighted(&app, list).is_none());
+    assert_eq!(selected(&app, widget), Some(0));
+    assert!(is_open(&app, widget));
+    // The drop-down's own hop never sees a choice that was not made.
+    assert_eq!(changes(&app), [(bar, 7)]);
+}
+
+#[test]
+fn a_press_on_the_bar_focuses_the_drop_down_and_keeps_the_list_open() {
+    let (mut app, widget, _list) = long_list_app_with(DropDownSkin::default());
+    let bar = bar_of(&app, widget);
+    press_cell(&mut app, bar, IVec2::new(0, 1));
+    assert!(is_open(&app, widget));
+    assert_eq!(app.world().resource::<Focus>().current(), Some(widget));
+}
+
+#[test]
+fn closing_and_opening_again_leaves_one_bar_and_closing_removes_it() {
+    let (mut app, widget, _list) = long_list_app_with(DropDownSkin::default());
+    assert_eq!(part_count(&app, widget), 4);
+    press(&mut app, KeyCode::Escape, Key::Escape);
+    app.update();
+    app.update();
+    assert_eq!(part_count(&app, widget), 2);
+    press(&mut app, KeyCode::Enter, Key::Enter);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(part_count(&app, widget), 4);
 }
 
 #[test]
@@ -572,21 +743,21 @@ fn after_a_wheel_scroll_the_highlight_is_on_the_row_under_the_pointer() {
     // The pointer rests on grid row 2, the second option row of the window.
     scroll_list(&mut app, list, -2.0);
     let rows = window(&app, list);
-    assert!(rows[0].contains("Option 02"), "{rows:?}");
+    assert!(rows[0].contains("Option 06"), "{rows:?}");
     assert!(
-        highlighted(&app, list).is_some_and(|row| row.contains("Option 03")),
+        highlighted(&app, list).is_some_and(|row| row.contains("Option 07")),
         "{rows:?}"
     );
 }
 
 #[test]
-fn the_mouse_wheel_scrolls_the_list_by_a_row_and_stops_at_the_ends() {
+fn the_mouse_wheel_scrolls_the_list_by_the_wheel_rows_and_stops_at_the_ends() {
     let (mut app, list) = long_list_app();
-    // Positive is a wheel turned away from the user: up.
+    // Positive is a wheel turned away from the user: up. One notch is 3 rows.
     scroll_list(&mut app, list, 1.0);
     assert!(window(&app, list)[0].contains("Option 00"));
     scroll_list(&mut app, list, -1.0);
-    assert!(window(&app, list)[0].contains("Option 01"));
+    assert!(window(&app, list)[0].contains("Option 03"));
     scroll_list(&mut app, list, 1.0);
     assert!(window(&app, list)[0].contains("Option 00"));
     for _ in 0..30 {

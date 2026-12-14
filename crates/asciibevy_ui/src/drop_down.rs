@@ -6,6 +6,8 @@
 //! it is open, a list layer (also a part) sits above every other layer of the terminal, below the
 //! control or above it when there is no room. The list is a [`ListView`] with a frame.
 //!
+//! A list with hidden rows also has a [`GridScrollbar`] part on the right column of its frame.
+//!
 //! The parts are never focusable (a press on one focuses the drop-down) and their events stay
 //! inside: the drop-down is the one control. It sends one [`ValueChanged<usize>`](ValueChanged) with the new index, only
 //! when the user changed the choice.
@@ -29,14 +31,18 @@ use crate::{
     label::GridLabel,
     list_view::ListView,
     looks::{ValueChanged, WidgetLook, WidgetLookSystems, WidgetTheme},
-    parts::{PartOf, Parts},
+    parts::{PartOf, Parts, PropagatedEventExt},
     row_layout::labeled_row,
     save_support::SaveStateAppExt,
+    scrollbar::{GridScrollbar, ScrollbarSkin},
     skin::{CustomDrawAppExt, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints, SkinQuery},
 };
 
 /// How many option rows an open list shows before it scrolls.
 const DEFAULT_MAXIMUM_VISIBLE_ROWS: u32 = 8;
+
+/// The wheel rows used when no `ScrollbarSkin` exists at all (the scrollbar skin's own default).
+const DEFAULT_WHEEL_ROWS: usize = 3;
 
 /// The rows the list's frame takes: the top edge and the bottom edge.
 const FRAME_ROWS: u32 = 2;
@@ -114,6 +120,39 @@ pub enum OpenDirection {
 /// twice: at the face (`is_original()` is true) and at the drop-down (false). Start such an observer
 /// with `if !pressed.is_original() { return; }`, or better listen for `ValueChanged<usize>`.
 /// Containers that hold a drop-down hear it like any other widget.
+///
+/// # The list's scrollbar
+///
+/// While the open list has hidden rows (more options than visible rows), a [`GridScrollbar`] part
+/// lies on the right column of the list's frame, between the corners, so the options keep their
+/// full width. The bar is a part of the drop-down (not of the list), so a press on it focuses the
+/// drop-down and does not close the list, and the bar is despawned with the list. It never takes
+/// the focus; the drop-down reads the keys.
+///
+/// The list and the bar stay in sync both ways. Keys and the wheel over the list move the bar's
+/// thumb, which glides with the motion of the app-wide `ScrollbarSkin` (else the
+/// [`WidgetTheme`]'s). Dragging the thumb, a click on the track, and the wheel over the bar scroll
+/// the list; the highlight stays where it is. The bar's look comes from the app-wide
+/// `ScrollbarSkin`, except for the track and thumb glyphs, which come from
+/// [`DropDownSkin::with_list_scrollbar_glyphs`] (line glyphs that the font draws through the middle
+/// of the cell, so the bar lines up with the frame). The bar's own [`ValueChanged<usize>`](ValueChanged) stops at the bar: the
+/// drop-down and its parents never hear it. A global observer of `ValueChanged<usize>` still sees
+/// it once, with `widget` set to the bar, so filter such an observer by the widget it expects.
+///
+/// One wheel notch scrolls the list by the wheel rows of the `ScrollbarSkin` (3 by default),
+/// both over the list's rows and over its scrollbar. One setting,
+/// `ScrollbarSkin::with_wheel_rows`, controls both; a list without a bar (few rows, or the skin
+/// switch below) still uses the app-wide `ScrollbarSkin`'s wheel rows.
+///
+/// [`DropDownSkin::with_list_scrollbar`] with `false` brings back the scroll marks in the list's
+/// last column instead of the bar.
+///
+/// ```ignore
+/// // The default: a long list shows a scrollbar.
+/// GridDropDown::new("Voice", voices, 0).with_maximum_visible_rows(5)
+/// // The older look, with the up and down marks.
+/// app.insert_default_skin(DropDownSkin::default().with_list_scrollbar(false));
+/// ```
 ///
 /// # Escape
 ///
@@ -292,109 +331,132 @@ impl GridDropDown {
     ///     }
     /// }
     /// ```
-    pub fn select(&mut self, index: usize) {
-        let index = index.min(self.options.len().saturating_sub(1));
-        if self.selected != index {
-            self.selected = index;
-        }
-    }
-
-    /// Replaces the options. Nothing changes (and nothing is marked changed) when `options` equal
-    /// the current ones. Otherwise an open list closes, and the choice stays as an *index*: it
-    /// then names whatever option is now at that place, and it is cut to the last option when
-    /// the new list is shorter. Sends nothing.
+    ///
+    /// Returns whether the choice changed. To sync it every frame without marking the drop-down
+    /// changed, use [`SetIfChanged`](crate::SetIfChanged):
     ///
     /// ```ignore
-    /// drop_down.set_options(["Elvish", "Orcish"]);
+    /// drop_down.set_if_changed(|drop_down| drop_down.select(index));
     /// ```
-    pub fn set_options<OptionText>(&mut self, options: impl IntoIterator<Item = OptionText>)
+    pub fn select(&mut self, index: usize) -> bool {
+        let index = index.min(self.options.len().saturating_sub(1));
+        if self.selected == index {
+            return false;
+        }
+        self.selected = index;
+        true
+    }
+
+    /// Replaces the options. Nothing changes when `options` equal the current ones. Otherwise an
+    /// open list closes, and the choice stays as an *index*: it then names whatever option is now
+    /// at that place, and it is cut to the last option when the new list is shorter. Sends
+    /// nothing. Returns whether anything changed. To sync it every frame without marking the
+    /// drop-down changed, use [`SetIfChanged`](crate::SetIfChanged):
+    ///
+    /// ```ignore
+    /// drop_down.set_if_changed(|drop_down| drop_down.set_options(["Elvish", "Orcish"]));
+    /// ```
+    pub fn set_options<OptionText>(&mut self, options: impl IntoIterator<Item = OptionText>) -> bool
     where
         OptionText: Into<String>,
     {
         let options: Vec<String> = options.into_iter().map(Into::into).collect();
         if options == self.options {
-            return;
+            return false;
         }
         self.options = options;
         self.selected = self.selected.min(self.options.len().saturating_sub(1));
         self.open = false;
+        true
     }
 
-    /// Replaces the label text. Nothing changes when it is the same.
+    /// Replaces the label text. Nothing changes when it is the same. Returns whether the label
+    /// changed; see [`select`](Self::select) for syncing every frame with
+    /// [`SetIfChanged`](crate::SetIfChanged).
     ///
     /// ```ignore
     /// drop_down.set_label("Voice language");
     /// ```
-    pub fn set_label(&mut self, label: impl Into<String>) {
+    pub fn set_label(&mut self, label: impl Into<String>) -> bool {
         let label = label.into();
-        if self.label != label {
-            self.label = label;
+        if self.label == label {
+            return false;
         }
+        self.label = label;
+        true
     }
 
     /// Sets the label width in columns, or `None` to let the skin (then half the row) decide.
-    /// Nothing changes when it is the same. Sends nothing.
+    /// Nothing changes when it is the same. Sends nothing. Returns whether the width changed.
     ///
     /// ```ignore
     /// drop_down.set_label_width(Some(14));
     /// ```
-    pub fn set_label_width(&mut self, label_width: Option<u32>) {
-        if self.label_width != label_width {
-            self.label_width = label_width;
+    pub fn set_label_width(&mut self, label_width: Option<u32>) -> bool {
+        if self.label_width == label_width {
+            return false;
         }
+        self.label_width = label_width;
+        true
     }
 
     /// Sets how many options the open list shows before it scrolls (0 counts as 1). Nothing
-    /// changes when it is the same. Sends nothing.
+    /// changes when it is the same. Sends nothing. Returns whether the number changed.
     ///
     /// ```ignore
     /// drop_down.set_maximum_visible_rows(5);
     /// ```
-    pub fn set_maximum_visible_rows(&mut self, rows: u32) {
-        if self.maximum_visible_rows != rows {
-            self.maximum_visible_rows = rows;
+    pub fn set_maximum_visible_rows(&mut self, rows: u32) -> bool {
+        if self.maximum_visible_rows == rows {
+            return false;
         }
+        self.maximum_visible_rows = rows;
+        true
     }
 
     /// Sets which side the list prefers (see [`OpenDirection`]). The next opening uses it. Nothing
-    /// changes when it is the same. Sends nothing.
+    /// changes when it is the same. Sends nothing. Returns whether the side changed.
     ///
     /// ```ignore
     /// // Prefer above; the list still flips below at the top edge.
     /// drop_down.set_open_direction(OpenDirection::Up);
     /// ```
-    pub fn set_open_direction(&mut self, direction: OpenDirection) {
-        if self.open_direction != direction {
-            self.open_direction = direction;
+    pub fn set_open_direction(&mut self, direction: OpenDirection) -> bool {
+        if self.open_direction == direction {
+            return false;
         }
+        self.open_direction = direction;
+        true
     }
 
     /// Opens (`true`) or closes (`false`) the list from code. Opening does nothing without
-    /// options. Nothing changes when the list is already so. Sends nothing.
+    /// options. Nothing changes when the list is already so. Sends nothing. Returns whether the
+    /// list opened or closed.
     ///
     /// ```ignore
     /// drop_down.set_open(true);
     /// ```
-    pub fn set_open(&mut self, open: bool) {
-        if open {
-            self.open();
-        } else {
-            self.close();
-        }
+    pub fn set_open(&mut self, open: bool) -> bool {
+        if open { self.open() } else { self.close() }
     }
 
-    /// Opens the list, as a click would. Nothing happens without options. Sends nothing.
-    pub fn open(&mut self) {
-        if !self.options.is_empty() && !self.open {
-            self.open = true;
+    /// Opens the list, as a click would. Nothing happens without options. Sends nothing. Returns
+    /// whether the list opened.
+    pub fn open(&mut self) -> bool {
+        if self.options.is_empty() || self.open {
+            return false;
         }
+        self.open = true;
+        true
     }
 
-    /// Closes the list with no change of choice. Sends nothing.
-    pub fn close(&mut self) {
-        if self.open {
-            self.open = false;
+    /// Closes the list with no change of choice. Sends nothing. Returns whether the list closed.
+    pub fn close(&mut self) -> bool {
+        if !self.open {
+            return false;
         }
+        self.open = false;
+        true
     }
 }
 
@@ -425,6 +487,9 @@ pub struct DropDownSkin {
     selection_mark: char,
     scroll_up_mark: char,
     scroll_down_mark: char,
+    list_scrollbar: bool,
+    list_track: char,
+    list_thumb: char,
     #[reflect(default)]
     label_width: Option<u32>,
     padding: u32,
@@ -442,6 +507,9 @@ impl Default for DropDownSkin {
             selection_mark: '\u{25ba}',
             scroll_up_mark: '\u{25b2}',
             scroll_down_mark: '\u{25bc}',
+            list_scrollbar: true,
+            list_track: '\u{2502}',
+            list_thumb: '\u{2503}',
             label_width: None,
             padding: 1,
             paints: LookPaints::default(),
@@ -475,11 +543,40 @@ impl DropDownSkin {
     }
 
     /// This skin showing `up` at the top row of a list that has more rows above, and `down` at the
-    /// bottom row of a list that has more rows below.
+    /// bottom row of a list that has more rows below. The marks show only with
+    /// [`with_list_scrollbar(false)`](Self::with_list_scrollbar); the default shows a scrollbar.
     #[must_use]
     pub const fn with_scroll_marks(mut self, up: char, down: char) -> Self {
         self.scroll_up_mark = up;
         self.scroll_down_mark = down;
+        self
+    }
+
+    /// This skin showing a [`GridScrollbar`] on the right edge of a list with hidden rows
+    /// (`true`, the default), or the scroll marks of
+    /// [`with_scroll_marks`](Self::with_scroll_marks) (`false`).
+    ///
+    /// ```ignore
+    /// app.insert_default_skin(DropDownSkin::default().with_list_scrollbar(false));
+    /// ```
+    #[must_use]
+    pub const fn with_list_scrollbar(mut self, list_scrollbar: bool) -> Self {
+        self.list_scrollbar = list_scrollbar;
+        self
+    }
+
+    /// This skin drawing the list's scrollbar with `track` and `thumb` glyphs. The defaults are the
+    /// light and heavy vertical lines, which the font draws through the middle of their cells, so
+    /// the bar lines up with the list's frame. The rest of the bar's look (paints, motion, wheel
+    /// rows) follows the app-wide `ScrollbarSkin`.
+    ///
+    /// ```ignore
+    /// app.insert_default_skin(DropDownSkin::default().with_list_scrollbar_glyphs('░', '█'));
+    /// ```
+    #[must_use]
+    pub const fn with_list_scrollbar_glyphs(mut self, track: char, thumb: char) -> Self {
+        self.list_track = track;
+        self.list_thumb = thumb;
         self
     }
 
@@ -547,6 +644,18 @@ impl DropDownSkin {
         self.scroll_down_mark
     }
 
+    /// Whether a list with hidden rows shows a scrollbar (else the scroll marks).
+    #[must_use]
+    pub const fn list_scrollbar(&self) -> bool {
+        self.list_scrollbar
+    }
+
+    /// The glyphs of the list scrollbar's track and thumb.
+    #[must_use]
+    pub const fn list_scrollbar_glyphs(&self) -> (char, char) {
+        (self.list_track, self.list_thumb)
+    }
+
     /// The label width in columns, or `None` for half the row.
     #[must_use]
     pub const fn label_width(&self) -> Option<u32> {
@@ -591,10 +700,11 @@ impl DropDownSkin {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DropDownSystems;
 
-/// The size a layer was last drawn at, so a resize (which clears the grid) draws it again. Private
-/// bookkeeping: savestates rebuild it.
+/// The size a layer was last drawn at, and whether its scrollbar part existed then, so a resize
+/// (which clears the grid) or a bar that came or went draws it again. Private bookkeeping:
+/// savestates rebuild it.
 #[derive(Component, Default)]
-struct DrawnSize(UVec2);
+struct DrawnSize(UVec2, bool);
 
 /// The open list of a drop-down: a part layer. The caller never builds it.
 #[derive(Component, Reflect, Clone, Debug, PartialEq)]
@@ -691,12 +801,15 @@ fn put_text(
     }
 }
 
-/// The inside of the list: its rows, the highlight, and the scroll marks.
+/// The inside of the list: its rows, the highlight, and the scroll marks. The marks show unless
+/// the skin wants the scrollbar part and `bar_shown` says it exists, so there is never a frame
+/// with hidden rows and no indicator.
 fn draw_list(
     target: &mut impl DrawTarget,
     options: &[String],
     view: &ListView,
     skin: &DropDownSkin,
+    bar_shown: bool,
     normal: CellPaint,
     highlight: CellPaint,
 ) {
@@ -728,6 +841,10 @@ fn draw_list(
                 paint,
             );
         }
+    }
+    // With the scrollbar part on the frame's right column, the marks are not needed.
+    if skin.list_scrollbar() && bar_shown {
+        return;
     }
     if view.first_visible() > 0 {
         put_glyph(target, mark_x, content.y, skin.scroll_up_mark(), normal);
@@ -990,6 +1107,151 @@ fn sync_open_lists(
         if let Some(font) = font {
             commands.entity(list).insert(font.clone());
         }
+    }
+}
+
+/// The bar's cells: the right column of the list's frame between its corners.
+fn scrollbar_rectangle(list: CellRectangle) -> CellRectangle {
+    CellRectangle::new(
+        list.x.saturating_add_unsigned(list.width.saturating_sub(1)),
+        list.y.saturating_add(1),
+        1,
+        list.height.saturating_sub(FRAME_ROWS),
+    )
+}
+
+/// A drop-down, the parts it has, and whether the library draws its list.
+type ScrollbarWidgetData = (
+    Entity,
+    &'static GridDropDown,
+    Option<&'static Parts>,
+    Has<CustomDrawn>,
+);
+
+/// An open list, with the layer it lies in and its font.
+type ScrollbarListData = (
+    &'static OpenList,
+    &'static Panel,
+    &'static ChildOf,
+    Option<&'static GridFont>,
+);
+
+/// The scrollbar parts: parts that are not a list.
+type ScrollbarPartData = (
+    &'static mut GridScrollbar,
+    &'static mut Panel,
+    Option<&'static ScrollbarSkin>,
+);
+
+/// The bar's skin: the app-wide scrollbar skin with the glyphs of the drop-down skin.
+fn list_bar_skin(base: Option<&DefaultSkin<ScrollbarSkin>>, skin: &DropDownSkin) -> ScrollbarSkin {
+    let (track, thumb) = skin.list_scrollbar_glyphs();
+    base.map_or_else(ScrollbarSkin::default, |base| base.0.clone())
+        .with_track(track)
+        .with_thumb(thumb)
+}
+
+/// Keeps a scrollbar part on every open list with hidden rows, equal to the list's view, and none
+/// on any other drop-down.
+fn sync_list_scrollbars(
+    widgets: Query<ScrollbarWidgetData, With<GridDropDown>>,
+    lists: Query<ScrollbarListData>,
+    mut bars: Query<ScrollbarPartData, (With<PartOf>, Without<OpenList>)>,
+    skins: SkinQuery<DropDownSkin>,
+    scrollbar_default: Option<Res<DefaultSkin<ScrollbarSkin>>>,
+    mut commands: Commands,
+) {
+    for (widget, drop_down, parts, custom_drawn) in &widgets {
+        let list = lists
+            .iter()
+            .find(|(open_list, ..)| open_list.widget == widget);
+        let existing = parts.and_then(|parts| parts.iter().find(|part| bars.contains(*part)));
+        let wanted = drop_down.open
+            && !custom_drawn
+            && skins
+                .require(widget)
+                .is_ok_and(DropDownSkin::list_scrollbar);
+        let wanted_list = list.filter(|(open_list, ..)| {
+            wanted && open_list.view.row_count() > open_list.view.visible_rows()
+        });
+        match (wanted_list, existing) {
+            (Some((open_list, panel, parent, font)), None) => {
+                let view = &open_list.view;
+                let Ok(drop_down_skin) = skins.require(widget) else {
+                    continue;
+                };
+                let bar = commands.entity(parent.parent()).push_layer((
+                    GridScrollbar::vertical(view.row_count(), view.visible_rows())
+                        .with_position(view.first_visible()),
+                    list_bar_skin(scrollbar_default.as_deref(), drop_down_skin),
+                    PartOf(widget),
+                    Panel::new(scrollbar_rectangle(panel.rectangle())),
+                    PickEmptyCells,
+                    // Drive scripts and tests find the bar by this name.
+                    Name::new("Drop-down scrollbar"),
+                ));
+                if let Some(font) = font {
+                    commands.entity(bar).insert(font.clone());
+                }
+            }
+            (Some((open_list, panel, _, _)), Some(bar_entity)) => {
+                let Ok((mut bar, mut bar_panel, bar_skin)) = bars.get_mut(bar_entity) else {
+                    continue;
+                };
+                // Rebuilt from both skins, written only when it differs.
+                if let Ok(drop_down_skin) = skins.require(widget) {
+                    let wanted = list_bar_skin(scrollbar_default.as_deref(), drop_down_skin);
+                    if bar_skin != Some(&wanted) {
+                        commands.entity(bar_entity).try_insert(wanted);
+                    }
+                }
+                let view = &open_list.view;
+                if bar.total() != view.row_count() || bar.visible() != view.visible_rows() {
+                    bar.set_lengths(view.row_count(), view.visible_rows());
+                }
+                // A drag owns the position; the list already follows each row of it.
+                if !bar.is_dragging() && bar.position() != view.first_visible() {
+                    bar.set_position(view.first_visible());
+                }
+                let rectangle = scrollbar_rectangle(panel.rectangle());
+                if bar_panel.rectangle() != rectangle {
+                    bar_panel.set_rectangle(rectangle);
+                }
+            }
+            (None, Some(bar_entity)) => {
+                commands.entity(bar_entity).try_despawn();
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// The bar of a list moved: the list shows the bar's first row. The highlight stays where it is.
+/// The event stops at the bar, so the drop-down's own hop never shows a choice that was not made.
+fn scroll_list_from_bar(
+    mut changed: On<ValueChanged<usize>>,
+    bars: Query<&PartOf, With<GridScrollbar>>,
+    drop_downs: Query<(), With<GridDropDown>>,
+    mut lists: Query<&mut OpenList>,
+) {
+    // Only the bar's own hop; the drop-down's own choice and other widgets pass by.
+    if !changed.is_original() {
+        return;
+    }
+    let Ok(part_of) = bars.get(changed.widget) else {
+        return;
+    };
+    let widget = part_of.compound();
+    if !drop_downs.contains(widget) {
+        return;
+    }
+    changed.propagate(false);
+    // The list closed in the same frame: the bar goes with it.
+    let Some(mut list) = lists.iter_mut().find(|list| list.widget == widget) else {
+        return;
+    };
+    if list.view.first_visible() != changed.value {
+        list.view.set_first_visible(changed.value);
     }
 }
 
@@ -1286,15 +1548,29 @@ fn click_list(
     );
 }
 
-/// The mouse wheel scrolls the open list by one row for each turn.
+/// The mouse wheel scrolls the open list by the wheel rows of the scrollbar skin for each turn
+/// (3 by default), as the wheel over the list's own scrollbar does.
 fn scroll_list(
     scroll: On<CellScrolled>,
     mut lists: Query<(&mut OpenList, &GridCellSize, &TerminalGrid)>,
+    widgets: Query<Option<&Parts>, With<GridDropDown>>,
+    bars: Query<(), With<GridScrollbar>>,
+    scrollbar_skins: SkinQuery<ScrollbarSkin>,
 ) {
     // Most layers are not lists.
     let Ok((mut list, cell_size, grid)) = lists.get_mut(scroll.layer) else {
         return;
     };
+    // The bar's skin, or the app-wide one when the list has no bar (few rows, or the skin switch).
+    let bar = widgets
+        .get(list.widget)
+        .ok()
+        .flatten()
+        .and_then(|parts| parts.iter().find(|part| bars.contains(*part)));
+    let wheel_rows = scrollbar_skins
+        .get(bar.unwrap_or(list.widget))
+        .map_or(DEFAULT_WHEEL_ROWS, ScrollbarSkin::wheel_rows);
+    let wheel_rows = f32::from(u16::try_from(wheel_rows).unwrap_or(u16::MAX));
     let lines = match scroll.unit {
         MouseScrollUnit::Line => scroll.y,
         MouseScrollUnit::Pixel => {
@@ -1308,7 +1584,7 @@ fn scroll_list(
     };
     let before = list.view.first_visible();
     // A positive wheel amount scrolls up, and the rows below count down.
-    let rows = take_whole_rows(&mut list.scroll_remainder, -lines);
+    let rows = take_whole_rows(&mut list.scroll_remainder, -lines * wheel_rows);
     if rows != 0 {
         list.view.scroll_by(rows);
     }
@@ -1382,14 +1658,16 @@ type ListDrawData = (
 fn draw_lists(
     skins: SkinQuery<DropDownSkin>,
     theme: Res<WidgetTheme>,
-    widgets: Query<(&GridDropDown, Has<CustomDrawn>)>,
+    widgets: Query<(&GridDropDown, Has<CustomDrawn>, Option<&Parts>)>,
+    bars: Query<(), With<GridScrollbar>>,
     mut lists: Query<ListDrawData>,
 ) {
     for (list, mut panel, mut drawn, mut grid) in &mut lists {
         // The drop-down is gone this frame: its list goes with it.
-        let Ok((drop_down, custom_drawn)) = widgets.get(list.widget) else {
+        let Ok((drop_down, custom_drawn, parts)) = widgets.get(list.widget) else {
             continue;
         };
+        let bar_shown = parts.is_some_and(|parts| parts.iter().any(|part| bars.contains(part)));
         if custom_drawn {
             continue;
         }
@@ -1414,18 +1692,23 @@ fn draw_lists(
         let changed = list.is_changed()
             || skins.is_changed(list.widget)
             || theme.is_changed()
-            || drawn.0 != size;
+            || drawn.0 != size
+            || drawn.1 != bar_shown;
         if !changed {
             continue;
         }
         if drawn.0 != size {
             drawn.0 = size;
         }
+        if drawn.1 != bar_shown {
+            drawn.1 = bar_shown;
+        }
         draw_list(
             &mut grid,
             drop_down.options(),
             &list.view,
             skin,
+            bar_shown,
             normal,
             skin.highlight(&theme),
         );
@@ -1454,6 +1737,7 @@ pub(super) fn add_drop_down_support(app: &mut App) {
         .add_observer(toggle_on_face_press)
         .add_observer(click_list)
         .add_observer(scroll_list)
+        .add_observer(scroll_list_from_bar)
         .add_observer(close_on_outside_press)
         .add_observer(close_on_focus_lost)
         .sync_wants_escape::<GridDropDown>(GridDropDown::is_open)
@@ -1463,6 +1747,7 @@ pub(super) fn add_drop_down_support(app: &mut App) {
                 handle_keys,
                 hover_list,
                 sync_open_lists,
+                sync_list_scrollbars,
                 spawn_parts,
                 sync_parts,
             )
@@ -1703,7 +1988,8 @@ mod tests {
             &mut canvas,
             &options,
             &view,
-            &DropDownSkin::default(),
+            &DropDownSkin::default().with_list_scrollbar(false),
+            true,
             paint,
             paint,
         );
@@ -1711,5 +1997,56 @@ mod tests {
         assert_eq!(row_text(&canvas, 1, 11), "   two    \u{25b2}");
         assert_eq!(row_text(&canvas, 2, 11), "   three   ");
         assert_eq!(row_text(&canvas, 3, 11), " \u{25ba} four   \u{25bc}");
+    }
+
+    #[test]
+    fn the_list_has_no_marks_when_the_scrollbar_part_shows_the_hidden_rows() {
+        let options: Vec<String> = ["one", "two", "three", "four", "five"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let mut view = ListView::new(5, 3);
+        view.select(3);
+        let mut canvas = GridCanvas::new(12, 5, Cell::default());
+        let paint = CellPaint::new(Color::WHITE, Color::BLACK);
+        draw_list(
+            &mut canvas,
+            &options,
+            &view,
+            &DropDownSkin::default(),
+            true,
+            paint,
+            paint,
+        );
+        assert_eq!(row_text(&canvas, 1, 11), "   two     ");
+        assert_eq!(row_text(&canvas, 3, 11), " \u{25ba} four    ");
+        // Until the bar part exists, the marks stand in for it.
+        let mut early = GridCanvas::new(12, 5, Cell::default());
+        draw_list(
+            &mut early,
+            &options,
+            &view,
+            &DropDownSkin::default(),
+            false,
+            paint,
+            paint,
+        );
+        assert_eq!(row_text(&early, 1, 11), "   two    \u{25b2}");
+    }
+
+    #[test]
+    fn the_scrollbar_takes_the_right_column_of_the_frame_between_the_corners() {
+        let list = CellRectangle::new(17, 11, 15, 7);
+        assert_eq!(scrollbar_rectangle(list), CellRectangle::new(31, 12, 1, 5));
+    }
+
+    #[test]
+    fn the_list_scrollbar_is_on_by_default_and_the_builder_turns_it_off() {
+        assert!(DropDownSkin::default().list_scrollbar());
+        assert!(
+            !DropDownSkin::default()
+                .with_list_scrollbar(false)
+                .list_scrollbar()
+        );
     }
 }
