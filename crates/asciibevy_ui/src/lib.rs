@@ -22,6 +22,9 @@
 //! - [`GridDropDown`] is a labeled control that opens a list of options. [`WantsEscape`] and
 //!   [`no_widget_wants_escape`] keep one Escape press from closing a list and also leaving the
 //!   screen.
+//! - [`GridScrollbar`] is a vertical or horizontal scrollbar whose thumb glides, and
+//!   [`ScrollbarSkin`] restyles it. [`WidgetMotion`] says how widgets glide (instant, eased, or a
+//!   spring), and [`MotionFollower`] follows a target with it for widgets of your own.
 //!
 //! One import gives you these names and the whole `asciibevy` prelude, and `AsciibevyUiPlugin`
 //! goes next to `TerminalPlugin`:
@@ -57,10 +60,12 @@ mod label;
 mod label_part;
 mod list_view;
 mod looks;
+mod motion;
 mod parts;
 mod popup;
 mod row_layout;
 mod save_support;
+mod scrollbar;
 mod skin;
 mod slider;
 mod text_caret;
@@ -77,9 +82,13 @@ pub use focus::{Focus, FocusGained, FocusLost, FocusSystems, Focusable, WidgetDi
 pub use label::{GridLabel, LabelSkin};
 pub use list_view::ListView;
 pub use looks::{PointerHeld, ValueChanged, WidgetLook, WidgetLookSystems, WidgetTheme};
+pub use motion::{MotionFollower, WidgetMotion};
 pub use parts::{PartOf, Parts, PropagatedEventExt};
 pub use popup::Popup;
 pub use row_layout::{LabeledRow, labeled_row};
+pub use scrollbar::{
+    GridScrollbar, ScrollOrientation, ScrollbarSkin, ScrollbarSystems, TrackClick,
+};
 pub use skin::{
     CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints,
     NeedsRedraw, SkinMissing, SkinQuery,
@@ -105,6 +114,7 @@ impl Plugin for AsciibevyUiPlugin {
         skin::add_custom_draw_support(app);
         label::add_label_support(app);
         slider::add_slider_support(app);
+        scrollbar::add_scrollbar_support(app);
         button::add_button_support(app);
         checkbox::add_checkbox_support(app);
         text_field::add_text_field_support(app);
@@ -126,10 +136,11 @@ pub mod prelude {
         CheckboxSkin, CheckboxSystems, CustomDrawAppExt, CustomDrawSystems, CustomDrawn,
         DefaultSkin, DefaultSkinAppExt, DropDownSkin, DropDownSystems, Focus, FocusGained,
         FocusLost, FocusSystems, Focusable, GridButton, GridCheckbox, GridDropDown, GridLabel,
-        GridSlider, GridTextField, LabelSkin, LabeledRow, ListView, LookPaints, NeedsRedraw,
-        OpenDirection, PartOf, Parts, PointerHeld, Popup, PropagatedEventExt, SkinMissing,
+        GridScrollbar, GridSlider, GridTextField, LabelSkin, LabeledRow, ListView, LookPaints,
+        MotionFollower, NeedsRedraw, OpenDirection, PartOf, Parts, PointerHeld, Popup,
+        PropagatedEventExt, ScrollOrientation, ScrollbarSkin, ScrollbarSystems, SkinMissing,
         SkinQuery, SliderSkin, SliderSystems, TextCaret, TextFieldSkin, TextFieldSystems, TextLog,
-        ValueChanged, WantsEscape, WantsEscapeAppExt, WidgetDisabled, WidgetLook,
-        WidgetLookSystems, WidgetTheme, labeled_row, no_widget_wants_escape,
+        TrackClick, ValueChanged, WantsEscape, WantsEscapeAppExt, WidgetDisabled, WidgetLook,
+        WidgetLookSystems, WidgetMotion, WidgetTheme, labeled_row, no_widget_wants_escape,
     };
 }

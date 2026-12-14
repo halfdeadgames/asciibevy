@@ -36,6 +36,7 @@ mod off_edge_and_ovals;
 mod piece_effects;
 mod pointer_picking;
 mod resize_and_scroll;
+mod scrollbars;
 mod scrolling_journal;
 mod settings_screen;
 mod shapes;
@@ -135,5 +136,6 @@ impl Plugin for ScenesPlugin {
         sliders_and_buttons::register(app);
         drop_downs::register(app);
         settings_screen::register(app);
+        scrollbars::register(app);
     }
 }

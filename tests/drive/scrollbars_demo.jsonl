@@ -1,0 +1,29 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":28},"equals":"Demos > Widgets > Scrollbars"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Log row 0","row":0,"column":0,"length":8},"equals":"Line 001"}
+{"command":"screenshot","path":"screenshots/scrollbars/01-scene.png"}
+{"command":"drag","from":{"target":"grid_cell","grid":"Vertical bar","row":0,"column":0},"to":{"target":"grid_cell","grid":"Vertical bar","row":6,"column":0},"frames":10}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Log row 0","row":0,"column":0,"length":8},"equals":"Line 104"}
+{"command":"screenshot","path":"screenshots/scrollbars/02-drag.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Vertical bar","row":6,"column":0}}
+{"command":"scroll","y":-1,"unit":"line"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Log row 0","row":0,"column":0,"length":8},"equals":"Line 107"}
+{"command":"screenshot","path":"screenshots/scrollbars/03-wheel.png"}
+{"command":"quit"}

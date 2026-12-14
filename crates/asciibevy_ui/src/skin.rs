@@ -238,6 +238,13 @@ impl LookPaints {
 /// // Then read `GridLabel::text()` and `WidgetLook` and draw it yourself.
 /// ```
 ///
+/// A widget that glides to a new value keeps two numbers: the value, and where it is drawn right
+/// now. Draw the glide from the second one: [`GridScrollbar::thumb_start_pixels`] and
+/// [`GridSlider::glided_fraction`](crate::GridSlider::glided_fraction). They change every frame of
+/// a glide, which also marks a `CustomDrawn` widget for a redraw.
+///
+/// [`GridScrollbar::thumb_start_pixels`]: crate::GridScrollbar::thumb_start_pixels
+///
 /// # Drawing it only when needed
 ///
 /// A panel layer's grid is sized in `PostUpdate`, and only once its font has loaded, so cells

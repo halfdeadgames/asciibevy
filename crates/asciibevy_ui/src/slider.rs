@@ -16,6 +16,7 @@ use crate::{
     focus::{Focus, Focusable, WidgetDisabled},
     label::GridLabel,
     looks::{PointerHeld, ValueChanged, WidgetLook, WidgetLookSystems, WidgetTheme},
+    motion::{MotionFollower, WidgetMotion},
     parts::{PartOf, Parts},
     row_layout::labeled_row,
     save_support::{SaveStateAppExt, rebuilt_child},
@@ -37,7 +38,9 @@ const DEFAULT_KEY_FRACTION: f32 = 0.01;
 /// The value stays inside the range and on the step. Left and Right move one step, Page Up and Page
 /// Down ten steps, Home and End jump to the ends, while the slider has the focus (see
 /// [`Focus`]). With no step a key moves 1% of the range. A press or a drag on the track moves the
-/// handle to the pointer, and the handle slides smoothly between cells.
+/// handle to the pointer, and the handle slides smoothly between cells. A move by the keys or a
+/// setter glides the handle with the skin's [`WidgetMotion`] (else the [`WidgetTheme`]'s); a drag
+/// keeps it exactly under the pointer.
 ///
 /// Snap points are magnetic: the handle follows the pointer freely, but within
 /// [`SliderSkin::snap_pull`] cells of a snap point it snaps onto it. The arrow keys and Page keys
@@ -72,7 +75,8 @@ const DEFAULT_KEY_FRACTION: f32 = 0.01;
 /// The label is a [`GridLabel`](crate::GridLabel) layer with [`PartOf`] pointing at the slider,
 /// spawned below the slider's layer in the same stack (the slider must be a layer of a stack). The
 /// handle is a `GridGlyph` child of the slider. Savestates keep the slider and its label part,
-/// and rebuild the handle. To draw the slider yourself, add [`CustomDrawn`] and read the getters;
+/// and rebuild the handle. To draw the slider yourself, add [`CustomDrawn`] and read the getters
+/// (draw the glide from [`glided_fraction`](Self::glided_fraction), not from the value);
 /// the keys, the pointer, and the events keep working.
 #[derive(Component, Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Component, Default)]
@@ -92,6 +96,10 @@ pub struct GridSlider {
     readout_decimals: Option<u8>,
     #[reflect(default)]
     dragging: bool,
+    // Where the handle is on screen, as a fraction of the track. Not saved: a load puts the
+    // handle on the value.
+    #[reflect(ignore)]
+    glided_fraction: f32,
 }
 
 impl GridSlider {
@@ -118,7 +126,17 @@ impl GridSlider {
             ..Self::default()
         };
         slider.value = slider.quantized(value);
+        slider.glided_fraction = slider.fraction();
         slider
+    }
+
+    /// Where the handle is on screen, as a fraction of the track from 0 to 1 (it overshoots a
+    /// little with a spring motion). It follows the value with the skin's motion and the pointer
+    /// exactly during a drag, so a [`CustomDrawn`] slider draws the glide from it. Read-only; the
+    /// library keeps it up to date, and its change also marks the slider for a redraw.
+    #[must_use]
+    pub const fn glided_fraction(&self) -> f32 {
+        self.glided_fraction
     }
 
     /// This slider moving in steps of `step`, counted from the start of the range. A step that is
@@ -416,6 +434,8 @@ pub struct SliderSkin {
     #[reflect(default)]
     label_width: Option<u32>,
     readout_width: u32,
+    #[reflect(default)]
+    motion: Option<WidgetMotion>,
     paints: LookPaints,
     handle_paints: LookPaints,
 }
@@ -430,6 +450,7 @@ impl Default for SliderSkin {
             snap_pull: 0.75,
             label_width: None,
             readout_width: 6,
+            motion: None,
             paints: LookPaints::default(),
             handle_paints: LookPaints::default(),
         }
@@ -487,6 +508,18 @@ impl SliderSkin {
         self
     }
 
+    /// This skin gliding the handle with `motion` when the keys or a setter change the value,
+    /// instead of the [`WidgetTheme`]'s motion. A drag or a click on the track never glides.
+    ///
+    /// ```ignore
+    /// SliderSkin::default().with_motion(WidgetMotion::spring(3.0, 0.6))
+    /// ```
+    #[must_use]
+    pub const fn with_motion(mut self, motion: WidgetMotion) -> Self {
+        self.motion = Some(motion);
+        self
+    }
+
     /// This skin painting the track and the readout in `look` with `paint`.
     #[must_use]
     pub fn with_paint(mut self, look: WidgetLook, paint: CellPaint) -> Self {
@@ -541,6 +574,12 @@ impl SliderSkin {
     #[must_use]
     pub const fn readout_width(&self) -> u32 {
         self.readout_width
+    }
+
+    /// The motion set on this skin, or `None` when the [`WidgetTheme`] decides.
+    #[must_use]
+    pub const fn motion(&self) -> Option<WidgetMotion> {
+        self.motion
     }
 
     /// The paints of the track and the readout.
@@ -739,7 +778,10 @@ fn spawn_slider_parts(
                 continue;
             }
         };
-        commands.entity(entity).insert(HandleSpawned);
+        commands.entity(entity).insert((
+            HandleSpawned,
+            HandleMotion(MotionFollower::new(slider.fraction())),
+        ));
         commands.spawn((
             SliderHandle,
             GridGlyph::new(skin.handle(), Color::WHITE),
@@ -778,6 +820,11 @@ type SliderBuildData = (
 /// slider builds it again.
 #[derive(Component)]
 struct HandleSpawned;
+
+/// Where the handle is on screen, as a fraction of the track. It follows the value with the
+/// motion; a drag keeps it exactly on the value. Not saved: a load starts it at the value.
+#[derive(Component)]
+struct HandleMotion(MotionFollower);
 
 /// Marks the handle glyph of a slider (a child of the slider's layer).
 #[derive(Component)]
@@ -927,6 +974,35 @@ fn finish_drags(mut sliders: Query<&mut GridSlider, Without<PointerHeld>>) {
     }
 }
 
+/// Moves each handle toward its slider's value with the motion, and keeps
+/// [`GridSlider::glided_fraction`] on it. While a pointer holds the slider the handle stays
+/// exactly on the value; this runs before `finish_drags`, so the frame a drag ends still snaps.
+/// Respects the virtual clock through `Res<Time>`.
+fn glide_slider_handles(
+    time: Res<Time>,
+    theme: Res<WidgetTheme>,
+    skins: SkinQuery<SliderSkin>,
+    mut sliders: Query<(Entity, &mut GridSlider, &mut HandleMotion)>,
+) {
+    for (entity, mut slider, mut handle) in &mut sliders {
+        let mut next = handle.0;
+        if slider.is_dragging() {
+            next.snap_to(slider.fraction());
+        } else {
+            let motion = theme.motion_or(skins.get(entity).and_then(SliderSkin::motion));
+            next.aim(slider.fraction(), motion);
+            next.advance(time.delta_secs(), motion);
+        }
+        if next != handle.0 {
+            handle.0 = next;
+        }
+        // Bits, so a handle at rest writes nothing and the slider is not redrawn for nothing.
+        if slider.glided_fraction.to_bits() != next.value().to_bits() {
+            slider.glided_fraction = next.value();
+        }
+    }
+}
+
 /// What the drawing reads from a slider, and its grid.
 type SliderDrawData = (
     Entity,
@@ -981,7 +1057,7 @@ fn draw_sliders(
         let layout = layout_of(&slider, skin, whole, panel.as_deref());
         make_transparent(&mut grid, layout.label);
         grid.fill_rectangle(layout.control, ' ', paint);
-        let filled_until = layout.handle_position(slider.fraction());
+        let filled_until = layout.handle_position(slider.glided_fraction());
         for column in 0..layout.track_cells.cast_signed() {
             let glyph = if ((layout.track_start + column) as f32) <= filled_until {
                 skin.filled_track()
@@ -1011,6 +1087,7 @@ fn draw_sliders(
 /// What the handle placement reads from a slider.
 type SliderHandleData = (
     &'static GridSlider,
+    &'static HandleMotion,
     &'static WidgetLook,
     &'static TerminalGrid,
     &'static GridCellSize,
@@ -1034,7 +1111,9 @@ fn place_slider_handles(
     mut handles: Query<HandleData, With<SliderHandle>>,
 ) {
     for (parent, mut glyph, mut cell, mut visibility) in &mut handles {
-        let Ok((slider, look, grid, cell_size, panel)) = sliders.get(parent.parent()) else {
+        let Ok((slider, handle_motion, look, grid, cell_size, panel)) =
+            sliders.get(parent.parent())
+        else {
             // A custom-drawn slider draws its own handle; the glyph stays where it is.
             continue;
         };
@@ -1062,7 +1141,7 @@ fn place_slider_handles(
         if glyph.foreground() != color {
             glyph.set_foreground(color);
         }
-        let position = layout.handle_position(slider.fraction());
+        let position = layout.handle_position(handle_motion.0.value());
         let whole_cell = position.floor();
         let wanted = GridCell::at(IVec2::new(whole_cell as i32, layout.row))
             .with_pixel_offset(Vec2::new((position - whole_cell) * cell_size.x as f32, 0.0));
@@ -1090,6 +1169,7 @@ pub(super) fn add_slider_support(app: &mut App) {
                 sync_label_parts,
                 read_slider_keys,
                 drag_sliders,
+                glide_slider_handles,
                 finish_drags,
             )
                 .chain()
@@ -1315,6 +1395,85 @@ mod tests {
                 .iter(app.world())
                 .any(|part_of| part_of.compound() == slider)
         );
+    }
+
+    #[test]
+    fn a_key_move_glides_the_handle_unless_the_skin_says_instant() {
+        use std::time::Duration;
+
+        use bevy::time::TimeUpdateStrategy;
+
+        let mut app = slider_app();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            20,
+        )));
+        let terminal = app
+            .world_mut()
+            .spawn(Terminal::new(UVec2::new(40, 5), GridFont::SAIKSISTT_8X16))
+            .id();
+        let slider = app
+            .world_mut()
+            .spawn((
+                pitch(),
+                Panel::new(CellRectangle::new(0, 0, 40, 1)),
+                ChildOf(terminal),
+            ))
+            .id();
+        app.world_mut().resource_mut::<Focus>().set(slider);
+        for _ in 0..3 {
+            app.update();
+        }
+        let handle = |app: &App| {
+            app.world()
+                .get::<HandleMotion>(slider)
+                .map_or(f32::NAN, |motion| motion.0.value())
+        };
+        let start = handle(&app);
+        assert!((start - 0.6).abs() < 1e-4);
+        press_key(&mut app, Key::End);
+        let during = handle(&app);
+        assert!(during > start && during < 1.0);
+        // The fill of the track is drawn from the glided value, so it follows the handle.
+        let glided = |app: &App| {
+            app.world()
+                .get::<GridSlider>(slider)
+                .map_or(f32::NAN, GridSlider::glided_fraction)
+        };
+        assert!((glided(&app) - during).abs() < f32::EPSILON);
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!((handle(&app) - 1.0).abs() < 1e-4);
+        assert!((glided(&app) - 1.0).abs() < 1e-4);
+        // The frame a drag ends, the last pointer move snaps instead of gliding.
+        if let Some(mut held) = app.world_mut().get_mut::<GridSlider>(slider) {
+            held.dragging = true;
+        }
+        press_key(&mut app, Key::Home);
+        assert!(handle(&app).abs() < f32::EPSILON);
+        assert!(glided(&app).abs() < f32::EPSILON);
+        assert!(
+            !app.world()
+                .get::<GridSlider>(slider)
+                .is_some_and(GridSlider::is_dragging)
+        );
+        app.world_mut()
+            .entity_mut(slider)
+            .insert(SliderSkin::default().with_motion(WidgetMotion::Instant));
+        press_key(&mut app, Key::End);
+        assert!((handle(&app) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_skin_motion_overrides_the_theme_motion() {
+        let theme = WidgetTheme::default();
+        assert_eq!(SliderSkin::default().motion(), None);
+        assert_eq!(
+            theme.motion_or(SliderSkin::default().motion()),
+            theme.motion
+        );
+        let own = SliderSkin::default().with_motion(WidgetMotion::Instant);
+        assert_eq!(theme.motion_or(own.motion()), WidgetMotion::Instant);
     }
 
     #[test]

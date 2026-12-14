@@ -9,6 +9,7 @@ use bevy::{
 
 use crate::{
     focus::{Focus, FocusSystems, Focusable, WidgetDisabled},
+    motion::WidgetMotion,
     parts::PartOf,
 };
 
@@ -68,11 +69,12 @@ pub struct PointerHeld;
 /// The colors every widget of the library uses for its looks, one [`CellPaint`] for each
 /// [`WidgetLook`] and one for the text caret. Replace the resource to restyle all widgets, and read
 /// it from your own widgets to match them. It is setup rather than game state, so savestates do
-/// not keep it.
+/// not keep it. Build one with `..default()`, so a field added later does not break your code:
 ///
 /// ```ignore
 /// app.insert_resource(WidgetTheme {
 ///     focused: CellPaint::new(Color::WHITE, Color::srgb(0.1, 0.3, 0.6)),
+///     motion: WidgetMotion::spring(3.0, 0.6),
 ///     ..default()
 /// });
 ///
@@ -101,6 +103,9 @@ pub struct WidgetTheme {
     pub disabled: CellPaint,
     /// The paint for the text caret.
     pub caret: CellPaint,
+    /// How widgets glide when the keys, the wheel, a click, or a setter moves something (a
+    /// scrollbar thumb, a slider handle). A widget's skin can override it (`with_motion`).
+    pub motion: WidgetMotion,
 }
 
 impl WidgetTheme {
@@ -115,6 +120,16 @@ impl WidgetTheme {
             WidgetLook::Disabled => self.disabled,
         }
     }
+
+    /// The motion in force for a widget: `skin_motion` when its skin sets one, else this theme's.
+    ///
+    /// ```ignore
+    /// let motion = theme.motion_or(skin.motion());
+    /// ```
+    #[must_use]
+    pub fn motion_or(&self, skin_motion: Option<WidgetMotion>) -> WidgetMotion {
+        skin_motion.unwrap_or(self.motion)
+    }
 }
 
 impl Default for WidgetTheme {
@@ -126,6 +141,7 @@ impl Default for WidgetTheme {
             focused: CellPaint::new(Color::WHITE, Color::srgb(0.12, 0.2, 0.45)),
             disabled: CellPaint::new(Color::srgb(0.4, 0.4, 0.4), Color::srgb(0.08, 0.08, 0.1)),
             caret: CellPaint::foreground(Color::srgb(1.0, 0.85, 0.3)),
+            motion: WidgetMotion::default(),
         }
     }
 }
@@ -201,6 +217,7 @@ pub(super) fn add_looks_support(app: &mut App) {
     app.init_resource::<WidgetTheme>()
         .register_type::<PointerHeld>()
         .register_type::<WidgetTheme>()
+        .register_type::<WidgetMotion>()
         .add_observer(hold_on_press)
         .add_observer(release_hold)
         .add_observer(reset_look_on_focusable_removed)
