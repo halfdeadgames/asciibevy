@@ -19,6 +19,9 @@
 //! - [`GridSlider`] is a labeled slider with a handle, a step, and magnetic snap points, and
 //!   [`GridButton`] is a framed button that sends [`ButtonPressed`]. [`SliderSkin`] and
 //!   [`ButtonSkin`] restyle them.
+//! - [`GridDropDown`] is a labeled control that opens a list of options. [`WantsEscape`] and
+//!   [`no_widget_wants_escape`] keep one Escape press from closing a list and also leaving the
+//!   screen.
 //!
 //! One import gives you these names and the whole `asciibevy` prelude, and `AsciibevyUiPlugin`
 //! goes next to `TerminalPlugin`:
@@ -46,6 +49,8 @@
 //! The names are also available flat at the crate root, such as `asciibevy_ui::Popup`.
 
 mod button;
+mod drop_down;
+mod escape;
 mod focus;
 mod label;
 mod list_view;
@@ -62,6 +67,8 @@ mod text_log;
 use bevy::prelude::*;
 
 pub use button::{ButtonPressed, ButtonSkin, ButtonSystems, GridButton};
+pub use drop_down::{DropDownSkin, DropDownSystems, GridDropDown, OpenDirection};
+pub use escape::{WantsEscape, WantsEscapeAppExt, no_widget_wants_escape};
 pub use focus::{Focus, FocusGained, FocusLost, FocusSystems, Focusable, WidgetDisabled};
 pub use label::{GridLabel, LabelSkin};
 pub use list_view::ListView;
@@ -95,6 +102,8 @@ impl Plugin for AsciibevyUiPlugin {
         slider::add_slider_support(app);
         button::add_button_support(app);
         list_view::add_list_view_support(app);
+        escape::add_escape_support(app);
+        drop_down::add_drop_down_support(app);
         text_log::add_text_log_support(app);
         popup::add_popup_support(app);
     }
@@ -107,10 +116,12 @@ pub mod prelude {
 
     pub use crate::{
         AsciibevyUiPlugin, ButtonPressed, ButtonSkin, ButtonSystems, CustomDrawAppExt,
-        CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt, Focus, FocusGained,
-        FocusLost, FocusSystems, Focusable, GridButton, GridLabel, GridSlider, LabelSkin,
-        LabeledRow, ListView, LookPaints, NeedsRedraw, PartOf, Parts, PointerHeld, Popup,
-        PropagatedEventExt, SkinMissing, SkinQuery, SliderSkin, SliderSystems, TextCaret, TextLog,
-        ValueChanged, WidgetDisabled, WidgetLook, WidgetLookSystems, WidgetTheme, labeled_row,
+        CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt, DropDownSkin,
+        DropDownSystems, Focus, FocusGained, FocusLost, FocusSystems, Focusable, GridButton,
+        GridDropDown, GridLabel, GridSlider, LabelSkin, LabeledRow, ListView, LookPaints,
+        NeedsRedraw, OpenDirection, PartOf, Parts, PointerHeld, Popup, PropagatedEventExt,
+        SkinMissing, SkinQuery, SliderSkin, SliderSystems, TextCaret, TextLog, ValueChanged,
+        WantsEscape, WantsEscapeAppExt, WidgetDisabled, WidgetLook, WidgetLookSystems, WidgetTheme,
+        labeled_row, no_widget_wants_escape,
     };
 }

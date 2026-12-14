@@ -4,6 +4,7 @@
 use std::num::TryFromIntError;
 
 use asciibevy::{prelude::*, save_state::SaveStateAppExt};
+use asciibevy_ui::no_widget_wants_escape;
 use bevy::{
     ecs::{reflect::ReflectComponent, schedule::SystemCondition as _, system::SystemParam},
     input::common_conditions::input_just_pressed,
@@ -200,10 +201,13 @@ pub enum DemoScene {
     LabelsAndSkins,
     /// Sliders with steps, snap points, and a skin, and buttons that count presses.
     SlidersAndButtons,
+    /// Three drop-downs: a short list, a long list that scrolls, and one at the bottom edge whose
+    /// list opens upward.
+    DropDowns,
 }
 
 impl DemoScene {
-    const ALL: [Self; 51] = [
+    const ALL: [Self; 52] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -255,6 +259,7 @@ impl DemoScene {
         Self::MapAndHud,
         Self::LabelsAndSkins,
         Self::SlidersAndButtons,
+        Self::DropDowns,
     ];
 }
 
@@ -429,6 +434,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
             entries: &[
                 scene("Labels and skins", DemoScene::LabelsAndSkins),
                 scene("Sliders and buttons", DemoScene::SlidersAndButtons),
+                scene("Drop-downs", DemoScene::DropDowns),
             ],
         },
         MenuNode {
@@ -739,7 +745,9 @@ impl Plugin for MenuPlugin {
                 open_clicked_entry.run_if(in_menu.and_then(input_just_pressed(MouseButton::Left))),
                 // After the openers, so its NextState wins when Escape lands in the same frame as
                 // Enter or a click: going back is the safer outcome.
-                go_back.run_if(input_just_pressed(KeyCode::Escape)),
+                // An open drop-down list takes the Escape press that closes it.
+                go_back
+                    .run_if(input_just_pressed(KeyCode::Escape).and_then(no_widget_wants_escape)),
                 redraw_menu_rows.run_if(in_menu.and_then(resource_changed::<MenuSelections>)),
             )
                 .chain(),

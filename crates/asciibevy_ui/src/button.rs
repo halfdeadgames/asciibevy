@@ -63,7 +63,9 @@ use crate::{
 ///   `WidgetLook` on the part, and the button draws it.
 /// - [`ButtonPressed`] bubbles from the part to the compound along [`PartOf`]. A compound that
 ///   sends its own event instead calls `pressed.propagate(false)` in an observer on the compound.
-///   Global observers still see the part's event once, at the part.
+///   That stops only the hops above the compound: a global observer still runs at the part and
+///   at the compound, so it sees the press twice (`is_original()` is true at the part and false
+///   at the compound), while an observer on the compound entity runs once, there.
 ///
 /// ```ignore
 /// commands.entity(terminal).push_layer((
@@ -133,7 +135,9 @@ impl GridButton {
 /// [`ValueChanged`](crate::ValueChanged). A global observer that acts on every press starts with
 /// `if !pressed.is_original() { return; }` ([`PropagatedEventExt`](crate::PropagatedEventExt)). A
 /// one-control compound (a drop-down) calls `pressed.propagate(false)` in an observer on the
-/// compound, so the caller hears only the compound's own event.
+/// compound, so observers on entities above the compound never hear the press; a global
+/// observer still sees it at the part and at the compound, which the `is_original()` check
+/// above filters.
 ///
 /// In an observer, `widget` is the entity of the hop being run (the compound at the compound's
 /// hop). Ask `pressed.original_event_target()` for the part that was really pressed, and

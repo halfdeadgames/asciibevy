@@ -9,6 +9,7 @@ mod color_gradients;
 mod color_keyed_sheets;
 mod crossings;
 mod dialogue_box;
+mod drop_downs;
 mod drop_shadows;
 mod eighth_block_bars;
 mod fallback_sheet;
@@ -131,5 +132,6 @@ impl Plugin for ScenesPlugin {
         map_and_hud::register(app);
         labels_and_skins::register(app);
         sliders_and_buttons::register(app);
+        drop_downs::register(app);
     }
 }

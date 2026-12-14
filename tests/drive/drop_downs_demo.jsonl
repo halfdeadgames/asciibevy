@@ -1,0 +1,56 @@
+{"command":"wait_until_drawn"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":3}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Widgets"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"ArrowDown"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":30}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":28},"equals":"Demos > Widgets > Drop-downs"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"screenshot","path":"screenshots/drop-downs/01-list-opens-upward.png"}
+{"command":"key_tap","key":"ArrowUp"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"screenshot","path":"screenshots/drop-downs/02-low-chosen.png"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":28},"equals":"Demos > Widgets > Drop-downs"}
+{"command":"screenshot","path":"screenshots/drop-downs/03-escape-closed-the-list.png"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Tab"}
+{"command":"key_tap","key":"Enter"}
+{"command":"wait_frames","frames":10}
+{"command":"key_tap","key":"PageDown"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Drop-down list","row":1,"column":3,"length":8},"equals":"Falsetto"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Drop-down list","row":6,"column":1,"length":9},"equals":"► Whisper"}
+{"command":"screenshot","path":"screenshots/drop-downs/04-voice-paged.png"}
+{"command":"mouse_move","at":{"target":"grid_cell","grid":"Drop-down list","row":2,"column":5}}
+{"command":"wait_frames","frames":3}
+{"command":"scroll","y":-2,"unit":"line"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Drop-down list","row":1,"column":3,"length":7},"equals":"Soprano"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Drop-down list","row":6,"column":3,"length":6},"equals":"Squeak"}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Drop-down list","row":2,"column":1,"length":7},"equals":"► Tenor"}
+{"command":"screenshot","path":"screenshots/drop-downs/05-voice-wheel.png"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Scene header","row":0,"column":1,"length":28},"equals":"Demos > Widgets > Drop-downs"}
+{"command":"key_tap","key":"Escape"}
+{"command":"wait_frames","frames":10}
+{"command":"expect","check":"grid_text","arguments":{"grid":"Demo menu","row":1,"column":2,"length":15},"equals":"Demos > Widgets"}
+{"command":"quit"}
