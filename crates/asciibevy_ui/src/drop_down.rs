@@ -27,15 +27,19 @@ use bevy::{
 use crate::{
     button::{ButtonPressed, ButtonSkin, GridButton},
     escape::{WantsEscape, WantsEscapeAppExt},
-    focus::{Focus, FocusLost, FocusSystems, Focusable, WidgetDisabled},
+    focus::{Focus, FocusLost, FocusSystems, Focusable, WidgetDisabled, is_shown},
     label::GridLabel,
+    label_part::{follow_visibility, is_hidden},
     list_view::ListView,
     looks::{ValueChanged, WidgetLook, WidgetLookSystems, WidgetTheme},
     parts::{PartOf, Parts, PropagatedEventExt},
     row_layout::labeled_row,
     save_support::SaveStateAppExt,
     scrollbar::{GridScrollbar, ScrollbarSkin},
-    skin::{CustomDrawAppExt, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints, SkinQuery},
+    skin::{
+        CustomDrawAppExt, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints, RedrawRequested,
+        SkinQuery,
+    },
 };
 
 /// How many option rows an open list shows before it scrolls.
@@ -102,7 +106,8 @@ pub enum OpenDirection {
 ///
 /// # Keys and pointer
 ///
-/// It reads keys only while it has the focus ([`Focus`]). While it is focused and closed it
+/// It reads keys only while it has the focus ([`Focus`]), except Escape, which closes an open list
+/// without the focus. While it is focused and closed it
 /// consumes Up and Down: they change the choice (no wrap), so they cannot also move something
 /// else, such as a menu. Enter or Space opens the list; a click on it opens it too. Open, Up, Down,
 /// Page Up, Page Down, Home, and End move the highlight, Enter or a click on a row picks it, and the
@@ -162,6 +167,12 @@ pub enum OpenDirection {
 /// to the Escape press that closes the list. The gate is global: any open drop-down blocks every
 /// gated Escape system. A list that code opens with [`set_open`](Self::set_open) gets the marker
 /// in the next frame.
+///
+/// An open list closes on Escape whether or not its drop-down has the focus, and the press does
+/// not move the focus. With several lists open, one Escape closes all of them.
+///
+/// A hidden drop-down ([`Visibility::Hidden`]) hides its label, face, and list too, and a click on
+/// it does not open the list; an open list closes when its drop-down is hidden.
 ///
 /// # Placement
 ///
@@ -930,10 +941,7 @@ fn handle_open_key(
     key: &Key,
     commands: Commands,
 ) -> bool {
-    if *key == Key::Escape {
-        drop_down.open = false;
-        return true;
-    }
+    // Escape never gets here: `handle_keys` closes every open list on it.
     // The list is spawned later in the frame that opened the drop-down.
     let Some(list) = list else {
         return false;
@@ -954,34 +962,48 @@ fn handle_open_key(
     false
 }
 
-/// Reads the keys for the focused drop-down.
+/// Reads the keys. Escape closes every open list, whether or not its drop-down has the focus (the
+/// focus does not move). The other keys go to the focused drop-down only.
 fn handle_keys(
     mut keys: MessageReader<KeyboardInput>,
     focus: Res<Focus>,
-    mut widgets: Query<&mut GridDropDown, Without<WidgetDisabled>>,
+    mut widgets: Query<(Entity, &mut GridDropDown), Without<WidgetDisabled>>,
     mut lists: Query<&mut OpenList>,
     mut commands: Commands,
 ) {
-    // Read the keys even when nobody wants them, so they are not kept for a later frame.
-    let pressed: Vec<Key> = keys
+    // Nothing was pressed: no allocation, no work.
+    if keys.is_empty() {
+        return;
+    }
+    // Reading drains the messages, so none is kept for a later frame even when nobody wants it.
+    for key in keys
         .read()
         .filter(|key| key.state == ButtonState::Pressed)
-        .map(|key| key.logical_key.clone())
-        .collect();
-    // Another widget or none has the focus: normal.
-    let Some(widget) = focus.current() else {
-        return;
-    };
-    let Ok(mut drop_down) = widgets.get_mut(widget) else {
-        return;
-    };
-    // Only a key that changes something marks the drop-down as changed (and so redraws it).
-    let mut changed = false;
+        .map(|key| &key.logical_key)
     {
-        let drop_down = drop_down.bypass_change_detection();
-        for key in &pressed {
-            let was_open = drop_down.open;
-            changed |= if drop_down.open {
+        if *key == Key::Escape {
+            for (owner, mut drop_down) in &mut widgets {
+                if drop_down.open {
+                    drop_down.open = false;
+                    // A list opened this very frame has no marker yet: the press that closes it
+                    // must still hold the gate for every system of this frame.
+                    commands.entity(owner).try_insert(WantsEscape);
+                }
+            }
+            continue;
+        }
+        // Another widget or none has the focus: normal.
+        let Some(widget) = focus.current() else {
+            continue;
+        };
+        let Ok((_, mut drop_down)) = widgets.get_mut(widget) else {
+            continue;
+        };
+        // Only a key that changes something marks the drop-down as changed (and so redraws it).
+        let was_open = drop_down.open;
+        let changed = {
+            let drop_down = drop_down.bypass_change_detection();
+            let changed = if drop_down.open {
                 let mut list = lists.iter_mut().find(|list| list.widget == widget);
                 handle_open_key(
                     widget,
@@ -997,10 +1019,11 @@ fn handle_keys(
             if drop_down.open && !was_open {
                 commands.entity(widget).try_insert(WantsEscape);
             }
+            changed
+        };
+        if changed {
+            drop_down.set_changed();
         }
-    }
-    if changed {
-        drop_down.set_changed();
     }
 }
 
@@ -1035,14 +1058,18 @@ fn sync_open_lists(
     mut widgets: Query<OpenableWidget>,
     lists: Query<(Entity, &OpenList)>,
     terminals: Query<&TerminalGrid>,
+    hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
     skins: SkinQuery<DropDownSkin>,
     theme: Res<WidgetTheme>,
     mut commands: Commands,
 ) {
     for (list, open_list) in &lists {
+        // A hidden drop-down shows no list.
         let keep = widgets
             .get(open_list.widget)
-            .is_ok_and(|(_, drop_down, _, _, _, _)| drop_down.open);
+            .is_ok_and(|(_, drop_down, _, _, _, _)| {
+                drop_down.open && is_shown(open_list.widget, &hierarchy)
+            });
         if !keep {
             commands.entity(list).despawn();
         }
@@ -1051,7 +1078,7 @@ fn sync_open_lists(
         if !drop_down.open {
             continue;
         }
-        if disabled || drop_down.options.is_empty() {
+        if disabled || drop_down.options.is_empty() || !is_shown(entity, &hierarchy) {
             drop_down.open = false;
             continue;
         }
@@ -1296,7 +1323,7 @@ type UnpartedDropDown = (
     Entity,
     &'static GridDropDown,
     &'static Panel,
-    &'static ChildOf,
+    Option<&'static ChildOf>,
     Option<&'static GridFont>,
 );
 
@@ -1311,6 +1338,15 @@ fn spawn_parts(
             warn_once!(
                 "A GridDropDown has no DropDownSkin and no DefaultSkin<DropDownSkin> resource \
                  exists; insert one with `app.insert_default_skin(DropDownSkin::default())`"
+            );
+            continue;
+        };
+        // Tried again each frame, so adding the parent later works.
+        let Some(parent) = parent else {
+            warn_once!(
+                "A GridDropDown is not a layer of a stack, so its label and face are not drawn; \
+                 push it with `commands.entity(terminal).push_layer((GridDropDown::new(..), \
+                 Panel::new(..)))`"
             );
             continue;
         };
@@ -1354,12 +1390,14 @@ fn spawn_parts(
 type LabelPartData = (
     &'static mut GridLabel,
     &'static mut Panel,
+    &'static mut Visibility,
     Has<WidgetDisabled>,
 );
 
 type FacePartData = (
     &'static mut GridButton,
     &'static mut Panel,
+    &'static mut Visibility,
     &'static mut WidgetLook,
     Option<&'static ButtonSkin>,
     Option<&'static HoveredCell>,
@@ -1379,10 +1417,11 @@ type DropDownPartsData = (
     &'static WidgetLook,
     &'static Parts,
     Has<WidgetDisabled>,
+    Option<&'static Visibility>,
 );
 
-/// Keeps the label part and the face part equal to the drop-down: text, rectangle, disabled state,
-/// and for the face its look and skin. The face shows the drop-down's look, so focus and disabled
+/// Keeps the label part and the face part equal to the drop-down: text, rectangle, visibility,
+/// disabled state, and for the face its look and skin. The face shows the drop-down's look, so focus and disabled
 /// stay visible, and hover shows while the pointer is over the face itself.
 fn sync_parts(
     widgets: Query<DropDownPartsData>,
@@ -1396,7 +1435,8 @@ fn sync_parts(
         .as_ref()
         .is_some_and(|default| default.is_changed());
     let base = button_default.map_or_else(ButtonSkin::default, |default| default.0.clone());
-    for (entity, drop_down, panel, widget_look, parts, disabled) in &widgets {
+    for (entity, drop_down, panel, widget_look, parts, disabled, visibility) in &widgets {
+        let hidden = is_hidden(visibility);
         let Ok(skin) = skins.require(entity) else {
             warn_once!(
                 "A GridDropDown has no DropDownSkin and no DefaultSkin<DropDownSkin> resource \
@@ -1409,7 +1449,10 @@ fn sync_parts(
             drop_down.label_width.or(skin.label_width()),
         );
         for part in parts.iter() {
-            if let Ok((mut label, mut label_panel, label_disabled)) = labels.get_mut(part) {
+            if let Ok((mut label, mut label_panel, mut label_visibility, label_disabled)) =
+                labels.get_mut(part)
+            {
+                follow_visibility(label_visibility.reborrow(), hidden);
                 if label.text() != drop_down.label {
                     label.set_text(drop_down.label.clone());
                 }
@@ -1420,11 +1463,19 @@ fn sync_parts(
                 continue;
             }
             // The other parts, such as the list, are neither labels nor the face.
-            let Ok((mut button, mut face_panel, mut face_look, face_skin_now, hovered, face_off)) =
-                faces.get_mut(part)
+            let Ok((
+                mut button,
+                mut face_panel,
+                mut face_visibility,
+                mut face_look,
+                face_skin_now,
+                hovered,
+                face_off,
+            )) = faces.get_mut(part)
             else {
                 continue;
             };
+            follow_visibility(face_visibility.reborrow(), hidden);
             let arrow = if drop_down.open {
                 skin.open_arrow()
             } else {
@@ -1472,11 +1523,12 @@ fn sync_disabled(mut commands: Commands, part: Entity, disabled: bool, part_disa
     }
 }
 
-/// Opens the list, or closes it when it is open, as a click does.
-fn toggle(widget: Entity, drop_down: &mut GridDropDown, mut commands: Commands) {
+/// Opens the list, or closes it when it is open, as a click does. A hidden drop-down does not
+/// open.
+fn toggle(widget: Entity, drop_down: &mut GridDropDown, shown: bool, mut commands: Commands) {
     if drop_down.open {
         drop_down.open = false;
-    } else {
+    } else if shown {
         drop_down.open();
         if drop_down.open {
             commands.entity(widget).try_insert(WantsEscape);
@@ -1488,6 +1540,7 @@ fn toggle(widget: Entity, drop_down: &mut GridDropDown, mut commands: Commands) 
 fn click_label_side(
     click: On<CellClicked>,
     mut widgets: Query<&mut GridDropDown, Without<WidgetDisabled>>,
+    hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
     mut commands: Commands,
 ) {
     if click.button != PointerButton::Primary {
@@ -1497,7 +1550,8 @@ fn click_label_side(
     let Ok(mut drop_down) = widgets.get_mut(click.layer) else {
         return;
     };
-    toggle(click.layer, &mut drop_down, commands.reborrow());
+    let shown = is_shown(click.layer, &hierarchy);
+    toggle(click.layer, &mut drop_down, shown, commands.reborrow());
 }
 
 /// A click on the face part reaches the drop-down as `ButtonPressed`: the drop-down toggles its
@@ -1505,6 +1559,7 @@ fn click_label_side(
 fn toggle_on_face_press(
     mut pressed: On<ButtonPressed>,
     mut widgets: Query<(&mut GridDropDown, Has<WidgetDisabled>)>,
+    hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
     mut commands: Commands,
 ) {
     let widget = pressed.widget;
@@ -1514,7 +1569,8 @@ fn toggle_on_face_press(
     };
     pressed.propagate(false);
     if !disabled {
-        toggle(widget, &mut drop_down, commands.reborrow());
+        let shown = is_shown(widget, &hierarchy);
+        toggle(widget, &mut drop_down, shown, commands.reborrow());
     }
 }
 
@@ -1653,18 +1709,27 @@ type ListDrawData = (
     GridWriter,
 );
 
+/// A drop-down, whether the caller draws it or it must be drawn again, and its parts.
+type ListOwnerData = (
+    &'static GridDropDown,
+    Has<CustomDrawn>,
+    Has<RedrawRequested>,
+    Option<&'static Parts>,
+);
+
 /// Draws every open list that changed, or whose grid was resized, and keeps its frame equal to
 /// the skin's.
 fn draw_lists(
     skins: SkinQuery<DropDownSkin>,
     theme: Res<WidgetTheme>,
-    widgets: Query<(&GridDropDown, Has<CustomDrawn>, Option<&Parts>)>,
+    widgets: Query<ListOwnerData>,
     bars: Query<(), With<GridScrollbar>>,
     mut lists: Query<ListDrawData>,
 ) {
     for (list, mut panel, mut drawn, mut grid) in &mut lists {
         // The drop-down is gone this frame: its list goes with it.
-        let Ok((drop_down, custom_drawn, parts)) = widgets.get(list.widget) else {
+        let Ok((drop_down, custom_drawn, redraw_requested, parts)) = widgets.get(list.widget)
+        else {
             continue;
         };
         let bar_shown = parts.is_some_and(|parts| parts.iter().any(|part| bars.contains(part)));
@@ -1690,6 +1755,7 @@ fn draw_lists(
             continue;
         }
         let changed = list.is_changed()
+            || redraw_requested
             || skins.is_changed(list.widget)
             || theme.is_changed()
             || drawn.0 != size

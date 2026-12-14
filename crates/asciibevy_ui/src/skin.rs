@@ -323,6 +323,7 @@ pub trait CustomDrawAppExt {
 
 impl CustomDrawAppExt for App {
     fn mark_custom_redraw_on<W: Component, S: Component>(&mut self) -> &mut Self {
+        add_custom_draw_support(self);
         self.add_systems(
             PostUpdate,
             mark_for_widget_or_skin::<W, S>.in_set(MarkRedrawSystems),
@@ -330,6 +331,7 @@ impl CustomDrawAppExt for App {
     }
 
     fn mark_custom_redraw_on_widget<W: Component>(&mut self) -> &mut Self {
+        add_custom_draw_support(self);
         self.add_systems(PostUpdate, mark_for_widget::<W>.in_set(MarkRedrawSystems))
     }
 }
@@ -389,11 +391,50 @@ fn mark_custom_drawn_layers(
     }
 }
 
-fn remove_needs_redraw(removed: On<Remove<CustomDrawn>>, mut commands: Commands) {
-    commands.entity(removed.entity).try_remove::<NeedsRedraw>();
+/// Put on a widget whose [`CustomDrawn`] was removed, so the library's drawing systems draw it
+/// again: its caller may have left anything on the grid, and the drawn-state those systems keep
+/// still matches the old look. Every built-in drawing system treats it as "changed". It stays for
+/// two full frames (so a removal after the drawing still gets one draw) and then goes. Private
+/// bookkeeping, never saved.
+#[derive(Component, Default)]
+pub(crate) struct RedrawRequested {
+    /// Whether a whole frame has passed with the marker on.
+    aged: bool,
 }
 
+fn request_redraw_on_release(removed: On<Remove<CustomDrawn>>, mut commands: Commands) {
+    commands
+        .entity(removed.entity)
+        .try_remove::<NeedsRedraw>()
+        .try_insert(RedrawRequested::default());
+}
+
+/// Takes the marker off after it has been on for a whole frame.
+fn age_redraw_requests(
+    mut requests: Query<(Entity, &mut RedrawRequested)>,
+    mut commands: Commands,
+) {
+    for (entity, mut request) in &mut requests {
+        if request.aged {
+            commands.entity(entity).try_remove::<RedrawRequested>();
+        } else {
+            request.aged = true;
+        }
+    }
+}
+
+/// Shows that [`add_custom_draw_support`] already ran, so every widget's support (and a caller's
+/// own widget through [`CustomDrawAppExt`]) can ask for it without adding it twice.
+#[derive(Resource)]
+struct CustomDrawSupportAdded;
+
+/// Adds the shared custom-drawing pieces once: the redraw marking sets, the release observer that
+/// redraws a widget when its [`CustomDrawn`] goes, and the aging of those redraw requests.
 pub(super) fn add_custom_draw_support(app: &mut App) {
+    if app.world().contains_resource::<CustomDrawSupportAdded>() {
+        return;
+    }
+    app.insert_resource(CustomDrawSupportAdded);
     app.register_type::<NeedsRedraw>()
         .register_rebuilt_component::<NeedsRedraw>()
         .configure_sets(
@@ -410,7 +451,8 @@ pub(super) fn add_custom_draw_support(app: &mut App) {
             PostUpdate,
             mark_custom_drawn_layers.in_set(MarkRedrawSystems),
         )
-        .add_observer(remove_needs_redraw);
+        .add_systems(Last, age_redraw_requests)
+        .add_observer(request_redraw_on_release);
 }
 
 #[cfg(test)]

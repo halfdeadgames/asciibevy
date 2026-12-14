@@ -76,12 +76,17 @@ pub trait WantsEscapeAppExt {
     /// Adds a `PreUpdate` system that puts [`WantsEscape`] on every entity with a `W` component for
     /// which `is_open` is true, and takes it off a frame after `is_open` turned false. The
     /// delayed removal is what keeps the press that closed the widget from also reaching a gated
-    /// system, whatever the system order.
+    /// system, whatever the system order. Taking the `W` component off an entity (without
+    /// despawning it) takes the marker off at once.
     fn sync_wants_escape<W: Component>(&mut self, is_open: fn(&W) -> bool) -> &mut Self;
 }
 
 impl WantsEscapeAppExt for App {
     fn sync_wants_escape<W: Component>(&mut self, is_open: fn(&W) -> bool) -> &mut Self {
+        // A widget component taken off (not despawned) leaves nothing to ever clear the claim.
+        self.add_observer(|removed: On<Remove<W>>, mut commands: Commands| {
+            commands.entity(removed.entity).try_remove::<WantsEscape>();
+        });
         self.add_systems(
             PreUpdate,
             move |widgets: Query<(Entity, &W, Has<WantsEscape>)>, mut commands: Commands| {

@@ -28,7 +28,9 @@ use crate::{looks::WidgetLook, parts::PartOf, save_support::SaveStateAppExt};
 /// Parts of a compound widget ([`PartOf`]) never take the focus and are never in the tab order:
 /// a press on a part focuses its compound (the nearest [`Focusable`] one along [`PartOf`]), in the
 /// same frame, with no [`FocusLost`] or [`FocusGained`] when the compound already had the focus. A
-/// part with no focusable compound above it behaves as any layer does.
+/// part with a focusable compound never keeps the focus itself: after [`Focus::set`] with it, the
+/// focus systems move the focus to that compound. A part with no focusable compound above it
+/// behaves as any layer does.
 ///
 /// ```ignore
 /// // A custom widget that only reads keys while it has the focus.
@@ -259,7 +261,10 @@ fn stamp_spawn_sequence(
 /// Walks up from `entity` with the same rule as Bevy's visibility propagation, but without
 /// needing its systems (headless apps never run them): `Hidden` hides, `Visible` shows whatever
 /// the parents say, and `Inherited` or no `Visibility` asks the parent. The root counts as shown.
-fn is_shown(entity: Entity, hierarchy: &Query<(Option<&Visibility>, Option<&ChildOf>)>) -> bool {
+pub(crate) fn is_shown(
+    entity: Entity,
+    hierarchy: &Query<(Option<&Visibility>, Option<&ChildOf>)>,
+) -> bool {
     let mut current = entity;
     while let Ok((visibility, parent)) = hierarchy.get(current) {
         match visibility {
@@ -365,15 +370,24 @@ fn move_focus_with_tab(
     }
 }
 
+/// Keeps the focus on something that can have it: a part hands its focus to the nearest focusable
+/// compound above it (a part with none is left as it is, like any layer), and a gone, disabled, or
+/// hidden widget loses it.
 fn clear_invalid_focus(
     focusables: Query<Has<WidgetDisabled>, With<Focusable>>,
     hierarchy: Query<(Option<&Visibility>, Option<&ChildOf>)>,
+    part_ofs: Query<&PartOf>,
     mut focus: ResMut<Focus>,
 ) {
     // No focus is the normal case.
-    let Some(widget) = focus.current() else {
+    let Some(focused) = focus.current() else {
         return;
     };
+    let widget = press_target(focused, &part_ofs, &focusables);
+    // `press_target` gives the part itself back when no focusable compound lies above it.
+    if widget != focused {
+        focus.set(widget);
+    }
     // An error means the entity is gone or is no longer focusable; otherwise it must be enabled
     // and shown.
     let usable = matches!(focusables.get(widget), Ok(false)) && is_shown(widget, &hierarchy);
@@ -496,6 +510,34 @@ mod tests {
         let inner = app.world_mut().spawn(PartOf(middle)).id();
         press_cell_on(&mut app, inner);
         assert_eq!(current(&app), Some(outer));
+    }
+
+    #[test]
+    fn setting_the_focus_on_a_part_moves_it_to_the_compound() {
+        let mut app = focus_app();
+        let compound = spawn_focusable(&mut app, 0);
+        let part = app
+            .world_mut()
+            .spawn((Focusable::default(), PartOf(compound)))
+            .id();
+        app.world_mut().resource_mut::<Focus>().set(part);
+        app.update();
+        assert_eq!(current(&app), Some(compound));
+    }
+
+    #[test]
+    fn a_focusable_part_without_a_focusable_compound_keeps_the_focus() {
+        let mut app = focus_app();
+        let plain = app.world_mut().spawn_empty().id();
+        let part = app
+            .world_mut()
+            .spawn((Focusable::default(), PartOf(plain)))
+            .id();
+        press_cell_on(&mut app, part);
+        app.update();
+        assert_eq!(current(&app), Some(part));
+        assert_eq!(app.world().resource::<FocusLog>().gained, [part]);
+        assert!(app.world().resource::<FocusLog>().lost.is_empty());
     }
 
     #[test]

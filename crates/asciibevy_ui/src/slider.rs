@@ -22,7 +22,7 @@ use crate::{
     save_support::{SaveStateAppExt, rebuilt_child},
     skin::{
         CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt,
-        LookPaints, SkinQuery,
+        LookPaints, RedrawRequested, SkinQuery,
     },
 };
 
@@ -373,9 +373,21 @@ impl GridSlider {
             self.minimum
         };
         match self.step {
-            Some(step) => {
+            Some(step) if (self.maximum - self.minimum).is_finite() => {
                 let steps = ((clamped - self.minimum) / step).round();
                 (self.minimum + steps * step).clamp(self.minimum, self.maximum)
+            }
+            // A range wider than f32: the offset from the minimum would overflow, so use f64.
+            Some(step) => {
+                let minimum = f64::from(self.minimum);
+                let offset = f64::from(clamped) - minimum;
+                let steps = (offset / f64::from(step)).round();
+                let snapped = (minimum + steps * f64::from(step)) as f32;
+                if snapped.is_nan() {
+                    clamped
+                } else {
+                    snapped.clamp(self.minimum, self.maximum)
+                }
             }
             None => clamped,
         }
@@ -383,27 +395,36 @@ impl GridSlider {
 
     /// How far one key press moves the value.
     fn key_step(&self) -> f32 {
-        self.step
-            .unwrap_or((self.maximum - self.minimum) * DEFAULT_KEY_FRACTION)
+        self.step.unwrap_or_else(|| {
+            let range = self.maximum - self.minimum;
+            if range.is_finite() {
+                range * DEFAULT_KEY_FRACTION
+            } else {
+                // A range wider than f32: scale the ends, not the span.
+                self.maximum * DEFAULT_KEY_FRACTION - self.minimum * DEFAULT_KEY_FRACTION
+            }
+        })
     }
 
     /// The value after `steps` key steps (negative for down), stopping at the first snap point on
     /// the way.
     fn moved_by(&self, steps: f32) -> f32 {
         let target = self.quantized(self.value + steps * self.key_step());
-        let tolerance = (self.maximum - self.minimum) * 1e-6;
+        // In f64, so a range wider than f32 still has a finite tolerance.
+        let tolerance = (f64::from(self.maximum) - f64::from(self.minimum)) * 1e-6;
+        let value = f64::from(self.value);
         if target > self.value {
             self.snap_points
                 .iter()
                 .copied()
-                .find(|point| *point > self.value + tolerance && *point < target)
+                .find(|point| f64::from(*point) > value + tolerance && *point < target)
                 .unwrap_or(target)
         } else {
             self.snap_points
                 .iter()
                 .copied()
                 .rev()
-                .find(|point| *point < self.value - tolerance && *point > target)
+                .find(|point| f64::from(*point) < value - tolerance && *point > target)
                 .unwrap_or(target)
         }
     }
@@ -412,16 +433,27 @@ impl GridSlider {
     /// a snap point within `pull` cells on a track of `track_cells` cells.
     fn value_at(&self, fraction: f32, track_cells: u32, pull: f32) -> f32 {
         let range = self.maximum - self.minimum;
-        let value = self.quantized(self.minimum + fraction.clamp(0.0, 1.0) * range);
+        let fraction = fraction.clamp(0.0, 1.0);
+        let unquantized = if range.is_finite() {
+            self.minimum + fraction * range
+        } else {
+            // A range wider than f32: blend the ends instead of going through the span.
+            self.minimum * (1.0 - fraction) + self.maximum * fraction
+        };
+        let value = self.quantized(unquantized);
         let span_cells = track_cells.saturating_sub(1) as f32;
         if range <= 0.0 || span_cells <= 0.0 {
             return value;
         }
-        let cells_per_unit = span_cells / range;
+        // In f64, so a range wider than f32 does not make every snap point look close.
+        let cells_per_unit =
+            f64::from(span_cells) / (f64::from(self.maximum) - f64::from(self.minimum));
         self.snap_points
             .iter()
             .copied()
-            .filter(|point| (point - value).abs() * cells_per_unit <= pull)
+            .filter(|point| {
+                (f64::from(*point) - f64::from(value)).abs() * cells_per_unit <= f64::from(pull)
+            })
             .min_by(|first, second| (first - value).abs().total_cmp(&(second - value).abs()))
             .map_or(value, |point| point.clamp(self.minimum, self.maximum))
     }
@@ -430,10 +462,20 @@ impl GridSlider {
     fn fraction(&self) -> f32 {
         let range = self.maximum - self.minimum;
         if range <= 0.0 {
-            0.0
-        } else {
-            ((self.value - self.minimum) / range).clamp(0.0, 1.0)
+            return 0.0;
         }
+        if !range.is_finite() {
+            // The range is wider than f32 can hold: halving both ends keeps every step finite.
+            let half_range = self.maximum * 0.5 - self.minimum * 0.5;
+            let half_offset = self.value * 0.5 - self.minimum * 0.5;
+            let fraction = half_offset / half_range;
+            return if fraction.is_finite() {
+                fraction.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+        ((self.value - self.minimum) / range).clamp(0.0, 1.0)
     }
 
     /// Whether giving the slider `value` would change it.
@@ -1059,6 +1101,7 @@ type SliderDrawData = (
     Ref<'static, GridSlider>,
     Ref<'static, WidgetLook>,
     Option<Ref<'static, Panel>>,
+    Has<RedrawRequested>,
     GridWriter,
 );
 
@@ -1083,13 +1126,14 @@ fn draw_sliders(
     mut drawn_sizes: Local<HashMap<Entity, UVec2>>,
 ) {
     drawn_sizes.retain(|entity, _| still_sliders.contains(*entity));
-    for (entity, slider, look, panel, mut grid) in &mut sliders {
+    for (entity, slider, look, panel, redraw_requested, mut grid) in &mut sliders {
         let size = UVec2::new(grid.width(), grid.height());
         // The panel has not sized the layer yet; nothing written now would stay.
         if size.x == 0 || size.y == 0 {
             continue;
         }
         let changed = drawn_sizes.get(&entity) != Some(&size)
+            || redraw_requested
             || slider.is_changed()
             || look.is_changed()
             || panel.as_ref().is_some_and(DetectChanges::is_changed)
@@ -1245,6 +1289,39 @@ mod tests {
         GridSlider::new("Pitch", 0.0..=200.0, 120.0)
             .with_step(1.0)
             .with_snap_points([100.0, 0.0])
+    }
+
+    #[test]
+    fn a_range_wider_than_f32_still_gives_a_finite_moving_fraction() {
+        let mut slider = GridSlider::new("A", -f32::MAX..=f32::MAX, 0.0);
+        let middle = slider.fraction();
+        assert!((middle - 0.5).abs() < 1e-3, "fraction {middle}");
+        slider.set_value(f32::MAX / 2.0);
+        let higher = slider.fraction();
+        assert!(higher.is_finite() && higher > middle, "fraction {higher}");
+        let picked = slider.value_at(0.75, 20, 0.0);
+        assert!(picked.is_finite() && picked > 0.0, "value {picked}");
+    }
+
+    #[test]
+    fn on_a_range_wider_than_f32_a_far_snap_point_does_not_pull() {
+        let slider = GridSlider::new("A", -f32::MAX..=f32::MAX, 0.0).with_snap_points([f32::MAX]);
+        let picked = slider.value_at(0.5, 20, 1.5);
+        assert!(picked.abs() < 1.0, "value {picked}");
+    }
+
+    #[test]
+    fn on_a_range_wider_than_f32_an_arrow_stops_at_a_snap_point() {
+        let slider = GridSlider::new("A", -f32::MAX..=f32::MAX, 0.0).with_snap_points([1.0e36]);
+        let moved = slider.moved_by(1.0);
+        assert!((moved - 1.0e36).abs() < 1.0e30, "value {moved}");
+    }
+
+    #[test]
+    fn on_a_range_wider_than_f32_a_value_above_the_middle_does_not_jump_to_the_maximum() {
+        let slider = GridSlider::new("A", -f32::MAX..=f32::MAX, 1.0e30).with_step(1.0e30);
+        assert!(slider.value() > 0.0, "value {}", slider.value());
+        assert!(slider.value() < 1.0e31, "value {}", slider.value());
     }
 
     #[test]

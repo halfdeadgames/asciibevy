@@ -13,7 +13,7 @@ use crate::{
     save_support::SaveStateAppExt,
     skin::{
         CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt,
-        LookPaints, SkinQuery,
+        LookPaints, RedrawRequested, SkinQuery,
     },
 };
 
@@ -537,6 +537,7 @@ type ProgressDrawData = (
     Ref<'static, GridProgressBar>,
     Option<Ref<'static, Panel>>,
     Has<WidgetDisabled>,
+    Has<RedrawRequested>,
     GridWriter,
 );
 
@@ -549,13 +550,14 @@ fn draw_progress_bars(
     mut drawn: Local<HashMap<Entity, (UVec2, bool)>>,
 ) {
     drawn.retain(|entity, _| still_bars.contains(*entity));
-    for (entity, bar, panel, disabled, mut grid) in &mut bars {
+    for (entity, bar, panel, disabled, redraw_requested, mut grid) in &mut bars {
         let size = UVec2::new(grid.width(), grid.height());
         // The panel has not sized the layer yet; nothing written now would stay.
         if size.x == 0 || size.y == 0 {
             continue;
         }
         let changed = drawn.get(&entity) != Some(&(size, disabled))
+            || redraw_requested
             || bar.is_changed()
             || panel.as_ref().is_some_and(DetectChanges::is_changed)
             || skins.is_changed(entity)

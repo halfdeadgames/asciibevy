@@ -22,7 +22,7 @@ use crate::{
     save_support::{SaveStateAppExt, rebuilt_child},
     skin::{
         CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt,
-        LookPaints, SkinQuery,
+        LookPaints, RedrawRequested, SkinQuery,
     },
 };
 
@@ -1188,6 +1188,7 @@ type ScrollbarDrawData = (
     Ref<'static, GridScrollbar>,
     Ref<'static, WidgetLook>,
     Option<Ref<'static, Panel>>,
+    Has<RedrawRequested>,
     GridWriter,
 );
 
@@ -1200,13 +1201,14 @@ fn draw_scrollbars(
     mut drawn_sizes: Local<HashMap<Entity, UVec2>>,
 ) {
     drawn_sizes.retain(|entity, _| still_bars.contains(*entity));
-    for (entity, bar, look, panel, mut grid) in &mut bars {
+    for (entity, bar, look, panel, redraw_requested, mut grid) in &mut bars {
         let size = UVec2::new(grid.width(), grid.height());
         // The panel has not sized the layer yet; nothing written now would stay.
         if size.x == 0 || size.y == 0 {
             continue;
         }
         let changed = drawn_sizes.get(&entity) != Some(&size)
+            || redraw_requested
             || bar.is_changed()
             || look.is_changed()
             || panel.as_ref().is_some_and(DetectChanges::is_changed)

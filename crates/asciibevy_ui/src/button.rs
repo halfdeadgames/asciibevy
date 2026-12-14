@@ -19,7 +19,7 @@ use crate::{
     save_support::SaveStateAppExt,
     skin::{
         CustomDrawAppExt, CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt,
-        LookPaints, SkinQuery,
+        LookPaints, RedrawRequested, SkinQuery,
     },
 };
 
@@ -409,6 +409,7 @@ type ButtonDrawData = (
     Ref<'static, GridButton>,
     Ref<'static, WidgetLook>,
     Option<Ref<'static, Panel>>,
+    Has<RedrawRequested>,
     GridWriter,
 );
 
@@ -421,13 +422,14 @@ fn draw_buttons(
     mut drawn_sizes: Local<HashMap<Entity, UVec2>>,
 ) {
     drawn_sizes.retain(|entity, _| still_buttons.contains(*entity));
-    for (entity, button, look, panel, mut grid) in &mut buttons {
+    for (entity, button, look, panel, redraw_requested, mut grid) in &mut buttons {
         let size = UVec2::new(grid.width(), grid.height());
         // The panel has not sized the layer yet; nothing written now would stay.
         if size.x == 0 || size.y == 0 {
             continue;
         }
         let changed = drawn_sizes.get(&entity) != Some(&size)
+            || redraw_requested
             || button.is_changed()
             || look.is_changed()
             || panel.as_ref().is_some_and(DetectChanges::is_changed)

@@ -371,6 +371,44 @@ fn an_open_then_escape_in_one_frame_is_not_seen_by_a_gated_system_that_runs_afte
     assert_eq!(app.world().resource::<EscapeRuns>().0, 0);
 }
 
+fn a_list_opened_by_code_and_closed_by_escape_in_one_frame_holds_the_gate(gated_runs_first: bool) {
+    let (mut app, _terminal, widget) = drop_down_app();
+    let gated =
+        count_escape.run_if(input_just_pressed(KeyCode::Escape).and_then(no_widget_wants_escape));
+    if gated_runs_first {
+        app.add_systems(Update, gated.before(DropDownSystems));
+    } else {
+        app.add_systems(Update, gated.after(DropDownSystems));
+    }
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    app.world_mut().write_message(KeyboardInput {
+        key_code: KeyCode::Escape,
+        logical_key: Key::Escape,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
+    if let Some(mut component) = app.world_mut().get_mut::<GridDropDown>(widget) {
+        component.set_open(true);
+    }
+    app.update();
+    assert!(!is_open(&app, widget));
+    assert_eq!(app.world().resource::<EscapeRuns>().0, 0);
+}
+
+#[test]
+fn a_gated_system_before_the_drop_down_misses_an_escape_that_closes_a_list_opened_this_frame() {
+    a_list_opened_by_code_and_closed_by_escape_in_one_frame_holds_the_gate(true);
+}
+
+#[test]
+fn a_gated_system_after_the_drop_down_misses_an_escape_that_closes_a_list_opened_this_frame() {
+    a_list_opened_by_code_and_closed_by_escape_in_one_frame_holds_the_gate(false);
+}
+
 #[test]
 fn a_disabled_drop_down_closes_its_list() {
     let (mut app, _terminal, widget) = drop_down_app();

@@ -1,7 +1,5 @@
 //! A checkbox: `[x] Label`, toggled by a click, Space, or Enter.
 
-use std::collections::HashSet;
-
 use asciibevy::{TerminalSystems, prelude::*};
 use bevy::{
     input::{
@@ -22,7 +20,10 @@ use crate::{
     looks::{ValueChanged, WidgetLook, WidgetLookSystems, WidgetTheme},
     parts::{PartOf, Parts},
     save_support::SaveStateAppExt,
-    skin::{CustomDrawAppExt, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints, SkinQuery},
+    skin::{
+        CustomDrawAppExt, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints, RedrawRequested,
+        SkinQuery,
+    },
 };
 
 /// The cells of the mark: the left bracket, the mark, and the right bracket.
@@ -415,7 +416,7 @@ type CheckboxLayout = (
     Entity,
     Ref<'static, GridCheckbox>,
     &'static Panel,
-    &'static ChildOf,
+    Option<&'static ChildOf>,
     Has<WidgetDisabled>,
     Option<&'static Visibility>,
     Option<&'static Parts>,
@@ -484,6 +485,15 @@ fn sync_checkbox_labels(
         });
         let existing = find_part(parts, |part| label_parts.contains(part));
         let Some(part) = existing else {
+            // Tried again each frame, so adding the parent later works.
+            let Some(child_of) = child_of else {
+                warn_once!(
+                    "A GridCheckbox is not a layer of a stack, so its label is not drawn; push \
+                     it with `commands.entity(terminal).push_layer((GridCheckbox::new(..), \
+                     Panel::new(..)))`"
+                );
+                continue;
+            };
             let mut spawned = commands.spawn((
                 Name::new("Checkbox label"),
                 GridLabel::new(checkbox.label()),
@@ -544,6 +554,7 @@ type CheckboxDrawQuery<'world, 'state> = Query<
         Ref<'static, WidgetLook>,
         Option<Ref<'static, Panel>>,
         Option<&'static mut DrawnSize>,
+        Has<RedrawRequested>,
         GridWriter,
     ),
     Without<CustomDrawn>,
@@ -554,12 +565,9 @@ fn draw_checkboxes(
     skins: SkinQuery<CheckboxSkin>,
     theme: Res<WidgetTheme>,
     mut checkboxes: CheckboxDrawQuery,
-    mut custom_drawn_removed: RemovedComponents<CustomDrawn>,
     mut commands: Commands,
 ) {
-    // A checkbox that was drawn by its caller may show anything now: draw it again.
-    let released: HashSet<Entity> = custom_drawn_removed.read().collect();
-    for (widget, checkbox, look, panel, drawn, mut grid) in &mut checkboxes {
+    for (widget, checkbox, look, panel, drawn, redraw_requested, mut grid) in &mut checkboxes {
         let size = UVec2::new(grid.width(), grid.height());
         // The panel has not sized the layer yet; nothing written now would stay.
         if size.x == 0 || size.y == 0 {
@@ -571,7 +579,7 @@ fn draw_checkboxes(
             || panel.as_ref().is_some_and(DetectChanges::is_changed)
             || skins.is_changed(widget)
             || theme.is_changed()
-            || released.contains(&widget);
+            || redraw_requested;
         if sized_before && !changed {
             continue;
         }

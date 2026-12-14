@@ -1,7 +1,5 @@
 //! A one-line text field with a label, a blinking caret, and keyboard and mouse editing.
 
-use std::collections::HashSet;
-
 use asciibevy::{TerminalSystems, WideCharacters, prelude::*};
 use bevy::{
     input::{
@@ -23,7 +21,10 @@ use crate::{
     parts::{PartOf, Parts},
     row_layout::labeled_row,
     save_support::SaveStateAppExt,
-    skin::{CustomDrawAppExt, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints, SkinQuery},
+    skin::{
+        CustomDrawAppExt, CustomDrawn, DefaultSkin, DefaultSkinAppExt, LookPaints, RedrawRequested,
+        SkinQuery,
+    },
     text_caret::TextCaret,
 };
 
@@ -597,7 +598,7 @@ type FieldLayout = (
     Entity,
     Ref<'static, GridTextField>,
     &'static Panel,
-    &'static ChildOf,
+    Option<&'static ChildOf>,
     Has<WidgetDisabled>,
     Option<&'static Visibility>,
     Option<&'static Parts>,
@@ -633,6 +634,15 @@ fn sync_field_parts(
         let area = panel.content_area(panel.rectangle());
         let label_area = labeled_row(area, field.label_width().or(skin.label_width())).label;
         let hidden = is_hidden(visibility);
+        // Tried again each frame, so adding the parent later works.
+        let Some(child_of) = child_of else {
+            warn_once!(
+                "A GridTextField is not a layer of a stack, so its label and caret are not \
+                 drawn; push it with `commands.entity(terminal).push_layer((\
+                 GridTextField::new(..), Panel::new(..)))`"
+            );
+            continue;
+        };
         if find_part(parts, |part| carets.contains(part)).is_none() {
             // The caret layer's place and visibility follow in `sync_caret_layers`.
             commands.spawn((
@@ -774,6 +784,7 @@ type FieldDrawQuery<'world, 'state> = Query<
         Ref<'static, WidgetLook>,
         Option<Ref<'static, Panel>>,
         Option<&'static mut DrawnSize>,
+        Has<RedrawRequested>,
         GridWriter,
     ),
     Without<CustomDrawn>,
@@ -784,12 +795,9 @@ fn draw_text_fields(
     skins: SkinQuery<TextFieldSkin>,
     theme: Res<WidgetTheme>,
     mut fields: FieldDrawQuery,
-    mut custom_drawn_removed: RemovedComponents<CustomDrawn>,
     mut commands: Commands,
 ) {
-    // A field that was drawn by its caller may show anything now: draw it again.
-    let released: HashSet<Entity> = custom_drawn_removed.read().collect();
-    for (widget, field, look, panel, drawn, mut grid) in &mut fields {
+    for (widget, field, look, panel, drawn, redraw_requested, mut grid) in &mut fields {
         let size = UVec2::new(grid.width(), grid.height());
         // The panel has not sized the layer yet; nothing written now would stay.
         if size.x == 0 || size.y == 0 {
@@ -801,7 +809,7 @@ fn draw_text_fields(
             || panel.as_ref().is_some_and(DetectChanges::is_changed)
             || skins.is_changed(widget)
             || theme.is_changed()
-            || released.contains(&widget);
+            || redraw_requested;
         if sized_before && !changed {
             continue;
         }
