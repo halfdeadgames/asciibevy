@@ -49,10 +49,12 @@
 //! The names are also available flat at the crate root, such as `asciibevy_ui::Popup`.
 
 mod button;
+mod checkbox;
 mod drop_down;
 mod escape;
 mod focus;
 mod label;
+mod label_part;
 mod list_view;
 mod looks;
 mod parts;
@@ -62,11 +64,13 @@ mod save_support;
 mod skin;
 mod slider;
 mod text_caret;
+mod text_field;
 mod text_log;
 
 use bevy::prelude::*;
 
 pub use button::{ButtonPressed, ButtonSkin, ButtonSystems, GridButton};
+pub use checkbox::{CheckboxLookArea, CheckboxSkin, CheckboxSystems, GridCheckbox};
 pub use drop_down::{DropDownSkin, DropDownSystems, GridDropDown, OpenDirection};
 pub use escape::{WantsEscape, WantsEscapeAppExt, no_widget_wants_escape};
 pub use focus::{Focus, FocusGained, FocusLost, FocusSystems, Focusable, WidgetDisabled};
@@ -82,6 +86,7 @@ pub use skin::{
 };
 pub use slider::{GridSlider, SliderSkin, SliderSystems};
 pub use text_caret::TextCaret;
+pub use text_field::{GridTextField, TextFieldSkin, TextFieldSystems};
 pub use text_log::TextLog;
 
 /// Registers what the widgets of this crate need: savestate data, and the systems that place,
@@ -101,6 +106,8 @@ impl Plugin for AsciibevyUiPlugin {
         label::add_label_support(app);
         slider::add_slider_support(app);
         button::add_button_support(app);
+        checkbox::add_checkbox_support(app);
+        text_field::add_text_field_support(app);
         list_view::add_list_view_support(app);
         escape::add_escape_support(app);
         drop_down::add_drop_down_support(app);
@@ -115,13 +122,14 @@ pub mod prelude {
     pub use asciibevy::prelude::*;
 
     pub use crate::{
-        AsciibevyUiPlugin, ButtonPressed, ButtonSkin, ButtonSystems, CustomDrawAppExt,
-        CustomDrawSystems, CustomDrawn, DefaultSkin, DefaultSkinAppExt, DropDownSkin,
-        DropDownSystems, Focus, FocusGained, FocusLost, FocusSystems, Focusable, GridButton,
-        GridDropDown, GridLabel, GridSlider, LabelSkin, LabeledRow, ListView, LookPaints,
-        NeedsRedraw, OpenDirection, PartOf, Parts, PointerHeld, Popup, PropagatedEventExt,
-        SkinMissing, SkinQuery, SliderSkin, SliderSystems, TextCaret, TextLog, ValueChanged,
-        WantsEscape, WantsEscapeAppExt, WidgetDisabled, WidgetLook, WidgetLookSystems, WidgetTheme,
-        labeled_row, no_widget_wants_escape,
+        AsciibevyUiPlugin, ButtonPressed, ButtonSkin, ButtonSystems, CheckboxLookArea,
+        CheckboxSkin, CheckboxSystems, CustomDrawAppExt, CustomDrawSystems, CustomDrawn,
+        DefaultSkin, DefaultSkinAppExt, DropDownSkin, DropDownSystems, Focus, FocusGained,
+        FocusLost, FocusSystems, Focusable, GridButton, GridCheckbox, GridDropDown, GridLabel,
+        GridSlider, GridTextField, LabelSkin, LabeledRow, ListView, LookPaints, NeedsRedraw,
+        OpenDirection, PartOf, Parts, PointerHeld, Popup, PropagatedEventExt, SkinMissing,
+        SkinQuery, SliderSkin, SliderSystems, TextCaret, TextFieldSkin, TextFieldSystems, TextLog,
+        ValueChanged, WantsEscape, WantsEscapeAppExt, WidgetDisabled, WidgetLook,
+        WidgetLookSystems, WidgetTheme, labeled_row, no_widget_wants_escape,
     };
 }

@@ -264,10 +264,16 @@ pub(super) fn add_label_support(app: &mut App) {
         .add_systems(
             Update,
             sync_labels
+                .in_set(LabelSyncSystems)
                 .after(WidgetLookSystems)
                 .before(WrappedTextSystems::Layout),
         );
 }
+
+/// The system that copies every label into its `WrappedText`. A widget that restyles its label
+/// part orders itself `.before(LabelSyncSystems)`, so the new style shows in the same frame.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LabelSyncSystems;
 
 #[cfg(test)]
 mod tests {

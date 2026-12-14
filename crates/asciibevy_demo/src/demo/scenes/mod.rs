@@ -37,6 +37,7 @@ mod piece_effects;
 mod pointer_picking;
 mod resize_and_scroll;
 mod scrolling_journal;
+mod settings_screen;
 mod shapes;
 mod sliders_and_buttons;
 mod sliding_pieces;
@@ -133,5 +134,6 @@ impl Plugin for ScenesPlugin {
         labels_and_skins::register(app);
         sliders_and_buttons::register(app);
         drop_downs::register(app);
+        settings_screen::register(app);
     }
 }

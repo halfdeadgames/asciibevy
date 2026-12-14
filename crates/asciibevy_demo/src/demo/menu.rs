@@ -204,10 +204,12 @@ pub enum DemoScene {
     /// Three drop-downs: a short list, a long list that scrolls, and one at the bottom edge whose
     /// list opens upward.
     DropDowns,
+    /// A settings screen: checkboxes, a name text field, and a disabled checkbox.
+    SettingsScreen,
 }
 
 impl DemoScene {
-    const ALL: [Self; 52] = [
+    const ALL: [Self; 53] = [
         Self::TestCard,
         Self::FontCycle,
         Self::FallbackSheet,
@@ -260,6 +262,7 @@ impl DemoScene {
         Self::LabelsAndSkins,
         Self::SlidersAndButtons,
         Self::DropDowns,
+        Self::SettingsScreen,
     ];
 }
 
@@ -435,6 +438,7 @@ static DEMO_TREE: MenuTree<DemoMenu, DemoScene> = MenuTree {
                 scene("Labels and skins", DemoScene::LabelsAndSkins),
                 scene("Sliders and buttons", DemoScene::SlidersAndButtons),
                 scene("Drop-downs", DemoScene::DropDowns),
+                scene("Settings screen", DemoScene::SettingsScreen),
             ],
         },
         MenuNode {
